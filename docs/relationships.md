@@ -1740,6 +1740,16 @@ with no wildcards, and both check only the paths a client requests: a relation
 included by default still renders, so use `cannotBeIncluded()` to stop that. The
 generated OpenAPI document leaves excluded paths out of the `include` parameter.
 
+The `include` parameter in the generated OpenAPI document follows relation loops within
+the depth cap. It walks into the same type at most twice after the root, and lists the hop
+after that without walking it. A `runs` type with a `retryOf` relation back
+to `runs` lists `retryOf`, `retryOf.retryOf` and `retryOf.startedBy` under a cap of 2,
+and a self-referencing `friends` lists `friends.friends.friends` but nothing deeper,
+however high the cap. Each relation back to the same type multiplies the list, so for a
+type with several of them, or a loop between two types, exclude the paths clients
+don't need with `getExcludedIncludePaths()` or lower `maxIncludeDepth()` to keep the
+enum small.
+
 `max_include_depth` is the one config-driven safeguard — see
 [configuration → `max_include_depth`](configuration.md#max_include_depth) for the cap,
 the per-resource override, and how it terminates a default-include cycle. The built-in

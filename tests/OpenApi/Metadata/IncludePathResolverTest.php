@@ -26,8 +26,7 @@ use Psr\Container\ContainerInterface;
 /**
  * Characterizes the {@see IncludePathResolver}: it walks the relation
  * graph to derive a type's includable `?include` paths, honouring per-relation
- * includability, the max-include-depth cap, the root allow-list, and terminating on
- * cycles.
+ * includability, the max-include-depth cap, the root allow-list, and the loop limit.
  */
 #[Group('spec:openapi')]
 final class IncludePathResolverTest extends TestCase
@@ -90,17 +89,44 @@ final class IncludePathResolverTest extends TestCase
     }
 
     #[Test]
-    public function aCycleTerminatesTheWalk(): void
+    public function aSelfReferenceIsReEnteredAtMostTwice(): void
     {
-        // people <-> friends (people): a self-referential cycle yields the finite
-        // prefix set, not an infinite walk, even with a generous depth cap.
+        // The root counts as one appearance, so `cyclists` is descended into twice and
+        // the third hop is advertised without being walked, well inside the cap of 5.
         [$resolver, $server] = $this->resolver(5, new IncSelfReferentialPerson());
 
-        $paths = $resolver->pathsFor($server, 'cyclists');
-        // friends, friends.friends ... bounded by depth, never infinite. Each hop adds
-        // one `.friends`; with the cycle guard the same type is not re-descended, so
-        // the path set is exactly {friends}.
-        self::assertSame(['friends'], $paths);
+        self::assertSame(['friends', 'friends.friends', 'friends.friends.friends'], $resolver->pathsFor($server, 'cyclists'));
+    }
+
+    #[Test]
+    public function theDepthCapStillBoundsASelfReference(): void
+    {
+        [$resolver, $server] = $this->resolver(2, new IncSelfReferentialPerson());
+
+        self::assertSame(['friends', 'friends.friends'], $resolver->pathsFor($server, 'cyclists'));
+    }
+
+    #[Test]
+    public function aRelationBackToTheRootAdvertisesTheRootsOwnPathsThroughIt(): void
+    {
+        [$resolver, $server] = $this->resolver(2, new IncRun(), new IncCompany());
+
+        self::assertEqualsCanonicalizing(
+            ['retryOf', 'retryOf.retryOf', 'retryOf.startedBy', 'startedBy'],
+            $resolver->pathsFor($server, 'runs'),
+        );
+    }
+
+    #[Test]
+    public function aMutualLoopTerminatesWithoutADepthCap(): void
+    {
+        // A cap of 0 is unlimited; each type is re-entered at most twice.
+        [$resolver, $server] = $this->resolver(0, new IncLoopA(), new IncLoopB());
+
+        self::assertSame(
+            ['b', 'b.a', 'b.a.b', 'b.a.b.a', 'b.a.b.a.b', 'b.a.b.a.b.a'],
+            $resolver->pathsFor($server, 'loop-as'),
+        );
     }
 
     #[Test]
@@ -312,5 +338,39 @@ final class IncSelfReferentialPerson extends AbstractResource
             Id::make(),
             HasMany::make('friends', 'cyclists'),
         ];
+    }
+}
+
+final class IncRun extends AbstractResource
+{
+    public static string $type = 'runs';
+
+    public function fields(): array
+    {
+        return [
+            Id::make(),
+            BelongsTo::make('retryOf', 'runs'),
+            BelongsTo::make('startedBy', 'companies'),
+        ];
+    }
+}
+
+final class IncLoopA extends AbstractResource
+{
+    public static string $type = 'loop-as';
+
+    public function fields(): array
+    {
+        return [Id::make(), BelongsTo::make('b', 'loop-bs')];
+    }
+}
+
+final class IncLoopB extends AbstractResource
+{
+    public static string $type = 'loop-bs';
+
+    public function fields(): array
+    {
+        return [Id::make(), HasMany::make('a', 'loop-as')];
     }
 }

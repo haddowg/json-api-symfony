@@ -21,17 +21,19 @@ use haddowg\JsonApiBundle\Server\TypeMetadataResolver;
  *    `isIncludable()` false) contributes no path and is not descended through;
  *  - **max include depth**: the effective cap is the root resource's own
  *    `maxIncludeDepth()` when set, else the server default
- *    ({@see Server::maxIncludeDepth()}); a `null` cap is unlimited (but cycle
- *    detection still terminates the walk);
+ *    ({@see Server::maxIncludeDepth()}); a `null` cap is unlimited (the loop limit
+ *    below still ends the walk);
  *  - **allow-list**: when the root resource declares a `getAllowedIncludePaths()`
  *    whitelist, only paths it permits (a path is permitted when it is a prefix of,
  *    or equal to, an allowed path) are advertised;
  *  - **exclude-list**: a path equal to, or below, one of the root resource's
  *    `getExcludedIncludePaths()` is neither advertised nor descended.
  *
- * Cycle safety: a path that revisits a type already on the current branch is not
- * descended again (so a mutual `author`/`articles` cycle yields the finite prefix
- * set, not an infinite walk), independent of the depth cap.
+ * Loops: the walk descends into a related type only while that type appears on the
+ * current branch fewer than three times, the root counting as one, so a loop re-enters
+ * a type at most twice. A self-referential `friends` relation under a cap of 5 gives
+ * `friends`, `friends.friends` and `friends.friends.friends`; a cap of 2 gives the
+ * first two.
  *
  * (Post-1.0 opportunity: core could expose a shared includable-path enumerator that
  * both this and core's `?include` validation consult. Kept bundle-side for 1.0 so no
@@ -41,6 +43,8 @@ use haddowg\JsonApiBundle\Server\TypeMetadataResolver;
  */
 final class IncludePathResolver
 {
+    private const MAX_TYPE_APPEARANCES = 3;
+
     public function __construct(private readonly TypeMetadataResolver $types) {}
 
     /**
@@ -81,8 +85,8 @@ final class IncludePathResolver
 
     /**
      * Depth-first walk of `$type`'s includable relations, accumulating dotted paths
-     * under `$prefix`. `$branch` is the list of types already on the current branch
-     * (cycle guard); `$maxDepth` is the effective cap; `$allowList` (when non-null)
+     * under `$prefix`. `$branch` is the list of types on the current branch, the root
+     * included (loop limit); `$maxDepth` is the effective cap; `$allowList` (when non-null)
      * filters paths to the root's whitelist; `$excludeList` prunes the root's excluded subtrees.
      *
      * @param list<string>      $branch
@@ -121,14 +125,15 @@ final class IncludePathResolver
 
             $paths[] = $path;
 
-            // Descend only into a monomorphic related type not already on this branch
-            // (cycle guard). A polymorphic relation, even over one type, is not descended.
+            // Descend only into a monomorphic related type that appears on this branch fewer
+            // than MAX_TYPE_APPEARANCES times. A polymorphic relation, even over one type,
+            // is not descended.
             if (!Polymorphism::isMonomorphic($relation)) {
                 continue;
             }
 
             $relatedType = $relation->relatedTypes()[0];
-            if (\in_array($relatedType, $branch, true)) {
+            if (\count(\array_keys($branch, $relatedType, true)) >= self::MAX_TYPE_APPEARANCES) {
                 continue;
             }
 
