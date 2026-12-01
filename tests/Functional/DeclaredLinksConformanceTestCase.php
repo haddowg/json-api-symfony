@@ -23,6 +23,8 @@ use Symfony\Component\HttpFoundation\Response;
 #[Group('spec:document-links')]
 abstract class DeclaredLinksConformanceTestCase extends JsonApiFunctionalTestCase
 {
+    use RenderedLinkageAssertions;
+
     protected const array MAP = [
         'href' => 'https://example.test/venues/1/map',
         'title' => 'Venue map',
@@ -102,7 +104,7 @@ abstract class DeclaredLinksConformanceTestCase extends JsonApiFunctionalTestCas
         self::assertSame(['href', 'title', 'meta'], $map['required'] ?? null);
         self::assertSame('date-time', $this->nested($map, 'properties', 'meta', 'properties', 'openedAt')['format'] ?? null);
 
-        self::assertSame(GeneratorContract::BASELINE, $this->nested($document, 'info', 'x-generator')['contract'] ?? null);
+        self::assertSame(\max(GeneratorContract::BASELINE, $this->linkageTier()), $this->nested($document, 'info', 'x-generator')['contract'] ?? null);
     }
 
     /**

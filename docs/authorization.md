@@ -289,6 +289,14 @@ the relation [declares its own read permission](#relation-read-permissions):
   (so no `?withCount` total) and nothing in `included`, and its related and relationship
   endpoints answer `403` (or `401`) as `GET /{type}` would.
 
+The OpenAPI document follows these rules. A to-many that always renders its linkage, one
+declared `withData()` or a `MorphToMany` identified by stored pairs, lists `data` as
+required on its relationship object only when no caller can be refused it: its read
+permission is `true` or `false`, or it declares none and no type it relates to has a
+`securityList` (or `security`) expression. A string read permission, or a related type's
+list expression, leaves `data` optional, since a refused caller gets the `links` alone. A
+related type's `securityRead` never does, because a to-many isn't filtered row by row.
+
 Which rows a list holds is decided by the query: use a
 [Doctrine extension](custom-data-providers.md) or a scoped provider for rows a caller
 should never see in any list. A row a to-one refuses can still appear through a to-many

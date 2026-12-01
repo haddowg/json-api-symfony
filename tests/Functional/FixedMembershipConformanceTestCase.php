@@ -24,6 +24,8 @@ use Symfony\Component\HttpKernel\HttpKernelInterface;
  */
 abstract class FixedMembershipConformanceTestCase extends JsonApiFunctionalTestCase
 {
+    use RenderedLinkageAssertions;
+
     private const array ADMIN = ['HTTP_X_ROLE' => 'admin'];
 
     #[Test]
@@ -238,7 +240,7 @@ abstract class FixedMembershipConformanceTestCase extends JsonApiFunctionalTestC
         $schemas = self::dig($document, 'components', 'schemas');
         self::assertIsArray($schemas);
         self::assertSame('Error403PointerMembershipChangeProhibited', self::errorShapeOf($schemas, 'MEMBERSHIP_CHANGE_PROHIBITED'));
-        self::assertSame(\max(GeneratorContract::BASELINE, GeneratorContract::FIXED_MEMBERSHIP), self::dig($document, 'info', 'x-generator', 'contract'));
+        self::assertSame(\max(GeneratorContract::BASELINE, GeneratorContract::FIXED_MEMBERSHIP, $this->linkageTier()), self::dig($document, 'info', 'x-generator', 'contract'));
     }
 
     private function assertMembershipChangeProhibited(Response $response, string $relation): void

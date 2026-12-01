@@ -22,6 +22,45 @@ use PHPUnit\Framework\Attributes\Test;
  */
 trait RelatedRowReadGateConformance
 {
+    use RenderedLinkageAssertions;
+
+    #[Test]
+    public function every_relationship_the_document_requires_data_of_carries_it_for_every_caller(): void
+    {
+        $required = $this->requiredLinkage();
+        self::assertContains('openEagerPartners', $required['securedWidgets'] ?? []);
+        self::assertNotContains('eagerPartners', $required['securedWidgets'] ?? []);
+        self::assertNotContains('partners', $required['securedWidgets'] ?? []);
+
+        foreach (['user', 'admin', 'reader'] as $caller) {
+            foreach (['/securedWidgets/1', '/securedWidgets/1?include=openEagerPartners', '/securedWidgets/4?include=partner'] as $path) {
+                $this->assertRequiredLinkageRenders($required, $this->readGateDocument($caller, $path), $caller . ' ' . $path);
+            }
+        }
+        foreach (['user', 'admin'] as $caller) {
+            $this->assertRequiredLinkageRenders($required, $this->readGateDocument($caller, '/securedWidgets?include=eagerPartners'), $caller . ' /securedWidgets');
+        }
+    }
+
+    #[Test]
+    public function a_refused_caller_keeps_only_the_links_of_an_eager_to_many_the_document_does_not_require(): void
+    {
+        $reader = $this->readGateDocument('reader', '/securedWidgets/1');
+        $eager = $this->readGateRelationship($reader['data'] ?? null, 'eagerPartners');
+        self::assertArrayNotHasKey('data', $eager);
+        self::assertArrayHasKey('links', $eager);
+        self::assertSame(
+            [['type' => 'securedWidgets', 'id' => '2'], ['type' => 'securedWidgets', 'id' => '3']],
+            $this->readGateRelationship($reader['data'] ?? null, 'openEagerPartners')['data'] ?? null,
+        );
+
+        $user = $this->readGateDocument('user', '/securedWidgets/1');
+        self::assertSame(
+            [['type' => 'securedWidgets', 'id' => '2'], ['type' => 'securedWidgets', 'id' => '3']],
+            $this->readGateRelationship($user['data'] ?? null, 'eagerPartners')['data'] ?? null,
+        );
+    }
+
     #[Test]
     public function a_to_one_row_the_caller_may_not_read_is_left_out_of_linkage_and_included(): void
     {

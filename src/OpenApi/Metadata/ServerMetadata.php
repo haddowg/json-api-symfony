@@ -18,9 +18,11 @@ use haddowg\JsonApi\OpenApi\Metadata\DeclaresMethodNotAllowed;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresOperationScopeTable;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresOperationSecurity;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresReadOnlyAttributeRejection;
+use haddowg\JsonApi\OpenApi\Metadata\DeclaresRelationDataWithholding;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresStrictQueryParameters;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresThroughReadSecurity;
 use haddowg\JsonApi\OpenApi\Metadata\OperationKey;
+use haddowg\JsonApi\OpenApi\Metadata\RelationMetadataInterface;
 use haddowg\JsonApi\OpenApi\Metadata\ServerMetadataInterface;
 use haddowg\JsonApi\OpenApi\Metadata\TypeMetadataInterface;
 use haddowg\JsonApi\OpenApi\SecurityRequirement;
@@ -64,7 +66,7 @@ use haddowg\JsonApi\Scope\ScopeTable;
  * layer can refuse ({@see DeclaresOperationSecurity}), whether query parameters are
  * strict, which documents are checked, and the default include depth.
  */
-final readonly class ServerMetadata implements ContributesErrorCodes, DeclaresLinkObjects, DeclaresReadOnlyAttributeRejection, DeclaresExampleGeneration, DeclaresOperationScopeTable, DeclaresMethodNotAllowed, DeclaresOperationSecurity, DeclaresThroughReadSecurity, DeclaresStrictQueryParameters, DeclaresDocumentValidation, DeclaresMaxIncludeDepth, PivotRowRelations
+final readonly class ServerMetadata implements ContributesErrorCodes, DeclaresLinkObjects, DeclaresReadOnlyAttributeRejection, DeclaresExampleGeneration, DeclaresOperationScopeTable, DeclaresMethodNotAllowed, DeclaresOperationSecurity, DeclaresThroughReadSecurity, DeclaresRelationDataWithholding, DeclaresStrictQueryParameters, DeclaresDocumentValidation, DeclaresMaxIncludeDepth, PivotRowRelations
 {
     /**
      * @param list<Server>                      $servers
@@ -79,6 +81,7 @@ final readonly class ServerMetadata implements ContributesErrorCodes, DeclaresLi
      * @param (\Closure(?TypeMetadataInterface, OperationKey, bool): bool)|null $security answers whether the security layer can refuse an operation, with `ACCESS_DENIED` when the bool is true and `AUTHENTICATION_REQUIRED` otherwise; null answers yes
      * @param (\Closure(RelationHop): bool)|null                              $refusesThrough answers whether some caller can be refused a filter that reaches through a hop; null answers no
      * @param PivotRowRelations|null                                        $pivotRows      the relations pivot rows hold, as the providers name them
+     * @param (\Closure(TypeMetadataInterface, RelationMetadataInterface): bool)|null $withholdsData answers whether some caller can be refused a relation's data on a parent's document; null answers yes
      */
     public function __construct(
         private string $title,
@@ -110,7 +113,13 @@ final readonly class ServerMetadata implements ContributesErrorCodes, DeclaresLi
         private ?int $maxIncludeDepth = null,
         private ?\Closure $refusesThrough = null,
         private ?PivotRowRelations $pivotRows = null,
+        private ?\Closure $withholdsData = null,
     ) {}
+
+    public function canWithholdRelationData(TypeMetadataInterface $type, RelationMetadataInterface $relation): bool
+    {
+        return $this->withholdsData === null || ($this->withholdsData)($type, $relation);
+    }
 
     public function pivotRowRelation(PivotRelationInterface $relation, string $parentType, string $member): ?RelationInterface
     {

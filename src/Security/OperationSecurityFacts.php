@@ -126,6 +126,23 @@ final class OperationSecurityFacts
     }
 
     /**
+     * Whether some caller can be refused `$relation`'s data on a parent's document, as
+     * {@see RelationAuthorizer::canReadRelationship()} decides at runtime: by the relation's
+     * read permission when it declares one, an expression refusing and a bool allowing,
+     * else, for a to-many, by any related type's collection read gate. A single-row read
+     * gate never withholds the relationship, since a list shows what its query returns.
+     */
+    public function canWithholdRelationData(string $server, RelationInterface|RelationMetadataInterface $relation): bool
+    {
+        $read = $relation->securityRead();
+        if ($read !== null) {
+            return \is_string($read);
+        }
+
+        return ($this->security?->relatedCollectionGates($relation, $server) ?? []) !== [];
+    }
+
+    /**
      * A create or update is also refused by a relation's own mutate gate on linkage the
      * body sets, a to-many member it moves from another parent, and the related type's
      * update gate on an attribute flattened onto a related row.

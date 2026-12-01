@@ -37,6 +37,8 @@ use Symfony\Component\HttpFoundation\Response;
  */
 abstract class IdentifierMetaConformanceTestCase extends JsonApiFunctionalTestCase
 {
+    use RenderedLinkageAssertions;
+
     use SchemaConformanceTrait;
 
     #[Test]
@@ -110,7 +112,7 @@ abstract class IdentifierMetaConformanceTestCase extends JsonApiFunctionalTestCa
 
         $info = $document['info'] ?? null;
         self::assertIsArray($info);
-        self::assertSame(['contract' => \max(GeneratorContract::BASELINE, GeneratorContract::IDENTIFIER_META)], $info['x-generator'] ?? null);
+        self::assertSame(['contract' => \max(GeneratorContract::BASELINE, GeneratorContract::IDENTIFIER_META, $this->linkageTier())], $info['x-generator'] ?? null);
 
         $components = $document['components'] ?? null;
         self::assertIsArray($components);
