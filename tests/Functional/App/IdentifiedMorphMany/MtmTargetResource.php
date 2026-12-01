@@ -7,6 +7,7 @@ namespace haddowg\JsonApiBundle\Tests\Functional\App\IdentifiedMorphMany;
 use haddowg\JsonApi\Collection\CollectionResult;
 use haddowg\JsonApi\Collection\LinkRows\LinkRowQuery;
 use haddowg\JsonApi\Hydrator\Relationship\ToManyRelationship;
+use haddowg\JsonApi\Pagination\CursorPaginator;
 use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\MorphToMany;
@@ -25,12 +26,22 @@ final class MtmTargetResource extends AbstractResource
 {
     public static string $type = 'targets';
 
+    /**
+     * Whether `options` declares its own cursor paginator, which fails the build.
+     */
+    public static bool $cursor = false;
+
     public function fields(): array
     {
+        $options = MorphToMany::make('options', ['agencies', 'advertisers', 'publishers']);
+        if (self::$cursor) {
+            $options->paginate(CursorPaginator::make());
+        }
+
         return [
             Id::make(),
             Str::make('name'),
-            MorphToMany::make('options', ['agencies', 'advertisers', 'publishers'])
+            $options
                 ->countable()
                 ->queriedBy(static fn(mixed $target, LinkRowQuery $query): CollectionResult => MtmOptionCatalog::page($query))
                 ->fields(Str::make('label')->readOnly())

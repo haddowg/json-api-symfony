@@ -425,6 +425,14 @@ final class ServableResourceWarmer implements CacheWarmerInterface
         // the related type's provider reads, so one that can't fails the warm-up.
         PivotStorageGuard::check($this->providers, $type, $serializer);
 
+        // A queried relation's closure only ever pages by offset, so neither its own
+        // paginator nor the server's fallback may be a cursor one.
+        foreach ($serializer->allFields() as $relation) {
+            if ($relation instanceof MorphToMany) {
+                LinkRowQuery::assertOffsetPaginated($relation, $server->defaultPaginator());
+            }
+        }
+
         foreach ($serializer->allFields() as $relation) {
             $notice = $relation instanceof MorphToMany ? LinkRowQuery::inMemoryNotice($relation, $server->defaultPaginator()) : null;
             if ($notice !== null) {
