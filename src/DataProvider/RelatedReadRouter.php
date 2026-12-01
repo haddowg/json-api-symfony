@@ -179,6 +179,15 @@ final class RelatedReadRouter implements ResetInterface
     public function identifiedPages(Server $server, string $type, MorphToMany $relation, array $parents, JsonApiRequestInterface $request, bool $load = false, ?CollectionCriteria $criteria = null): array
     {
         $window = $criteria?->window;
+
+        // A queried relation's closure returns each parent's page in the relation's own
+        // order, and decides which members the caller sees.
+        if ($relation->isQueried()) {
+            $query = LinkRowQuery::resolve($relation, request: $request, window: $window, countable: $criteria !== null && $criteria->wantsCount);
+            $pages = \array_map(static fn(object $parent): CollectionResult => $relation->queryMembers($parent, $query, $request), $parents);
+
+            return $load ? $this->withTargets($server, $pages, $request) : $pages;
+        }
         if ($window !== null && !$window instanceof OffsetWindow && $criteria !== null) {
             $pages = \array_map(fn(object $parent): CollectionResult => $this->pageIdentified($server, $type, $parent, $relation, $criteria, $request), $parents);
 
@@ -307,7 +316,9 @@ final class RelatedReadRouter implements ResetInterface
      * no sort requested the relation's default read order applies. Each guarded member type
      * is narrowed first to the storage keys its provider admits ({@see narrowed()}), so the
      * page is cut from the admitted rows and is never short. The parent type's provider queries the rows when it implements
-     * {@see LinkRowQueryInterface}; otherwise core's {@see InMemoryLinkRows} does.
+     * {@see LinkRowQueryInterface}; otherwise core's {@see InMemoryLinkRows} does. A relation
+     * declared with `queriedBy()` hands the query to its closure instead, over every filter
+     * and sort it declares, and nothing narrows it.
      *
      * @return CollectionResult<IdentifiedMember>
      *
@@ -325,6 +336,10 @@ final class RelatedReadRouter implements ResetInterface
             $criteria->window,
             $criteria->wantsCount,
         );
+
+        if ($relation->isQueried()) {
+            return $relation->queryMembers($parent, $query, $request);
+        }
 
         $query = $this->narrowed($server, $type, $relation, [$parent], $query, $request)[0];
 
@@ -1081,6 +1096,17 @@ final class RelatedReadRouter implements ResetInterface
             }
 
             return $provider->countByForeignKey($relatedType, $relation, $foreignKey, $keyed, $criteria, $request) + \array_fill_keys(\array_map('strval', \array_keys($keyed->keys)), 0);
+        }
+
+        // A queried relation's closure counts its members.
+        if (self::identifiesMembers($relation) && $relation->isQueried()) {
+            $serializer = $server->serializerFor($type);
+            $counts = [];
+            foreach ($parents as $parent) {
+                $counts[$serializer->getId($parent)] = $relation->countMembers($parent, $request);
+            }
+
+            return $counts;
         }
 
         // The pairs each guarded type's provider admits, before any page.

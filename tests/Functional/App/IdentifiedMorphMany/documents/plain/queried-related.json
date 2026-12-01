@@ -1,0 +1,1 @@
+{"errors":[{"status":"404","code":"RELATIONSHIP_NOT_EXISTS","title":"The requested relationship does not exist!","detail":"The requested relationship 'options' does not exist!"}],"jsonapi":{"version":"1.1"}}

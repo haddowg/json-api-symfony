@@ -13,6 +13,7 @@ use haddowg\JsonApi\OpenApi\Metadata\DeclaresIdentifiedMembers;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresIdentifierMeta;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresLinkageResolution;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresPolymorphicRelation;
+use haddowg\JsonApi\OpenApi\Metadata\DeclaresQueriedMembers;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresRelationDefaultSort;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresRelationExampleId;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresRelationUriFieldName;
@@ -53,7 +54,7 @@ use haddowg\JsonApiBundle\DataProvider\RelationCriteriaFactory;
  * names is resolved by the {@see MetadataSource} from the owning type's persister and
  * the related types' providers.
  */
-final readonly class RelationMetadata implements RelationMetadataInterface, DeclaresWriteOnlyRelation, DeclaresDeprecatedRelation, DeclaresRelationUriFieldName, DeclaresAlwaysCounted, DeclaresRelationExampleId, DeclaresPolymorphicRelation, DeclaresIdentifiedMembers, DeclaresIdentifierMeta, DeclaresRelationDefaultSort, DeclaresFixedMembership, DeclaresDroppedFilterDefaults, DeclaresDetachmentRefusal, DeclaresLinkageResolution, \haddowg\JsonApi\OpenApi\Metadata\DeclaresOpenRelationMeta
+final readonly class RelationMetadata implements RelationMetadataInterface, DeclaresWriteOnlyRelation, DeclaresDeprecatedRelation, DeclaresRelationUriFieldName, DeclaresAlwaysCounted, DeclaresRelationExampleId, DeclaresPolymorphicRelation, DeclaresIdentifiedMembers, DeclaresQueriedMembers, DeclaresIdentifierMeta, DeclaresRelationDefaultSort, DeclaresFixedMembership, DeclaresDroppedFilterDefaults, DeclaresDetachmentRefusal, DeclaresLinkageResolution, \haddowg\JsonApi\OpenApi\Metadata\DeclaresOpenRelationMeta
 {
     /**
      * @param list<string> $relatedIncludablePaths the related type's includable paths (resolved by the source)
@@ -118,6 +119,11 @@ final readonly class RelationMetadata implements RelationMetadataInterface, Decl
     public function storesIdentifiers(): bool
     {
         return RelatedReadRouter::identifiesMembers($this->relation);
+    }
+
+    public function isQueried(): bool
+    {
+        return RelatedReadRouter::identifiesMembers($this->relation) && $this->relation->isQueried();
     }
 
     public function isToMany(): bool

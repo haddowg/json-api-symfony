@@ -38,6 +38,7 @@ class MtmDoctrineTestKernel extends AbstractMtmKernel
             $this->userResource() => MtmUser::class,
             MtmAccountResource::class => MtmUser::class,
             MtmTagAccountResource::class => MtmUser::class,
+            MtmTargetResource::class => MtmUser::class,
         ];
     }
 

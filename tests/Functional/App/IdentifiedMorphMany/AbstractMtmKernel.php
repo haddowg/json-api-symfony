@@ -18,7 +18,8 @@ use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 
 /**
  * Serves `users`, whose identified `companies` reach agencies, advertisers and
- * publishers. A hiding kernel hides agency 2 from the agencies' provider.
+ * publishers, and `targets`, whose queried `options` reach the same types. A hiding
+ * kernel hides agency 2 from the agencies' provider.
  */
 abstract class AbstractMtmKernel extends Kernel
 {
@@ -94,15 +95,16 @@ abstract class AbstractMtmKernel extends Kernel
             'version' => '1.1',
         ]);
 
-        // The undeclared-type 500 logs an error; keep it off the test output.
-        $builder->register('logger', \Psr\Log\NullLogger::class);
+        // The undeclared-type 500 logs an error; keep it off the test output, and collect
+        // the warm-up notices.
+        $builder->register('logger', \haddowg\JsonApiBundle\Tests\Functional\App\RelationOrder\CollectingLogger::class)->setPublic(true);
 
         $services = $container->services()
             ->defaults()
             ->autowire()
             ->autoconfigure();
 
-        foreach ([MtmAgencyResource::class, MtmAdvertiserResource::class, MtmPublisherResource::class, $this->userResource(), MtmAccountResource::class, MtmTagAccountResource::class] as $resource) {
+        foreach ([MtmAgencyResource::class, MtmAdvertiserResource::class, MtmPublisherResource::class, $this->userResource(), MtmAccountResource::class, MtmTagAccountResource::class, MtmTargetResource::class] as $resource) {
             $definition = $services->set($resource);
             $entity = $this->entities()[$resource] ?? null;
             if ($entity !== null) {

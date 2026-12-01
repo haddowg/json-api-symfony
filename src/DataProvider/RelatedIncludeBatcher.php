@@ -530,6 +530,12 @@ final class RelatedIncludeBatcher
             return [];
         }
 
+        // A queried relation renders no linkage in a document that holds its parent, and
+        // can't be included, so nothing reads it here.
+        if (RelatedReadRouter::identifiesMembers($relation) && $relation->isQueried()) {
+            return [];
+        }
+
         // Its linkage renders from the stored pairs. A read of the members loads them all;
         // otherwise each guarded type is narrowed to the ids its provider admits.
         if (RelatedReadRouter::identifiesMembers($relation)) {
