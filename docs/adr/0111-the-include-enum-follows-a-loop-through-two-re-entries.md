@@ -1,0 +1,3 @@
+# The include enum follows a relation loop through two re-entries
+
+The server accepts any `?include` path within the depth cap, loops included, so an enum that stopped at the first repeated type made generated clients refuse paths like `retryOf.startedBy` that the server serves. The OpenAPI walk now descends into a type while it appears on the branch fewer than three times, the root counting as one. That covers the common self-reference and two-type loop paths without letting a type with several relations back to itself fill the enum up to the cap, and it ends the walk when the cap is unlimited. A type that needs fewer paths narrows the enum with `getExcludedIncludePaths()` or a lower `maxIncludeDepth()`.
