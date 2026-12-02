@@ -26,6 +26,8 @@ use Symfony\Component\HttpFoundation\Response;
  */
 abstract class SingleTargetPolymorphicConformanceTestCase extends JsonApiFunctionalTestCase
 {
+    use RenderedLinkageAssertions;
+
     private const array PROFILES = ['HTTP_ACCEPT' => 'application/vnd.api+json;profile="' . RelationshipQueriesProfile::URI . ' ' . CountableProfile::URI . '"'];
 
     /**
@@ -113,7 +115,7 @@ abstract class SingleTargetPolymorphicConformanceTestCase extends JsonApiFunctio
         self::assertInstanceOf(DocumentFactory::class, $factory);
         $document = $factory->forServer()->toArray();
 
-        self::assertSame(GeneratorContract::BASELINE, $this->at($document, 'info', 'x-generator', 'contract'));
+        self::assertSame(\max(GeneratorContract::BASELINE, $this->linkageTier()), $this->at($document, 'info', 'x-generator', 'contract'));
 
         self::assertSame(
             ['anyOf' => [['oneOf' => [['$ref' => '#/components/schemas/AuthorsResourceIdentifier']], 'discriminator' => ['propertyName' => 'type', 'mapping' => ['authors' => '#/components/schemas/AuthorsResourceIdentifier']]], ['type' => 'null']]],

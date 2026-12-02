@@ -22,6 +22,8 @@ use PHPUnit\Framework\Attributes\Test;
  */
 abstract class IdentifiedMorphToManyConformanceTestCase extends JsonApiFunctionalTestCase
 {
+    use RenderedLinkageAssertions;
+
     public const string COUNTS_ACCEPT = 'application/vnd.api+json;profile="' . CountableProfile::URI . '"';
 
     /**
@@ -50,6 +52,15 @@ abstract class IdentifiedMorphToManyConformanceTestCase extends JsonApiFunctiona
         'queried-relationship-filter' => ['/targets/1/relationships/options?filter[name]=North', null, 400],
         'queried-relationship-sort' => ['/targets/1/relationships/options?sort=name', null, 400],
         'queried-related' => ['/targets/1/options', null, 404],
+    ];
+
+    /**
+     * The relations whose relationship object requires `data`, by type.
+     */
+    private const array REQUIRED_LINKAGE = [
+        'accounts' => ['companies', 'rankedCompanies'],
+        'tag-accounts' => ['tagged', 'looseTagged'],
+        'users' => ['companies'],
     ];
 
     private const array USER_ONE = ['agencies:1', 'advertisers:1', 'publishers:1', 'agencies:2', 'advertisers:2', 'agencies:3'];
@@ -97,6 +108,18 @@ abstract class IdentifiedMorphToManyConformanceTestCase extends JsonApiFunctiona
 
             self::assertFileExists($file);
             self::assertSame(\file_get_contents($file), $response->getContent(), $path);
+        }
+    }
+
+    #[Test]
+    public function everyRelationshipTheDocumentRequiresDataOfCarriesIt(): void
+    {
+        $required = $this->requiredLinkage();
+        // The Laravel adapter's twin asserts the same relations.
+        self::assertSame(self::REQUIRED_LINKAGE, $required);
+
+        foreach (['/users', '/users?include=companies', '/accounts', '/accounts?include=companies,rankedCompanies', '/tag-accounts', '/tag-accounts?include=tagged,looseTagged'] as $path) {
+            $this->assertRequiredLinkageRenders($required, $this->get($path), $path);
         }
     }
 

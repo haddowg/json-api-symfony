@@ -75,6 +75,11 @@ final class InMemorySecuredWidgetResource extends AbstractResource
             HasMany::make('blockedPartners', 'securedWidgets')->storedAs('partners')->countable()->security(read: "is_granted('ROLE_ADMIN')"),
             // A bool read declares the relation and enforces nothing.
             HasMany::make('publicPartners', 'securedWidgets')->storedAs('partners')->countable()->security(read: false),
+            // Eager linkage: a caller the widgets' collection gate refuses gets `eagerPartners`
+            // as links alone, so only `openEagerPartners`, which declares a public read,
+            // always carries `data`.
+            HasMany::make('eagerPartners', 'securedWidgets')->storedAs('partners')->withData(),
+            HasMany::make('openEagerPartners', 'securedWidgets')->storedAs('partners')->withData()->security(read: false),
             // Hidden from everyone but an admin, so a non-admin gets a 404 at its endpoints.
             BelongsTo::make('staffPartner', 'securedWidgets')->storedAs('partner')->hidden(
                 static fn(mixed $model, JsonApiRequestInterface $request): bool => $request->getHeaderLine('Authorization') !== 'Bearer admin',

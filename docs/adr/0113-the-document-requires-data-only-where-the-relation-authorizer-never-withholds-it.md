@@ -1,0 +1,3 @@
+# The document requires data only where the relation authorizer never withholds it
+
+The bundle answers core's `DeclaresRelationDataWithholding` from the same rules `RelationAuthorizer` applies: a string read permission can withhold a relationship's data, a bool one never does, and with none a to-many is withheld when a related type's `securityList` refuses the caller. A related type's single-row `securityRead` is left out, unlike the through-filter check, because a list shows what its query returns and is never withheld row by row; without security facts the answer is yes, so no relationship object claims data it can't vouch for.

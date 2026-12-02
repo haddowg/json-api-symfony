@@ -7,6 +7,7 @@ namespace haddowg\JsonApiBundle\OpenApi\Metadata;
 use haddowg\JsonApi\Exception\ErrorCatalogSourceInterface;
 use haddowg\JsonApi\OpenApi\Metadata\OperationResponseInterface;
 use haddowg\JsonApi\OpenApi\Metadata\OperationType;
+use haddowg\JsonApi\OpenApi\Metadata\RelationMetadataInterface;
 use haddowg\JsonApi\OpenApi\Metadata\ServerMetadataInterface;
 use haddowg\JsonApi\OpenApi\Metadata\TypeMetadataInterface;
 use haddowg\JsonApi\OpenApi\Tag;
@@ -193,6 +194,7 @@ final class MetadataSource
             scopeCatalog: $this->scopeCatalog?->all() ?? [],
             security: $this->securityFor(static fn(): string => $serverName, $types),
             refusesThrough: $this->refusesThroughFor(static fn(): string => $serverName),
+            withholdsData: $this->withholdsDataFor(static fn(): string => $serverName),
             pivotRows: $this->relatedReads()?->pivotRows(),
             strictQueryParameters: $server->strictQueryParameters(),
             validatesRequestDocuments: $this->validatesRequestDocuments,
@@ -236,6 +238,20 @@ final class MetadataSource
         }
 
         return fn(\haddowg\JsonApi\Resource\Filter\RelationHop $hop): bool => $this->securityFacts()?->canRefuseThrough($serverOf($hop->parentType), $hop->relation) ?? false;
+    }
+
+    /**
+     * Whether some caller can be refused a relation's data on a parent's document, as the
+     * server `$serverOf` names for the type declaring it decides. With no security facts it
+     * answers yes, so no relationship object claims `data` it can't vouch for.
+     *
+     * @param \Closure(?string): string $serverOf
+     *
+     * @return \Closure(TypeMetadataInterface, RelationMetadataInterface): bool
+     */
+    private function withholdsDataFor(\Closure $serverOf): \Closure
+    {
+        return fn(TypeMetadataInterface $type, RelationMetadataInterface $relation): bool => $this->securityFacts()?->canWithholdRelationData($serverOf($type->type()), $relation) ?? true;
     }
 
     /**
@@ -328,6 +344,7 @@ final class MetadataSource
             // The one atomic endpoint the document lists is the default server's.
             security: $this->securityFor(static fn(?string $type): string => $serverOfType[$type ?? ''] ?? ServerProvider::DEFAULT_SERVER, $types),
             refusesThrough: $this->refusesThroughFor(static fn(?string $type): string => $serverOfType[$type ?? ''] ?? ServerProvider::DEFAULT_SERVER),
+            withholdsData: $this->withholdsDataFor(static fn(?string $type): string => $serverOfType[$type ?? ''] ?? ServerProvider::DEFAULT_SERVER),
             pivotRows: $this->relatedReads()?->pivotRows(),
             strictQueryParameters: $strict,
             validatesRequestDocuments: $this->validatesRequestDocuments,
