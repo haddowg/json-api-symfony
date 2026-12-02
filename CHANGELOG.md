@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.27.0](https://github.com/haddowg/json-api-symfony/compare/v2.26.0...v2.27.0) (2026-12-02)
+
+
+### Features
+
+* declare which relationships the security layer can withhold; a withData() or identified to-many relation that no caller can be refused now requires data in the OpenAPI document, which moves the document to generator contract 50 ([c364891](https://github.com/haddowg/json-api-symfony/commit/c364891170dbdc205eba8685907b4acd7683ad40))
+* serve a queriedBy() MorphToMany through its closure ([#464](https://github.com/haddowg/json-api-symfony/issues/464)) ([6fc3fde](https://github.com/haddowg/json-api-symfony/commit/6fc3fded0813a10382352dbc25e569f962365064))
+
+
+### Bug Fixes
+
+* advertise include paths through a relation loop up to two re-entries; an application whose relations loop back to a type now advertises more include paths in its OpenAPI include enum ([446dd1c](https://github.com/haddowg/json-api-symfony/commit/446dd1c1c4d05db0da1312d1eaa3396bc717ffb2))
+
 ## [2.26.0](https://github.com/haddowg/json-api-symfony/compare/v2.25.0...v2.26.0) (2026-11-28)
 
 
