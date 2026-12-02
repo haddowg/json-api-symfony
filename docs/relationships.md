@@ -2164,6 +2164,57 @@ such a relation once it declares pivot fields, filters, sorts, an order, a count
 paginator. Its `fillUsing()` decides which rows exist, and the bundle then writes each
 member's `meta.pivot` onto the row the closure returns for it.
 
+#### Members a closure queries with `queriedBy()`
+
+When the members are computed, such as the values a setting may hold, and the application
+already filters and pages them in SQL, declare `queriedBy()`. Its closure receives the
+parent, core's `LinkRowQuery` and the request, and returns the page as a `CollectionResult`
+of `IdentifiedMember` values.
+
+> **Scoping is the closure's job.** The bundle doesn't narrow a queried relation by the
+> scopes of its member types: no Doctrine query extension or scoping provider on a member
+> type narrows its pages. A member the caller mustn't see still shows up if the
+> closure returns it. The closure receives the request, so apply the caller's scope in its
+> own query.
+
+```php
+MorphToMany::make('options', ['publishers', 'countries', 'categories'])
+    ->countable()
+    ->queriedBy(static fn(Target $target, LinkRowQuery $query, JsonApiRequestInterface $request): CollectionResult
+        => $options->page($target, $query, $security->getUser()))
+    ->fields(Str::make('label')->readOnly())
+    ->withFilters(Where::make('search'), Where::make('advertiser')->integer())
+    ->withSorts(SortByField::make('label'))
+    ->defaultSort(new SortDirective(SortByField::make('label'), descending: false))
+    ->withoutRelatedEndpoint(),
+```
+
+`GET /targets/{id}/relationships/options` hands the closure the request's filters and
+sorts, every one the relation declares and none it doesn't, with the endpoint's page and
+whether `?withCount=_self_` counts it, and renders the page it returns, each member's row
+as its `meta.pivot`. Nothing loads all of a parent's members, and nothing narrows the
+query first, as the warning above says. The closure breaks ties so pages don't overlap. The related endpoint, when it is exposed, pages
+through the closure the same way and loads only that page's rows, one `id IN (...)` per
+type. `?withCount=options` on a parent asks the closure for a counted empty page.
+
+A parent's document renders the relationship's links and meta only, never `data`, and
+the closure doesn't run for it; `?include=options` is a `400`. Declare
+`withoutRelatedEndpoint()` when the member types are related-only, so only the
+relationship endpoint is routed.
+
+Writes go through `fillUsing()`. A write that needs the current members reads every one
+through the closure, with no filters and no window: a replace that keeps the members a
+scope hides, a write of pivot fields, and the relationship write's response, whose linkage
+echo lists every member. Keep that cost in mind when a parent has many members.
+
+The closure only ever receives an `OffsetWindow` or no window. A cursor paginator fails
+`cache:warmup`, whether it is the relation's own or the server's default the relation
+falls back to, with `MorphToMany relation "options" declares queriedBy() and is paged by a
+cursor paginator, but its closure only ever receives an offset window. Give the relation an
+offset paginator with paginate(), such as PagePaginator or OffsetPaginator.` The
+warm-up notice about in-memory link rows never fires for such a relation. Both the
+Doctrine and in-memory providers serve it alike, since neither queries it.
+
 ## Flattened (`on()`) attributes and eager loading
 
 A scalar attribute can be **flattened** from a chain of declared, to-one relations'

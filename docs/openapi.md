@@ -956,9 +956,20 @@ final class UserResource extends AbstractResource { /* … */ }
 
 [json-api-mcp](https://haddowg.github.io/json-api-ts/mcp/#leave-out-or-rename-a-tool)
 leaves out the tool for an operation carrying `x-mcp: false`. An `x-mcp` object with
-`name`, `title` or `description` keeps the tool and overrides those fields instead.
-Relationship endpoints never become tools, so `x-mcp` matters on the related reads, the
-CRUD operations and custom actions.
+`name`, `title` or `description` keeps the tool and overrides those fields instead. It
+applies to every operation that becomes a tool: the CRUD operations, custom actions, the
+related reads, and the relationship read of a relation with no related endpoint, which
+becomes a `<type>_<relation>_linkage` tool keyed `fetchRelationship.<relation>`. Relationship
+writes, and the relationship read of a relation that has a related endpoint, never become
+tools, so `x-mcp` on them is ignored.
+
+The relationship read of a [`queriedBy()`](relationships.md#members-a-closure-queries-with-queriedby)
+relation, and its related read when it has one, carry `x-mcp: {"parentLinkage": false}`, which
+tells the MCP server the relation's linkage is read from those operations, since a parent's
+document never renders it. An `x-mcp` you declare for `fetchRelationship.<relation>` or
+`fetchRelated.<relation>` merges with it: an object keeps its members and gains
+`parentLinkage: false` unless it sets `parentLinkage` itself, and `x-mcp: false` stays as it is.
+it is.
 
 Each operation takes `extensions` first, then the set under its `Operation` case name,
 then the set under its operation name, and a later set wins on a shared key. A CRUD operation takes one key or the other, so declaring both

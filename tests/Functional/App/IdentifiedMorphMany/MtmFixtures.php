@@ -71,6 +71,7 @@ final class MtmFixtures
             // The accounts are the users under a second type, the same objects.
             $graph['accounts'] = $graph['users'];
             $graph['tag-accounts'] = $graph['users'];
+            $graph['targets'] = $graph['users'];
             foreach ($graph as $name => $items) {
                 $byId = [];
                 foreach ($items as $item) {

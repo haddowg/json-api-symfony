@@ -1,0 +1,1 @@
+{"errors":[{"status":"400","code":"SORTING_UNRECOGNIZED","title":"Sorting parameter is unrecognized","detail":"Sorting parameter 'name' can't be recognized by the endpoint!","source":{"parameter":"sort"}}],"jsonapi":{"version":"1.1"}}
