@@ -7,6 +7,8 @@ namespace haddowg\JsonApiBundle\DataProvider;
 use haddowg\JsonApi\Collection\CollectionResult;
 use haddowg\JsonApi\Operation\QueryParameters;
 use haddowg\JsonApi\Pagination\CursorPaginator;
+use haddowg\JsonApi\Remote\RemoteResourceObject;
+use haddowg\JsonApi\Remote\RemoteSerializer;
 use haddowg\JsonApi\Request\JsonApiRequestInterface;
 use haddowg\JsonApi\Request\RelatedQuery;
 use haddowg\JsonApi\Resource\AbstractResource;
@@ -23,6 +25,7 @@ use haddowg\JsonApi\Serializer\IncludeControlsInterface;
 use haddowg\JsonApi\Serializer\RelationshipLinkageInterface;
 use haddowg\JsonApi\Serializer\SerializerInterface;
 use haddowg\JsonApi\Server\Server;
+use haddowg\JsonApiBundle\Security\ReadableRows;
 use haddowg\JsonApiBundle\Serializer\ProviderReadLoadState;
 use haddowg\JsonApiBundle\Serializer\WindowedRelationshipLinkage;
 use haddowg\JsonApiBundle\Serializer\WindowedRelationshipPagination;
@@ -168,6 +171,8 @@ final class RelatedIncludeBatcher
         private readonly IdentifiedTargetGuard $guard,
         private readonly RelationCriteriaFactory $relationCriteria = new RelationCriteriaFactory(),
         ?RelationshipWindowBatcher $windows = null,
+        // The read gates a row reached through a remote resource's relation passes.
+        private readonly ?ReadableRows $rows = null,
     ) {
         $this->windows = $windows ?? new RelationshipWindowBatcher($providers, $types, $relationCriteria, $router);
     }
@@ -387,6 +392,11 @@ final class RelatedIncludeBatcher
         }
 
         $serializer = $server->serializerFor($type);
+        if ($serializer instanceof RemoteSerializer) {
+            $this->walkRemoteLevel($server, $entities, $serializer, $request, $basePath, $maxDepth, $allowedPaths, $linkages);
+
+            return;
+        }
 
         // Relations already loaded at this level, keyed by name, holding their targets,
         // so an eager relation that is also included loads once.
@@ -437,6 +447,161 @@ final class RelatedIncludeBatcher
                 $this->loadRelation($server, $type, $rendering, $relation, $request, false, false, $linkages, linkageOnly: true, firstPage: true, root: $basePath === '');
             }
         }
+    }
+
+    /**
+     * Walks a level of remote resources: each included relation's targets are found in
+     * the owner's answer when the owner included them, and otherwise loaded by id through
+     * their type's own provider, one call per type, under its scope and read gate. Each
+     * target is handed to the remote resource's answer, so the serializer renders it, and
+     * the walk descends into the targets as into any other level, so a local type reached
+     * back from a remote one batches and scopes its own relations. A target that doesn't
+     * come back is handed over as none, which leaves it out of the linkage. A relation
+     * rendered for its linkage alone loads only the local rows a scope or read gate could
+     * hide, for the same reason.
+     *
+     * @param list<object>                                   $entities
+     * @param list<string>|null                              $allowedPaths
+     * @param array<int, array<string, RelationshipLinkage>> $linkages
+     */
+    private function walkRemoteLevel(
+        Server $server,
+        array $entities,
+        RemoteSerializer $serializer,
+        JsonApiRequestInterface $request,
+        string $basePath,
+        ?int $maxDepth,
+        ?array $allowedPaths,
+        array &$linkages,
+    ): void {
+        $parents = \array_values(\array_filter($entities, static fn(object $entity): bool => $entity instanceof RemoteResourceObject));
+
+        foreach ($serializer->descriptor->relations as $relation) {
+            $childPath = $basePath === '' ? $relation->name : $basePath . '.' . $relation->name;
+            $included = $relation->includable
+                && $request->isIncludedRelationship($basePath, $relation->name, [])
+                && ($maxDepth === null || (\substr_count($childPath, '.') + 1) <= $maxDepth)
+                && ($allowedPaths === null || \in_array($childPath, $allowedPaths, true));
+            // Linkage alone that renders is checked for the local rows it names that a
+            // scope or read gate could hide, so it shows no id a local relation wouldn't.
+            if (!$included && !$request->isIncludedField($serializer->descriptor->type, $relation->name)) {
+                continue;
+            }
+
+            // Every target the parents link to, by type and id, with the parents linking it.
+            $wanted = [];
+            foreach ($parents as $parent) {
+                $data = $parent->relationship($relation->name)['data'] ?? null;
+                foreach (\is_array($data) && \array_is_list($data) ? $data : [$data] as $identifier) {
+                    $targetType = \is_array($identifier) ? ($identifier['type'] ?? null) : null;
+                    $id = \is_array($identifier) ? ($identifier['id'] ?? null) : null;
+                    if (\is_string($targetType) && (\is_string($id) || \is_int($id))) {
+                        $wanted[$targetType][(string) $id][] = $parent;
+                    }
+                }
+            }
+
+            foreach ($wanted as $targetType => $byId) {
+                if (!$server->hasSerializerFor($targetType)) {
+                    continue;
+                }
+                $remote = $server->serializerFor($targetType) instanceof RemoteSerializer;
+                if (!$included && ($remote || !$this->hidesRows($targetType))) {
+                    continue;
+                }
+
+                $found = [];
+                $missing = [];
+                foreach ($byId as $id => $linking) {
+                    foreach ($remote ? $linking : [] as $parent) {
+                        $raw = $parent->index->find($targetType, (string) $id);
+                        if ($raw !== null) {
+                            $found[(string) $id] = new RemoteResourceObject($raw, $parent->index);
+
+                            break;
+                        }
+                    }
+                    if (!isset($found[(string) $id])) {
+                        $missing[] = (string) $id;
+                    }
+                }
+                if ($missing !== [] && $this->providers->supportsType($targetType)) {
+                    foreach ($this->loadByIds($server, $targetType, $missing, $request) as $id => $row) {
+                        if ($remote || $this->rows === null || $this->rows->allowsAs($row, $targetType)) {
+                            $found[$id] = $row;
+                        }
+                    }
+                }
+
+                $targets = [];
+                foreach ($byId as $id => $linking) {
+                    $target = $found[(string) $id] ?? null;
+                    foreach ($linking as $parent) {
+                        $parent->index->remember($targetType, (string) $id, $target);
+                    }
+                    if ($target !== null) {
+                        $targets[] = $target;
+                    }
+                }
+
+                if (!$included) {
+                    continue;
+                }
+
+                $targets = $this->unique($targets);
+                $this->remember($targets);
+                $this->walkLevel($server, $targets, $targetType, $request, $childPath, $maxDepth, $allowedPaths, $linkages);
+            }
+        }
+    }
+
+    /**
+     * Whether a row of the local `$type` can be hidden from the caller: its type declares a
+     * read gate, or its provider scopes a load by id.
+     */
+    private function hidesRows(string $type): bool
+    {
+        if ($this->rows?->guardsType($type) === true) {
+            return true;
+        }
+        if (!$this->providers->supportsType($type)) {
+            return false;
+        }
+        $provider = $this->providers->forType($type);
+
+        return !$provider instanceof FetchesByIdsInterface || $provider->scopesFetchByIds($type);
+    }
+
+    /**
+     * The rows of `$type` with the wire ids `$ids` its provider admits, keyed by wire id:
+     * one {@see FetchesByIdsInterface::fetchByIds()} when it can, else one `fetchOne()` per id.
+     *
+     * @param list<string> $ids
+     *
+     * @return array<string, object>
+     */
+    private function loadByIds(Server $server, string $type, array $ids, JsonApiRequestInterface $request): array
+    {
+        $provider = $this->providers->forType($type);
+        if ($provider instanceof FetchesByIdsInterface) {
+            $rows = $provider->fetchByIds($type, $ids, $request);
+        } else {
+            $rows = [];
+            foreach ($ids as $id) {
+                $row = $provider->fetchOne($type, $id);
+                if ($row !== null) {
+                    $rows[] = $row;
+                }
+            }
+        }
+
+        $serializer = $server->serializerFor($type);
+        $byId = [];
+        foreach ($rows as $row) {
+            $byId[$serializer->getId($row)] = $row;
+        }
+
+        return $byId;
     }
 
     /**

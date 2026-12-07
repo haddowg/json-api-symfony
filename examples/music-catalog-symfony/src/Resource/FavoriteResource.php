@@ -4,14 +4,21 @@ declare(strict_types=1);
 
 namespace haddowg\JsonApiBundle\Examples\MusicCatalog\Resource;
 
+use haddowg\JsonApi\Pagination\CursorPaginator;
+use haddowg\JsonApi\Pagination\MultiPaginator;
+use haddowg\JsonApi\Pagination\PagePaginator;
+use haddowg\JsonApi\Pagination\PaginatorInterface;
 use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\BelongsTo;
 use haddowg\JsonApi\Resource\Field\DateTime;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\MorphTo;
+use haddowg\JsonApi\Resource\Filter\WhereIdIn;
 use haddowg\JsonApi\Resource\Filter\WhereMorph;
 use haddowg\JsonApi\Resource\Filter\WhereSet;
+use haddowg\JsonApi\Resource\Sort\SortByField;
 use haddowg\JsonApiBundle\Attribute\AsJsonApiResource;
+use haddowg\JsonApiBundle\Examples\MusicCatalog\DataFixtures\SeedManifest;
 use haddowg\JsonApiBundle\Examples\MusicCatalog\Entity\Favorite;
 
 /**
@@ -85,6 +92,30 @@ final class FavoriteResource extends AbstractResource
             WhereSet::make('dated', 'favoritedAt')
                 ->default(true)
                 ->describedAs('Whether the favorite records when it was made. Undated favorites are left out unless asked for.'),
+            // The admin server holds favorites as a remote type and reads them by id, and
+            // a user's favorites one page per user, partitioned by `user`.
+            WhereIdIn::make(),
+            WhereIdIn::make('user')->acceptsList(),
         ];
+    }
+
+    public function sorts(): array
+    {
+        return [
+            SortByField::make('favoritedAt')->describedAs('By when the favorite was made.'),
+        ];
+    }
+
+    /**
+     * Pages by number by default, or by cursor with `page[kind]=cursor`, and cuts one page
+     * per user for `page[partition]=user`. The admin server reads a user's favorites a
+     * cursor page at a time, passing the cursors this server mints back to it.
+     */
+    public function pagination(?PaginatorInterface $serverDefault): PaginatorInterface
+    {
+        return MultiPaginator::make(
+            PagePaginator::make()->withMaxPerPage(SeedManifest::MAX_PER_PAGE),
+            CursorPaginator::make()->withMaxPerPage(SeedManifest::MAX_PER_PAGE),
+        )->default('page')->partitionableBy('user');
     }
 }

@@ -612,6 +612,23 @@ Without the interface the bundle calls `fetchCollection()` once per value with
 per partition. The Doctrine provider implements it with one windowed query where it can, and
 the in-memory provider pages its rows per value.
 
+## Remote types
+
+A [remote type](federation.md) is served by the bundle's own `RemoteDataProvider`, which
+reads it from its owner. You don't write a provider for one. It registers ahead of every
+application provider and claims a type only when the request's server registers it as
+remote, so a provider of yours can serve the same type on the server that owns it.
+
+It implements the interfaces this page describes, against the owner rather than storage:
+`FetchesByIdsInterface` and `AdmitsIdsInterface` read by id, `ReadsByForeignKeyInterface`
+reads a partitioned page, `fetchRelatedCollectionBatch()` answers a relation whose parent
+holds the remote ids, and `scopesRelatedReads()` answers `true`, so every relation into a
+remote type is read through it and never off your model. Its `fetchCollection()` throws.
+
+A model that holds a remote id returns it from the relation's getter, as a
+`RemoteResourceObject::identifier('favorites', $id)`, a plain id, or a list of either. The
+provider loads the resource when the request includes the relation.
+
 ## The in-memory provider as a worked example
 
 [`InMemoryDataProvider`](../src/DataProvider/InMemoryDataProvider.php),
@@ -824,6 +841,8 @@ fills a `Favorite`'s non-mapped target from its stored `targetType`/`targetId` p
   serializer that pairs with a reference-data provider.
 - [relationships.md](relationships.md) — related/relationship endpoints and the
   polymorphic rendering a custom provider feeds.
+- [federation.md](federation.md) — remote types and the provider that reads them from
+  their owner.
 - Core [adapters.md](https://github.com/haddowg/json-api/blob/main/docs/adapters.md) —
   the `FilterHandlerInterface`/`SortHandlerInterface` semantics and the array handlers
   the in-memory provider delegates to.

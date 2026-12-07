@@ -25,8 +25,11 @@ use haddowg\JsonApi\Scope\ScopeMatcherInterface;
 use haddowg\JsonApi\Serializer\RelationshipLoadStateInterface;
 use haddowg\JsonApi\Serializer\ResourceLinkContributorInterface;
 use haddowg\JsonApi\Server\Server;
+use haddowg\JsonApiBundle\DataProvider\DataProviderRegistry;
 use haddowg\JsonApiBundle\DataProvider\RelatedReadRouter;
 use haddowg\JsonApiBundle\Event\ServingEvent;
+use haddowg\JsonApiBundle\Federation\RemoteTargetLoader;
+use haddowg\JsonApiBundle\Federation\RemoteTypeRegistry;
 use haddowg\JsonApiBundle\Scope\ScopeTableProvider;
 use haddowg\JsonApiBundle\Security\RelationAuthorizer;
 use haddowg\JsonApiBundle\Serializer\ProviderReadLoadState;
@@ -172,6 +175,10 @@ final class ServerFactory
         // an application without Doctrine.
         private readonly ?StorageCastInterface $storageCast = null,
         private readonly int $maxPagePartitions = Server::DEFAULT_MAX_PAGE_PARTITIONS,
+        // The remote types each server registers; null when the application has none.
+        private readonly ?RemoteTypeRegistry $remoteTypes = null,
+        private readonly ?DataProviderRegistry $providers = null,
+        private readonly ?\haddowg\JsonApiBundle\Security\ReadableRows $readableRows = null,
     ) {}
 
     /**
@@ -298,6 +305,17 @@ final class ServerFactory
                 $this->standaloneSerializers[$type] ?? null,
                 $this->standaloneHydrators[$type] ?? null,
             );
+        }
+
+        // Types another server owns, rendered here and read from their owner. A remote
+        // resource's relation targets its owner didn't include load through each type's
+        // own provider.
+        $remoteTypes = $this->remoteTypes?->descriptors($this->serverName) ?? [];
+        foreach ($remoteTypes as $descriptor) {
+            $server = $server->withRemoteType($descriptor);
+        }
+        if ($remoteTypes !== [] && $this->providers !== null) {
+            $server = $server->withRemoteTargetLoader(new RemoteTargetLoader($this->providers, fn(): ?Server => $this->server, $this->readableRows));
         }
 
         // The serving bridge: one core `serving` handler that

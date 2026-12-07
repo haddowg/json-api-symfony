@@ -51,6 +51,19 @@ json_api:
             # base_uri is used verbatim, so it has to carry that mount too.
             base_uri: 'https://admin.music.example/admin'
 
+    # Federation: the admin server renders `favorites`, which the default server owns,
+    # as a remote type. Its descriptor was imported from the default server's OpenAPI
+    # document with `vendor/bin/json-api remote:import ... --types=favorites --owner=catalog`.
+    # The owner `catalog` is served in process by a kernel of its own (services.yaml),
+    # so every read goes through its routing, firewall and access rules, with the
+    # caller's forwarded Authorization header. A deployed owner would have a base_uri.
+    federation:
+        remote_types:
+            admin: ['%kernel.project_dir%/config/remote/admin']
+        owners:
+            catalog:
+                handler: music_catalog.catalog_owner
+
     # The JSON:API Atomic Operations extension (https://jsonapi.org/ext/atomic):
     # a batch of write operations applied in order, all-or-nothing, within one
     # request, with local-id (`lid`) cross-references. It is OFF by default; the

@@ -1,0 +1,3 @@
+# Linkage alone renders a stored remote id without a read
+
+A relation whose parent holds a remote type's id renders that id as linkage without asking the owner when the request doesn't include it, its related endpoint is not what is being read, and its resource doesn't include it by default; the remote provider tells these apart from the request's own include paths and route, since the batch call it answers carries no flag for it. Reading the owner for every rendered linkage would cost a remote call per document for ids the caller only sees, so the check is opt-in per relation with `admitsLinkage()`, which costs one id-only read for the ids on the page.

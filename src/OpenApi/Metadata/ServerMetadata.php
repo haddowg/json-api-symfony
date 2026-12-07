@@ -19,6 +19,7 @@ use haddowg\JsonApi\OpenApi\Metadata\DeclaresOperationScopeTable;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresOperationSecurity;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresReadOnlyAttributeRejection;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresRelationDataWithholding;
+use haddowg\JsonApi\OpenApi\Metadata\DeclaresRemoteTypes;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresStrictQueryParameters;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresThroughReadSecurity;
 use haddowg\JsonApi\OpenApi\Metadata\OperationKey;
@@ -62,11 +63,14 @@ use haddowg\JsonApi\Scope\ScopeTable;
  * table enforcement checks, read from the {@see \haddowg\JsonApiBundle\Scope\ScopeTableProvider}
  * only when the projection asks for it.
  *
+ * And core's {@see DeclaresRemoteTypes}, listing the remote types the server registers, so
+ * the document carries their components stamped `x-remote`.
+ *
  * And the runtime facts core's error coverage reads: which operations the security
  * layer can refuse ({@see DeclaresOperationSecurity}), whether query parameters are
  * strict, which documents are checked, and the default include depth.
  */
-final readonly class ServerMetadata implements ContributesErrorCodes, DeclaresLinkObjects, DeclaresReadOnlyAttributeRejection, DeclaresExampleGeneration, DeclaresOperationScopeTable, DeclaresMethodNotAllowed, DeclaresOperationSecurity, DeclaresThroughReadSecurity, DeclaresRelationDataWithholding, DeclaresStrictQueryParameters, DeclaresDocumentValidation, DeclaresMaxIncludeDepth, PivotRowRelations
+final readonly class ServerMetadata implements ContributesErrorCodes, DeclaresRemoteTypes, DeclaresLinkObjects, DeclaresReadOnlyAttributeRejection, DeclaresExampleGeneration, DeclaresOperationScopeTable, DeclaresMethodNotAllowed, DeclaresOperationSecurity, DeclaresThroughReadSecurity, DeclaresRelationDataWithholding, DeclaresStrictQueryParameters, DeclaresDocumentValidation, DeclaresMaxIncludeDepth, PivotRowRelations
 {
     /**
      * @param list<Server>                      $servers
@@ -82,6 +86,7 @@ final readonly class ServerMetadata implements ContributesErrorCodes, DeclaresLi
      * @param (\Closure(RelationHop): bool)|null                              $refusesThrough answers whether some caller can be refused a filter that reaches through a hop; null answers no
      * @param PivotRowRelations|null                                        $pivotRows      the relations pivot rows hold, as the providers name them
      * @param (\Closure(TypeMetadataInterface, RelationMetadataInterface): bool)|null $withholdsData answers whether some caller can be refused a relation's data on a parent's document; null answers yes
+     * @param list<\haddowg\JsonApi\Remote\RemoteTypeDescriptor>                    $remoteTypes   the types the server renders but another server owns
      */
     public function __construct(
         private string $title,
@@ -114,7 +119,13 @@ final readonly class ServerMetadata implements ContributesErrorCodes, DeclaresLi
         private ?\Closure $refusesThrough = null,
         private ?PivotRowRelations $pivotRows = null,
         private ?\Closure $withholdsData = null,
+        private array $remoteTypes = [],
     ) {}
+
+    public function remoteTypes(): array
+    {
+        return $this->remoteTypes;
+    }
 
     public function canWithholdRelationData(TypeMetadataInterface $type, RelationMetadataInterface $relation): bool
     {

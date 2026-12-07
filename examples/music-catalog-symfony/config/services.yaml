@@ -44,8 +44,29 @@ services:
     haddowg\JsonApiBundle\Examples\MusicCatalog\Query\QueryCountingLogger:
         public: true
 
+    # The owner of the admin server's remote `favorites`: the default server, served by
+    # a second kernel of this application in the same process. It has to be a kernel of
+    # its own, since the bundle keeps per-request state in shared services.
+    music_catalog.catalog_owner:
+        class: haddowg\JsonApiBundle\Federation\HttpKernelRequestHandler
+        arguments:
+            $kernel: !service_closure '@music_catalog.catalog_kernel'
+            $responses: '@Symfony\Bridge\PsrHttpMessage\Factory\PsrHttpFactory'
+
+    music_catalog.catalog_kernel:
+        class: haddowg\JsonApiBundle\Examples\MusicCatalog\MusicCatalogKernel
+        arguments: ['%kernel.environment%', '%kernel.debug%']
+
     Doctrine\DBAL\Logging\Middleware:
         arguments:
             - '@haddowg\JsonApiBundle\Examples\MusicCatalog\Query\QueryCountingLogger'
         tags:
             - { name: 'doctrine.middleware' }
+
+when@test:
+    services:
+        # Lets the federation tests take the favorites' owner down.
+        haddowg\JsonApiBundle\Examples\MusicCatalog\Tests\Support\SwitchableOwner:
+            decorates: music_catalog.catalog_owner
+            arguments: ['@.inner']
+            public: true

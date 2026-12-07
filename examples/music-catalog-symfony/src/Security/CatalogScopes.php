@@ -26,6 +26,12 @@ final class CatalogScopes implements OperationScopeResolverInterface
 
     public function requiredScopes(?TypeMetadataInterface $type, OperationKey $operation): array
     {
+        // Reading favorites needs a scope, so a server holding them as a remote type
+        // checks it for every include that reaches them.
+        if ($operation->type === 'favorites' && \in_array($operation->kind, [OperationKind::FetchOne, OperationKind::FetchCollection], true)) {
+            return ['favorites:read'];
+        }
+
         $scope = self::WRITE_SCOPES[$operation->type ?? ''] ?? null;
         if ($scope === null) {
             return [];

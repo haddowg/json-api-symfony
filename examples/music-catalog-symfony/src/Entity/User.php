@@ -7,6 +7,7 @@ namespace haddowg\JsonApiBundle\Examples\MusicCatalog\Entity;
 use Doctrine\Common\Collections\ArrayCollection;
 use Doctrine\Common\Collections\Collection;
 use Doctrine\ORM\Mapping as ORM;
+use haddowg\JsonApi\Remote\RemoteResourceObject;
 
 /**
  * A user — the Doctrine-mapped twin of core's in-memory
@@ -63,6 +64,14 @@ class User
     public ?Library $library = null;
 
     /**
+     * The id of the favorite the user pinned. Favorites live on the default server, and
+     * the admin server reads them from it as a remote type, so this is a plain column,
+     * not an association.
+     */
+    #[ORM\Column(name: 'pinned_favorite_id', nullable: true)]
+    public ?string $pinnedFavoriteId = null;
+
+    /**
      * @param array<string, mixed> $preferences
      */
     public function __construct(
@@ -82,5 +91,14 @@ class User
         $this->password = $password;
         $this->library = $library;
         $this->playlists = new ArrayCollection();
+    }
+
+    /**
+     * The pinned favorite as the admin server's `pinnedFavorite` relation reads it: an
+     * identifier the remote provider loads from the favorites' owner.
+     */
+    public function getPinnedFavorite(): ?RemoteResourceObject
+    {
+        return $this->pinnedFavoriteId === null ? null : RemoteResourceObject::identifier('favorites', $this->pinnedFavoriteId);
     }
 }

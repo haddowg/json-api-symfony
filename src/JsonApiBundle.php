@@ -371,8 +371,62 @@ final class JsonApiBundle extends AbstractBundle
                     ->scalarPrototype()->end()
                     ->defaultValue(ServerFactory::DEFAULT_PROFILES)
                 ->end()
+                ->append($this->federationNode())
                 ->append($this->openApiNode())
             ->end();
+    }
+
+    /**
+     * The `federation` block: the remote types each server registers, and how their
+     * owners are reached.
+     */
+    private function federationNode(): \Symfony\Component\Config\Definition\Builder\NodeDefinition
+    {
+        $node = (new \Symfony\Component\Config\Definition\Builder\TreeBuilder('federation'))->getRootNode();
+        $node
+            ->info('Remote types: types another server owns, rendered and included here and read from their owner with the caller\'s own credentials.')
+            ->addDefaultsIfNotSet()
+            ->children()
+                ->arrayNode('remote_types')
+                    ->info('Per server name, the remote type descriptors it registers: descriptor files written by `vendor/bin/json-api remote:import`, or directories whose *.json files are descriptors.')
+                    ->useAttributeAsKey('server')
+                    ->arrayPrototype()
+                        ->scalarPrototype()->end()
+                    ->end()
+                ->end()
+                ->arrayNode('owners')
+                    ->info('Per owner name (the descriptors\' `owner`), how its reads are sent: over HTTP to `base_uri`, or in process to the PSR-15 request handler service `handler`.')
+                    ->useAttributeAsKey('name')
+                    ->arrayPrototype()
+                        ->children()
+                            ->scalarNode('base_uri')->info('The owner\'s base URI. Each read is a GET of /{type} or /{type}/{id} under it. Needs symfony/http-client.')->defaultNull()->end()
+                            ->scalarNode('handler')->info('The id of a Psr\\Http\\Server\\RequestHandlerInterface service serving the owner in process, through core\'s InProcessTransport.')->defaultNull()->end()
+                            ->floatNode('timeout')->info('Seconds an HTTP read may sit idle before it fails. Null uses the HTTP client\'s default.')->defaultNull()->min(0.0)->end()
+                            ->floatNode('max_duration')->info('Seconds an HTTP read may take in all. Null sets no limit.')->defaultNull()->min(0.0)->end()
+                        ->end()
+                        ->validate()
+                            ->ifTrue(static fn(array $owner): bool => ($owner['base_uri'] === null) === ($owner['handler'] === null))
+                            ->thenInvalid('An owner needs exactly one of base_uri and handler, got %s.')
+                        ->end()
+                    ->end()
+                ->end()
+                ->scalarNode('transport')
+                    ->info('The id of a haddowg\\JsonApi\\Remote\\RemoteTransportInterface service to send every read through instead of the one built from `owners`.')
+                    ->defaultNull()
+                ->end()
+                ->integerNode('max_url_length')
+                    ->info('The longest URL, in characters and the owner\'s base URI included, a read sends its owner. Longer id lists are split across reads. Default 6144.')
+                    ->defaultValue(\haddowg\JsonApiBundle\DataProvider\RemoteDataProvider::DEFAULT_MAX_URL_LENGTH)
+                    ->min(256)
+                ->end()
+                ->integerNode('max_partitions')
+                    ->info('The most parents one partitioned read asks its owner for; keep it at or below the owner\'s own cap. Default 50.')
+                    ->defaultValue(\haddowg\JsonApiBundle\DataProvider\RemoteDataProvider::DEFAULT_MAX_PARTITIONS)
+                    ->min(1)
+                ->end()
+            ->end();
+
+        return $node;
     }
 
     /**
@@ -768,6 +822,9 @@ final class JsonApiBundle extends AbstractBundle
         // resolves them by name through a service locator. The per-server resource
         // class-strings and serializer/hydrator maps are filled by the pass.
         $this->registerServers($container, $servers, $maxPerPage, $maxIncludeDepth, $strictQueryParameters, $profiles, $maxPartitions);
+
+        // Remote types per server, the remote provider and the transport to their owners.
+        $this->registerFederation($config, $container, $builder, \array_keys($servers));
 
         // Whether each server's OpenAPI document carries generated operation examples, and
         // the OAuth scopes each operation needs.
@@ -1659,6 +1716,207 @@ final class JsonApiBundle extends AbstractBundle
                 '$requestMeta' => service(\haddowg\JsonApiBundle\Operation\RequestMetaResolver::class),
             ])
             ->tag('kernel.cache_warmer');
+    }
+
+    /**
+     * Registers the remote types each server reads from `json_api.federation.remote_types`,
+     * checking every descriptor at build time, and, when any server has one, the remote
+     * provider, the forwarded-header listener and the transport to the owners.
+     *
+     * @param array<string, mixed> $config
+     * @param list<string>         $serverNames
+     */
+    private function registerFederation(array $config, ContainerConfigurator $container, ContainerBuilder $builder, array $serverNames): void
+    {
+        $federation = \is_array($config['federation'] ?? null) ? $config['federation'] : [];
+        $remoteTypes = \is_array($federation['remote_types'] ?? null) ? $federation['remote_types'] : [];
+
+        $files = [];
+        $owners = [];
+        foreach ($remoteTypes as $server => $paths) {
+            if (!\in_array($server, $serverNames, true)) {
+                throw new \LogicException(\sprintf('json_api.federation.remote_types names the server "%s", which is not configured.', $server));
+            }
+
+            $types = [];
+            foreach (\is_array($paths) ? $paths : [] as $path) {
+                foreach (self::descriptorFiles($builder, \is_string($path) ? $path : '') as $file) {
+                    $descriptor = \haddowg\JsonApi\Remote\RemoteTypeDescriptor::fromFile($file);
+                    if (isset($types[$descriptor->type])) {
+                        throw new \LogicException(\sprintf('The server "%s" registers the remote type "%s" twice, from "%s" and "%s".', $server, $descriptor->type, $types[$descriptor->type], $file));
+                    }
+                    $types[$descriptor->type] = $file;
+                    $files[$server][] = $file;
+                    $owners[$descriptor->owner] = $descriptor->type;
+                }
+            }
+        }
+
+        $services = $container->services();
+        $services->set(\haddowg\JsonApiBundle\Federation\RemoteTypeRegistry::class)
+            ->args([
+                '$files' => $files,
+                '$requests' => service('request_stack')->nullOnInvalid(),
+            ]);
+        foreach ($serverNames as $name) {
+            $builder->getDefinition(self::serverFactoryId($name))
+                ->setArgument('$remoteTypes', new \Symfony\Component\DependencyInjection\Reference(\haddowg\JsonApiBundle\Federation\RemoteTypeRegistry::class))
+                ->setArgument('$providers', new \Symfony\Component\DependencyInjection\Reference(\haddowg\JsonApiBundle\DataProvider\DataProviderRegistry::class))
+                ->setArgument('$readableRows', new \Symfony\Component\DependencyInjection\Reference(\haddowg\JsonApiBundle\Security\ReadableRows::class));
+        }
+
+        $builder->getDefinition(\haddowg\JsonApiBundle\Server\ServableResourceWarmer::class)
+            ->setArgument('$remoteTypes', new \Symfony\Component\DependencyInjection\Reference(\haddowg\JsonApiBundle\Federation\RemoteTypeRegistry::class));
+
+        // A writable relation to a remote type fails the build on any server.
+        $services->set(\haddowg\JsonApiBundle\Federation\RemoteRelationWarmer::class)
+            ->args([service(ServerProvider::class), $serverNames])
+            ->tag('kernel.cache_warmer');
+
+        if ($files === []) {
+            return;
+        }
+
+        $transport = \is_string($federation['transport'] ?? null) ? $federation['transport'] : null;
+        if ($transport === null) {
+            $transport = $this->registerFederationTransport($container, $federation, $owners);
+        }
+
+        $services->set(\haddowg\JsonApiBundle\Federation\FederationContextHolder::class)
+            ->tag('kernel.reset', ['method' => 'reset']);
+
+        $services->set(\haddowg\JsonApiBundle\DataProvider\RemoteDataProvider::class)
+            ->args([
+                '$types' => service(\haddowg\JsonApiBundle\Federation\RemoteTypeRegistry::class),
+                '$transport' => service($transport),
+                '$context' => service(\haddowg\JsonApiBundle\Federation\FederationContextHolder::class),
+                '$servers' => service_closure(ServerProvider::class),
+                '$serverNames' => $serverNames,
+                '$logger' => service('logger')->nullOnInvalid(),
+                '$maxUrlLength' => \is_int($federation['max_url_length'] ?? null) ? $federation['max_url_length'] : \haddowg\JsonApiBundle\DataProvider\RemoteDataProvider::DEFAULT_MAX_URL_LENGTH,
+                '$maxPartitions' => \is_int($federation['max_partitions'] ?? null) ? $federation['max_partitions'] : \haddowg\JsonApiBundle\DataProvider\RemoteDataProvider::DEFAULT_MAX_PARTITIONS,
+                '$ownerBaseUris' => self::ownerBaseUris($federation),
+            ])
+            // Ahead of every application provider: it claims only the request's server's
+            // remote types, which a local provider may serve on another server.
+            ->tag(self::DATA_PROVIDER_TAG, ['priority' => 1024])
+            ->tag('kernel.reset', ['method' => 'reset']);
+
+        $services->set(\haddowg\JsonApiBundle\EventListener\FederationContextListener::class)
+            ->args([
+                service(\haddowg\JsonApiBundle\Federation\FederationContextHolder::class),
+                service(\haddowg\JsonApiBundle\DataProvider\RemoteDataProvider::class),
+            ])
+            ->tag('kernel.event_listener', ['event' => 'kernel.request', 'method' => 'onKernelRequest', 'priority' => 64]);
+    }
+
+    /**
+     * Each HTTP owner's base URI, which the remote provider counts in the URL limit.
+     *
+     * @param array<string, mixed> $federation
+     *
+     * @return array<string, string>
+     */
+    private static function ownerBaseUris(array $federation): array
+    {
+        $uris = [];
+        foreach (\is_array($federation['owners'] ?? null) ? $federation['owners'] : [] as $name => $owner) {
+            if (\is_array($owner) && \is_string($owner['base_uri'] ?? null)) {
+                $uris[(string) $name] = $owner['base_uri'];
+            }
+        }
+
+        return $uris;
+    }
+
+    /**
+     * Registers the transport built from `json_api.federation.owners`: HTTP for an owner
+     * with a `base_uri`, core's in-process transport for one with a `handler`. Every owner
+     * a descriptor names must be configured.
+     *
+     * @param array<string, mixed>  $federation
+     * @param array<string, string> $owners     owner name => a remote type it owns
+     *
+     * @return string the transport's service id
+     */
+    private function registerFederationTransport(ContainerConfigurator $container, array $federation, array $owners): string
+    {
+        $configured = \is_array($federation['owners'] ?? null) ? $federation['owners'] : [];
+        foreach ($owners as $owner => $type) {
+            if (!isset($configured[$owner])) {
+                throw new \LogicException(\sprintf('The remote type "%s" is owned by "%s", which json_api.federation.owners does not configure. Give it a base_uri or a handler.', $type, $owner));
+            }
+        }
+
+        $services = $container->services();
+        $http = [];
+        $handlers = [];
+        foreach ($configured as $name => $owner) {
+            if (!\is_array($owner)) {
+                continue;
+            }
+            if (\is_string($owner['handler'] ?? null)) {
+                $handlers[(string) $name] = service($owner['handler']);
+
+                continue;
+            }
+            $http[(string) $name] = [
+                'base_uri' => \is_string($owner['base_uri'] ?? null) ? $owner['base_uri'] : '',
+                'timeout' => \is_float($owner['timeout'] ?? null) ? $owner['timeout'] : null,
+                'max_duration' => \is_float($owner['max_duration'] ?? null) ? $owner['max_duration'] : null,
+            ];
+        }
+
+        $routes = [];
+        if ($http !== []) {
+            if (!\interface_exists(\Symfony\Contracts\HttpClient\HttpClientInterface::class) || !\class_exists(\Symfony\Component\HttpClient\HttpClient::class)) {
+                throw new \LogicException('json_api.federation.owners sends reads over HTTP, which needs symfony/http-client. Require symfony/http-client, or serve the owners in process with a handler.');
+            }
+            $services->set('haddowg.json_api.federation.http_transport', \haddowg\JsonApiBundle\Federation\HttpRemoteTransport::class)
+                ->args([$http, service('http_client')->nullOnInvalid()]);
+            foreach (\array_keys($http) as $name) {
+                $routes[$name] = service('haddowg.json_api.federation.http_transport');
+            }
+        }
+        if ($handlers !== []) {
+            $services->set('haddowg.json_api.federation.in_process_transport', \haddowg\JsonApi\Remote\InProcessTransport::class)
+                ->args([$handlers, service(\Psr\Http\Message\ServerRequestFactoryInterface::class)]);
+            foreach (\array_keys($handlers) as $name) {
+                $routes[$name] = service('haddowg.json_api.federation.in_process_transport');
+            }
+        }
+
+        $services->set('haddowg.json_api.federation.transport', \haddowg\JsonApiBundle\Federation\OwnerRoutingTransport::class)
+            ->args([$routes]);
+
+        return 'haddowg.json_api.federation.transport';
+    }
+
+    /**
+     * The descriptor files `$path` names: the file itself, or a directory's *.json files
+     * in name order. Each is tracked, so a changed descriptor rebuilds the container.
+     *
+     * @return list<string>
+     */
+    private static function descriptorFiles(ContainerBuilder $builder, string $path): array
+    {
+        $resolved = $builder->getParameterBag()->resolveValue($path);
+        $path = \is_string($resolved) ? $resolved : '';
+
+        if (\is_dir($path)) {
+            $builder->addResource(new \Symfony\Component\Config\Resource\DirectoryResource($path, '/\\.json$/'));
+            $files = \glob(\rtrim($path, '/') . '/*.json') ?: [];
+            \sort($files, \SORT_STRING);
+
+            return $files;
+        }
+
+        if (!\is_file($path)) {
+            throw new \LogicException(\sprintf('The remote type descriptor path "%s" is neither a file nor a directory.', $path));
+        }
+        $builder->addResource(new \Symfony\Component\Config\Resource\FileResource($path));
+
+        return [$path];
     }
 
     /**

@@ -199,6 +199,7 @@ final class MetadataSource
             strictQueryParameters: $server->strictQueryParameters(),
             validatesRequestDocuments: $this->validatesRequestDocuments,
             maxIncludeDepth: $server->maxIncludeDepth(),
+            remoteTypes: $server->remoteTypes(),
         );
     }
 
@@ -282,8 +283,12 @@ final class MetadataSource
         $serverOfType = [];
         $strict = false;
         $maxIncludeDepth = $defaultServer->maxIncludeDepth();
+        $remoteTypes = [];
         foreach ($this->serverNames() as $serverName) {
             $server = $this->servers->get($serverName);
+            foreach ($server->remoteTypes() as $descriptor) {
+                $remoteTypes[$descriptor->type] ??= $descriptor;
+            }
             // One document answers for every server: a code any of them can raise is offered.
             $strict = $strict || $server->strictQueryParameters();
             if (($maxIncludeDepth ?? 0) < 1 && ($server->maxIncludeDepth() ?? 0) > 0) {
@@ -349,6 +354,9 @@ final class MetadataSource
             strictQueryParameters: $strict,
             validatesRequestDocuments: $this->validatesRequestDocuments,
             maxIncludeDepth: $maxIncludeDepth,
+            // A type one server owns renders from its own definition; the projector skips
+            // a remote component the document already has.
+            remoteTypes: \array_values(\array_filter($remoteTypes, static fn(\haddowg\JsonApi\Remote\RemoteTypeDescriptor $descriptor): bool => !\in_array($descriptor->type, $typeNames, true))),
         );
     }
 

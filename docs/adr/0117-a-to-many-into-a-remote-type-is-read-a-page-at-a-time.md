@@ -1,0 +1,3 @@
+# A to-many into a remote type is read a page at a time
+
+An owner answers a collection read one page at a time, so a to-many read through a foreign key into a remote type with no window would come back cut at the owner's default page size with nothing to say so. Rather than follow the owner's `next` links per partition until each runs out, which costs an unbounded number of reads and needs the owner's links mapped back onto its base URI, the remote provider refuses such a read and the cache warm-up refuses a to-many into a remote type that has no paginator; every rendered to-many is already cut to its first page, so this only asks the relation or server to have a paginator.

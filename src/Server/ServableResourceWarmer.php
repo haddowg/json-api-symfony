@@ -155,6 +155,8 @@ final class ServableResourceWarmer implements CacheWarmerInterface
         private readonly ?LoggerInterface $logger = null,
         private readonly ?DocumentMetaResolver $documentMeta = null,
         private readonly ?RequestMetaResolver $requestMeta = null,
+        // Scopes each server's checks to it, so its remote types resolve to the remote provider.
+        private readonly ?\haddowg\JsonApiBundle\Federation\RemoteTypeRegistry $remoteTypes = null,
     ) {}
 
     /**
@@ -183,30 +185,41 @@ final class ServableResourceWarmer implements CacheWarmerInterface
     public function warmUp(string $cacheDir, ?string $buildDir = null): array
     {
         foreach ($this->serverNames as $serverName) {
-            foreach ($this->descriptors->forServer($serverName) as $type => $descriptor) {
-                if ($type === '') {
-                    continue;
-                }
+            if ($this->remoteTypes !== null) {
+                $this->remoteTypes->on($serverName, fn() => $this->warmServer($serverName));
 
-                $this->guardServability($type, $descriptor['operations']);
-                $this->guardExactlyOneId($serverName, $type);
-                $this->guardPolymorphicDiscrimination($serverName, $type);
-                $this->guardRelationSecurity($serverName, $type);
-                $this->guardActionLinks($serverName, $type);
-                $this->guardActionFilters($serverName, $type);
-                $this->guardRelationOrder($serverName, $type);
-                $this->guardFilterPaths($serverName, $type);
-                $this->guardDocumentMeta($serverName, $type);
-                $this->guardDeclaredMeta($serverName, $type);
-                $this->guardCursorSorts($serverName, $type);
-                $this->guardPartitionKeys($serverName, $type);
+                continue;
             }
 
-            $this->guardRelatedEndpointTargets($serverName);
+            $this->warmServer($serverName);
         }
 
         // No preloadable class files: a pure build-time guard.
         return [];
+    }
+
+    private function warmServer(string $serverName): void
+    {
+        foreach ($this->descriptors->forServer($serverName) as $type => $descriptor) {
+            if ($type === '') {
+                continue;
+            }
+
+            $this->guardServability($type, $descriptor['operations']);
+            $this->guardExactlyOneId($serverName, $type);
+            $this->guardPolymorphicDiscrimination($serverName, $type);
+            $this->guardRelationSecurity($serverName, $type);
+            $this->guardActionLinks($serverName, $type);
+            $this->guardActionFilters($serverName, $type);
+            $this->guardRelationOrder($serverName, $type);
+            $this->guardFilterPaths($serverName, $type);
+            $this->guardDocumentMeta($serverName, $type);
+            $this->guardDeclaredMeta($serverName, $type);
+            $this->guardCursorSorts($serverName, $type);
+            $this->guardPartitionKeys($serverName, $type);
+        }
+
+        $this->guardRelatedEndpointTargets($serverName);
     }
 
     /**

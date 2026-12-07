@@ -1,0 +1,483 @@
+{
+    "descriptorVersion": 1,
+    "type": "favorites",
+    "owner": "catalog",
+    "relations": [
+        {
+            "name": "user",
+            "toMany": false,
+            "relatedTypes": [
+                "public-profiles"
+            ],
+            "includable": true,
+            "ownerServes": [
+                "public-profiles"
+            ]
+        },
+        {
+            "name": "favoritable",
+            "toMany": false,
+            "relatedTypes": [
+                "tracks",
+                "albums",
+                "artists"
+            ],
+            "includable": false,
+            "ownerServes": [
+                "tracks",
+                "albums",
+                "artists"
+            ]
+        }
+    ],
+    "idFilter": "id",
+    "listFilters": [
+        "dated",
+        "id",
+        "user"
+    ],
+    "filters": [
+        "favoritable",
+        "dated",
+        "id",
+        "user"
+    ],
+    "sorts": [
+        "favoritedAt"
+    ],
+    "partitions": [
+        "user"
+    ],
+    "paths": {
+        "collection": "/favorites",
+        "resource": "/favorites/{id}"
+    },
+    "paginator": {
+        "strategy": "multi",
+        "default": "page"
+    },
+    "paginatorArms": {
+        "page": {
+            "strategy": "page",
+            "keys": {
+                "number": "number",
+                "size": "size"
+            },
+            "partitions": [
+                "user"
+            ]
+        },
+        "cursor": {
+            "strategy": "cursor",
+            "keys": {
+                "after": "after",
+                "before": "before",
+                "size": "size"
+            },
+            "partitions": [
+                "user"
+            ]
+        }
+    },
+    "scopes": {
+        "fetchOne": [
+            "favorites:read"
+        ],
+        "fetchCollection": [
+            "favorites:read"
+        ]
+    },
+    "fieldset": {
+        "type": "array",
+        "items": {
+            "type": "string",
+            "enum": [
+                "favoritedAt",
+                "user",
+                "favoritable"
+            ]
+        }
+    },
+    "components": {
+        "AlbumsResourceIdentifier": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "albums"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "meta": {
+                    "type": "object"
+                }
+            },
+            "required": [
+                "type",
+                "id"
+            ]
+        },
+        "ArtistsResourceIdentifier": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "artists"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "meta": {
+                    "type": "object"
+                }
+            },
+            "required": [
+                "type",
+                "id"
+            ]
+        },
+        "FavoritesAttributes": {
+            "type": "object",
+            "properties": {
+                "favoritedAt": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "format": "date-time",
+                    "examples": [
+                        "2024-06-01T09:30:00+00:00"
+                    ]
+                }
+            },
+            "required": [
+                "favoritedAt"
+            ],
+            "additionalProperties": false
+        },
+        "FavoritesFavoritableRelationship": {
+            "type": "object",
+            "properties": {
+                "links": {
+                    "$ref": "#/components/schemas/RelationshipLinks"
+                },
+                "data": {
+                    "anyOf": [
+                        {
+                            "oneOf": [
+                                {
+                                    "$ref": "#/components/schemas/TracksResourceIdentifier"
+                                },
+                                {
+                                    "$ref": "#/components/schemas/AlbumsResourceIdentifier"
+                                },
+                                {
+                                    "$ref": "#/components/schemas/ArtistsResourceIdentifier"
+                                }
+                            ],
+                            "discriminator": {
+                                "propertyName": "type",
+                                "mapping": {
+                                    "tracks": "#/components/schemas/TracksResourceIdentifier",
+                                    "albums": "#/components/schemas/AlbumsResourceIdentifier",
+                                    "artists": "#/components/schemas/ArtistsResourceIdentifier"
+                                }
+                            }
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "meta": {
+                    "$ref": "#/components/schemas/Meta"
+                }
+            },
+            "examples": [
+                {
+                    "data": {
+                        "type": "tracks",
+                        "id": "1"
+                    }
+                }
+            ]
+        },
+        "FavoritesResource": {
+            "type": "object",
+            "description": "A favorite resource object.",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "favorites"
+                },
+                "id": {
+                    "type": "string",
+                    "examples": [
+                        "1"
+                    ]
+                },
+                "attributes": {
+                    "$ref": "#/components/schemas/FavoritesAttributes"
+                },
+                "relationships": {
+                    "type": "object",
+                    "properties": {
+                        "user": {
+                            "$ref": "#/components/schemas/FavoritesUserRelationship"
+                        },
+                        "favoritable": {
+                            "$ref": "#/components/schemas/FavoritesFavoritableRelationship"
+                        }
+                    }
+                },
+                "links": {
+                    "$ref": "#/components/schemas/ResourceLinks"
+                },
+                "meta": {
+                    "$ref": "#/components/schemas/Meta"
+                }
+            },
+            "required": [
+                "type",
+                "id"
+            ]
+        },
+        "FavoritesResourceIdentifier": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "favorites"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "meta": {
+                    "type": "object"
+                }
+            },
+            "required": [
+                "type",
+                "id"
+            ]
+        },
+        "FavoritesUserRelationship": {
+            "type": "object",
+            "properties": {
+                "links": {
+                    "$ref": "#/components/schemas/RelationshipLinks"
+                },
+                "data": {
+                    "anyOf": [
+                        {
+                            "$ref": "#/components/schemas/PublicProfilesResourceIdentifier"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "meta": {
+                    "$ref": "#/components/schemas/Meta"
+                }
+            },
+            "examples": [
+                {
+                    "data": {
+                        "type": "public-profiles",
+                        "id": "1"
+                    }
+                }
+            ]
+        },
+        "LinkObject": {
+            "description": "A JSON:API link. `null` marks a link that does not apply, such as `next` on the last page.",
+            "anyOf": [
+                {
+                    "type": "string",
+                    "format": "uri-reference"
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "href": {
+                            "type": "string",
+                            "format": "uri-reference"
+                        },
+                        "rel": {
+                            "type": "string"
+                        },
+                        "describedby": {
+                            "description": "A link to a description document for the link's target.",
+                            "anyOf": [
+                                {
+                                    "type": "string",
+                                    "format": "uri-reference"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "href": {
+                                            "type": "string",
+                                            "format": "uri-reference"
+                                        }
+                                    },
+                                    "required": [
+                                        "href"
+                                    ]
+                                }
+                            ]
+                        },
+                        "title": {
+                            "type": "string"
+                        },
+                        "type": {
+                            "type": "string"
+                        },
+                        "hreflang": {
+                            "anyOf": [
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "string"
+                                    }
+                                }
+                            ]
+                        },
+                        "meta": {
+                            "type": "object"
+                        }
+                    },
+                    "required": [
+                        "href"
+                    ]
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "examples": [
+                {
+                    "href": "https://music.example/me",
+                    "describedby": "/docs.json#/paths/~1me/get"
+                }
+            ]
+        },
+        "Meta": {
+            "type": "object",
+            "description": "A JSON:API meta object: a free-form set of non-standard members.",
+            "additionalProperties": {},
+            "examples": [
+                {}
+            ]
+        },
+        "PublicProfilesResourceIdentifier": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "public-profiles"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "meta": {
+                    "type": "object"
+                }
+            },
+            "required": [
+                "type",
+                "id"
+            ]
+        },
+        "RelationshipLinks": {
+            "type": "object",
+            "description": "The `links` of a relationship object. `self` is present when the relationship endpoint is exposed, `related` when the related endpoint is, and the pages on a paginated to-many relationship.",
+            "properties": {
+                "self": {
+                    "$ref": "#/components/schemas/RenderedLink",
+                    "description": "The relationship's own URL."
+                },
+                "related": {
+                    "$ref": "#/components/schemas/RenderedLink",
+                    "description": "The related resource data."
+                },
+                "first": {
+                    "$ref": "#/components/schemas/RenderedLink",
+                    "description": "The `first` page of the relationship's linkage, when there is one."
+                },
+                "prev": {
+                    "$ref": "#/components/schemas/RenderedLink",
+                    "description": "The `prev` page of the relationship's linkage, when there is one."
+                },
+                "next": {
+                    "$ref": "#/components/schemas/RenderedLink",
+                    "description": "The `next` page of the relationship's linkage, when there is one."
+                },
+                "last": {
+                    "$ref": "#/components/schemas/RenderedLink",
+                    "description": "The `last` page of the relationship's linkage, when there is one."
+                }
+            },
+            "additionalProperties": {
+                "$ref": "#/components/schemas/LinkObject"
+            }
+        },
+        "RenderedLink": {
+            "type": "object",
+            "description": "A link the server builds, rendered as a JSON:API link object. `describedby` is a URI-reference to the OpenAPI operation that describes the link's target, present when the server describes its links. In a response, `href` is absolute to the request host unless the server pins its links to a configured base URI.",
+            "properties": {
+                "href": {
+                    "type": "string",
+                    "format": "uri-reference"
+                },
+                "describedby": {
+                    "type": "string",
+                    "format": "uri-reference"
+                },
+                "meta": {
+                    "type": "object"
+                }
+            },
+            "required": [
+                "href"
+            ]
+        },
+        "ResourceLinks": {
+            "type": "object",
+            "description": "The `links` of a resource object.",
+            "properties": {
+                "self": {
+                    "$ref": "#/components/schemas/RenderedLink",
+                    "description": "The resource's own URL."
+                }
+            },
+            "additionalProperties": {
+                "$ref": "#/components/schemas/LinkObject"
+            }
+        },
+        "TracksResourceIdentifier": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "tracks"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "meta": {
+                    "type": "object"
+                }
+            },
+            "required": [
+                "type",
+                "id"
+            ]
+        }
+    }
+}

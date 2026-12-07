@@ -55,15 +55,24 @@ class Favorite
     #[ORM\JoinColumn(name: 'user_id', referencedColumnName: 'id', nullable: true)]
     public ?User $user = null;
 
+    /**
+     * A private favorite is shown to its own user alone
+     * ({@see \haddowg\JsonApiBundle\Examples\MusicCatalog\Query\PrivateFavoritesExtension}).
+     */
+    #[ORM\Column(name: 'is_private', options: ['default' => false])]
+    public bool $private = false;
+
     public function __construct(
         ?\DateTimeImmutable $favoritedAt = null,
         ?string $targetType = null,
         ?string $targetId = null,
         ?User $user = null,
+        bool $private = false,
     ) {
         $this->favoritedAt = $favoritedAt;
         $this->targetType = $targetType;
         $this->targetId = $targetId;
         $this->user = $user;
+        $this->private = $private;
     }
 }
