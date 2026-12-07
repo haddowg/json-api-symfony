@@ -171,6 +171,7 @@ final class ServerFactory
         // Puts a value core writes to an entity in the form its column stores; null on
         // an application without Doctrine.
         private readonly ?StorageCastInterface $storageCast = null,
+        private readonly int $maxPagePartitions = Server::DEFAULT_MAX_PAGE_PARTITIONS,
     ) {}
 
     /**
@@ -225,6 +226,7 @@ final class ServerFactory
             // a non-positive value means unlimited (null), which a resource's own
             // maxIncludeDepth() may still override.
             ->withMaxIncludeDepth($this->maxIncludeDepth > 0 ? $this->maxIncludeDepth : null)
+            ->withMaxPagePartitions($this->maxPagePartitions)
             // Reject an unrecognized top-level query-parameter family with a 400
             // (json_api.strict_query_parameters, default true; docs/configuration.md). The
             // recognized set is assembled per request from the reserved

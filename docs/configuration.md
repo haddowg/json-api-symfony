@@ -29,6 +29,7 @@ json_api:
     reject_read_only_attributes: false
     pagination:
         max_per_page: 50
+        max_partitions: 50
     doctrine:
         window_functions: true
     atomic_operations:
@@ -55,6 +56,7 @@ witness).
 | `link_objects` | bool | `true` | Render the links the server builds as JSON:API link objects (`{"href": …}`), which carry a [`describedby`](openapi.md#links-and-describedby) into the OpenAPI document. `false` renders bare URL strings. Named servers inherit it. |
 | `strict_query_parameters` | bool | `true` | Reject an unrecognized top-level query-parameter family — and an unknown [`fields[type]` sparse-fieldset member](#unknown-sparse-fieldset-members) — with a `400`. `false` restores the old silent-ignore behaviour. |
 | `pagination.max_per_page` | int | `100` | The page-size cap the built-in server default paginator clamps `page[size]`/`page[limit]` to. `0` installs no built-in default (those collections render unpaginated). |
+| `pagination.max_partitions` | int | `50` | The most values one [partitioned page](pagination.md#partitioned-pages-pagepartition) may ask for. More is a `400` `PAGE_PARTITION_LIMIT_EXCEEDED`. Named servers inherit it. |
 | `doctrine.window_functions` | bool | `true` | Use SQL window functions (`ROW_NUMBER`/`COUNT OVER`) for the bounded windowed-include batch. Requires MySQL ≥ 8, MariaDB ≥ 10.2, SQLite ≥ 3.25, or any PostgreSQL. On an older engine the default `true` throws a `500` at the first windowed include — set `false` for the per-parent bounded fallback. |
 | `atomic_operations.enabled` | bool | `false` | Emit the [Atomic Operations](atomic-operations.md) endpoint (`POST {path}`) per server. |
 | `atomic_operations.path` | scalar | `/operations` | The path the Atomic Operations endpoint is served at. Must not equal a resource's collection path (the loader fails fast if it does). |

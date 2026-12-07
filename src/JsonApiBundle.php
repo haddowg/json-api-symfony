@@ -281,6 +281,11 @@ final class JsonApiBundle extends AbstractBundle
                             ->defaultValue(\haddowg\JsonApi\Pagination\PagePaginator::DEFAULT_MAX_PER_PAGE)
                             ->min(0)
                         ->end()
+                        ->integerNode('max_partitions')
+                            ->info('Cap the values one partitioned page may ask for: a collection read sent with page[partition] whose filter holds more distinct values is refused with a 400 PAGE_PARTITION_LIMIT_EXCEEDED. The default is 50. Named servers inherit it.')
+                            ->defaultValue(\haddowg\JsonApi\Server\Server::DEFAULT_MAX_PAGE_PARTITIONS)
+                            ->min(1)
+                        ->end()
                     ->end()
                 ->end()
                 ->arrayNode('doctrine')
@@ -704,6 +709,7 @@ final class JsonApiBundle extends AbstractBundle
         $baseUri = $this->stringConfig($config, 'base_uri', '');
         $version = $this->stringConfig($config, 'version', '1.1');
         $maxPerPage = $this->maxPerPageConfig($config);
+        $maxPartitions = $this->maxPartitionsConfig($config);
         $maxIncludeDepth = $this->maxIncludeDepthConfig($config);
         $strictQueryParameters = $this->strictQueryParametersConfig($config);
         $windowFunctions = $this->windowFunctionsConfig($config);
@@ -761,7 +767,7 @@ final class JsonApiBundle extends AbstractBundle
         // One ServerFactory per declared server, plus the ServerProvider that
         // resolves them by name through a service locator. The per-server resource
         // class-strings and serializer/hydrator maps are filled by the pass.
-        $this->registerServers($container, $servers, $maxPerPage, $maxIncludeDepth, $strictQueryParameters, $profiles);
+        $this->registerServers($container, $servers, $maxPerPage, $maxIncludeDepth, $strictQueryParameters, $profiles, $maxPartitions);
 
         // Whether each server's OpenAPI document carries generated operation examples, and
         // the OAuth scopes each operation needs.
@@ -1494,7 +1500,7 @@ final class JsonApiBundle extends AbstractBundle
      * @param array<string, array{base_uri: string, version: string, output_timezone: ?string, link_objects: bool, reject_read_only_attributes: bool, openapi_examples: bool}> $servers
      * @param list<class-string<ProfileInterface>>                                               $profiles the JSON:API profiles every server registers, in order (docs/configuration.md)
      */
-    private function registerServers(ContainerConfigurator $container, array $servers, int $maxPerPage, int $maxIncludeDepth, bool $strictQueryParameters, array $profiles): void
+    private function registerServers(ContainerConfigurator $container, array $servers, int $maxPerPage, int $maxIncludeDepth, bool $strictQueryParameters, array $profiles, int $maxPartitions = \haddowg\JsonApi\Server\Server::DEFAULT_MAX_PAGE_PARTITIONS): void
     {
         $services = $container->services();
 
@@ -1518,6 +1524,8 @@ final class JsonApiBundle extends AbstractBundle
                     // (json_api.max_include_depth, default 3); 0 disables it (unlimited).
                     // A resource's own maxIncludeDepth() overrides it per type.
                     '$maxIncludeDepth' => $maxIncludeDepth,
+                    // The values one partitioned page may ask for (json_api.pagination.max_partitions).
+                    '$maxPagePartitions' => $maxPartitions,
                     // Reject an unrecognized top-level query-parameter family with a
                     // 400 (json_api.strict_query_parameters, default true;
                     // docs/configuration.md). False restores the old silent-ignore.
@@ -1871,6 +1879,20 @@ final class JsonApiBundle extends AbstractBundle
         $value = $config[$key] ?? $default;
 
         return \is_string($value) ? $value : $default;
+    }
+
+    /**
+     * The resolved `json_api.pagination.max_partitions`: the most values one
+     * partitioned page may ask for.
+     *
+     * @param array<string, mixed> $config
+     */
+    private function maxPartitionsConfig(array $config): int
+    {
+        $pagination = $config['pagination'] ?? [];
+        $value = \is_array($pagination) ? ($pagination['max_partitions'] ?? null) : null;
+
+        return \is_int($value) && $value > 0 ? $value : \haddowg\JsonApi\Server\Server::DEFAULT_MAX_PAGE_PARTITIONS;
     }
 
     /**

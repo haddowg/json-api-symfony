@@ -37,6 +37,8 @@ use haddowg\JsonApi\Operation\UpdateResourceOperation;
 use haddowg\JsonApi\Pagination\CursorPaginator;
 use haddowg\JsonApi\Pagination\PageInterface;
 use haddowg\JsonApi\Pagination\PaginatorInterface;
+use haddowg\JsonApi\Pagination\PartitionablePaginatorInterface;
+use haddowg\JsonApi\Pagination\PartitionedWindow;
 use haddowg\JsonApi\Request\JsonApiRequestInterface;
 use haddowg\JsonApi\Request\RelatedQuery;
 use haddowg\JsonApi\Resource\AbstractResource;
@@ -107,6 +109,8 @@ use haddowg\JsonApiBundle\DataProvider\DataProviderRegistry;
 use haddowg\JsonApiBundle\DataProvider\FetchesByIdsInterface;
 use haddowg\JsonApiBundle\DataProvider\FilterPaths;
 use haddowg\JsonApiBundle\DataProvider\InMemoryDataProvider;
+use haddowg\JsonApiBundle\DataProvider\PartitionCriteria;
+use haddowg\JsonApiBundle\DataProvider\PartitionedFetch;
 use haddowg\JsonApiBundle\DataProvider\PivotAwareProviderInterface;
 use haddowg\JsonApiBundle\DataProvider\PivotFields;
 use haddowg\JsonApiBundle\DataProvider\Polymorphism;
@@ -682,7 +686,10 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         if ($paginator !== null && $request !== null) {
             $paginator = $paginator->resolve($request);
         }
-        $window = $paginator !== null && $request !== null ? $paginator->window($request) : null;
+        // A partitioned page is asked for first; without page[partition] the strategy's
+        // own window applies.
+        $partitioned = $paginator instanceof PartitionablePaginatorInterface && $request !== null ? $paginator->partitionedWindow($request) : null;
+        $window = $paginator !== null && $request !== null && $partitioned === null ? $paginator->window($request) : null;
 
         // The single COUNT decision: a paginator counts when its own withCount()
         // author opt-in flipped it, OR the client asked `?withCount=_self_` (already
@@ -692,7 +699,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         $wantsCount = $paginator !== null
             && ($paginator->wantsCount() || ($request !== null && $request->countsRelationship('_self_')));
 
-        $result = $provider->fetchCollection($type, new CollectionCriteria(
+        $criteria = new CollectionCriteria(
             $operation->queryParameters(),
             $filters,
             $resource?->allSorts() ?? [],
@@ -703,7 +710,15 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             wantsCount: $wantsCount,
             request: $request,
             paths: $paths,
-        ));
+        );
+
+        if ($partitioned !== null && $request !== null) {
+            \assert($paginator instanceof PartitionablePaginatorInterface);
+
+            return $this->fetchPartitioned($server, $type, $provider, $serializer, $criteria, $partitioned, $paginator, $request);
+        }
+
+        $result = $provider->fetchCollection($type, $criteria);
 
         // Materialize once so the items can be both preloaded and rendered (and a
         // singular filter can peek the first without consuming a one-shot iterator).
@@ -806,6 +821,44 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         } else {
             $response = DataResponse::fromCollection($items, $serializer);
         }
+
+        return $this->afterFetchCollection($response, $type, $request, $items, $paginator, $activatedProfiles);
+    }
+
+    /**
+     * A partitioned page of the collection: one page per value of the partition filter,
+     * read through the provider ({@see PartitionedFetch}). Relationship windows, includes,
+     * counts and pivot linkage then run over the union of the partitions' members, each
+     * once, as they run over an ordinary page.
+     *
+     * @param DataProviderInterface<object> $provider
+     */
+    private function fetchPartitioned(
+        Server $server,
+        string $type,
+        DataProviderInterface $provider,
+        SerializerInterface $serializer,
+        CollectionCriteria $criteria,
+        PartitionedWindow $window,
+        PartitionablePaginatorInterface $paginator,
+        JsonApiRequestInterface $request,
+    ): DataResponse {
+        $result = PartitionedFetch::run($provider, $type, PartitionCriteria::of($criteria, $window), $this->logger);
+
+        $items = [];
+        foreach ($window->values as $value) {
+            foreach ($result->partition($value)->items as $item) {
+                $items[$serializer->getType($item) . "\0" . $serializer->getId($item)] ??= $item;
+            }
+        }
+        $items = \array_values($items);
+
+        $activatedProfiles = $this->applyRelationshipWindows($server, $type, $items, $request);
+        $this->preloadIncludes($items, $type, $request, $server);
+        $this->applyRelationshipCounts($server, $type, $items, $request);
+        $serializer = $this->withPivotLinkage($server, $type, $items, $serializer, $request);
+
+        $response = DataResponse::fromPage($paginator->paginatePartitions($request, $result), $serializer);
 
         return $this->afterFetchCollection($response, $type, $request, $items, $paginator, $activatedProfiles);
     }

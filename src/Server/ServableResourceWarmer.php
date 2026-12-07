@@ -36,6 +36,7 @@ use haddowg\JsonApi\Resource\Sort\SortDirective;
 use haddowg\JsonApi\Resource\Sort\SortFamilyInterface;
 use haddowg\JsonApi\Resource\Sort\SortInterface;
 use haddowg\JsonApi\Resource\Sort\SortMatcher;
+use haddowg\JsonApi\Serializer\PartitionKeyValidator;
 use haddowg\JsonApi\Serializer\RelationFilterDefaultsValidator;
 use haddowg\JsonApi\Serializer\RelationForeignKeyValidator;
 use haddowg\JsonApi\Serializer\RelationOrderValidator;
@@ -198,6 +199,7 @@ final class ServableResourceWarmer implements CacheWarmerInterface
                 $this->guardDocumentMeta($serverName, $type);
                 $this->guardDeclaredMeta($serverName, $type);
                 $this->guardCursorSorts($serverName, $type);
+                $this->guardPartitionKeys($serverName, $type);
             }
 
             $this->guardRelatedEndpointTargets($serverName);
@@ -483,6 +485,23 @@ final class ServableResourceWarmer implements CacheWarmerInterface
                 }
             }
         }
+    }
+
+    /**
+     * Checks that each key the collection's paginator partitions by names a comma-separated
+     * list filter of the type, through core's {@see PartitionKeyValidator}.
+     *
+     * @throws \LogicException
+     */
+    private function guardPartitionKeys(string $serverName, string $type): void
+    {
+        $server = $this->servers->get($serverName);
+        $resource = $this->typeMetadata->resourceFor($server, $type);
+        if ($resource === null) {
+            return;
+        }
+
+        (new PartitionKeyValidator())->validate($type, $resource, $resource->pagination($server->defaultPaginator()));
     }
 
     /**

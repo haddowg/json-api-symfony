@@ -68,6 +68,9 @@ _Avoid_: dual test
 **Collection criteria**:
 A collection request resolved against the declared vocabulary: its filters, sorts, window and count decision, as handed to a provider.
 
+**Partition criteria**:
+The collection criteria of a partitioned page plus its partition key, the requested values and the window each partition is cut by, as handed to a provider's `fetchPartitioned()`.
+
 **Criteria applier**:
 The shared step that matches requested filter and sort keys against the declared vocabulary, folds in filter defaults and applies them through a provider's handlers.
 

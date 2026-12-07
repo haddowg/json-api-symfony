@@ -14,6 +14,7 @@ use haddowg\JsonApi\Collection\LinkRows\InMemoryLinkRows;
 use haddowg\JsonApi\Collection\LinkRows\LinkRowKeysInterface;
 use haddowg\JsonApi\Collection\LinkRows\LinkRowQuery;
 use haddowg\JsonApi\Collection\LinkRows\LinkRowQueryInterface;
+use haddowg\JsonApi\Collection\PartitionedCollectionResult;
 use haddowg\JsonApi\Collection\WindowExecutor;
 use haddowg\JsonApi\Operation\QueryParameters;
 use haddowg\JsonApi\Pagination\CursorCodec;
@@ -61,7 +62,7 @@ use haddowg\JsonApiBundle\Action\ActionDescriptor;
  * @implements DataProviderInterface<object>
  * @implements PivotAwareProviderInterface<object>
  */
-final class InMemoryDataProvider implements DataProviderInterface, PivotAwareProviderInterface, ScopesRelatedReadsInterface, FetchesByIdsInterface, AdmitsIdsInterface, QueriesFilteredCollectionInterface, LinkRowQueryInterface, LinkRowKeysInterface, ReadsByForeignKeyInterface
+final class InMemoryDataProvider implements DataProviderInterface, PivotAwareProviderInterface, ScopesRelatedReadsInterface, FetchesByIdsInterface, AdmitsIdsInterface, QueriesFilteredCollectionInterface, LinkRowQueryInterface, LinkRowKeysInterface, ReadsByForeignKeyInterface, FetchesPartitionsInterface
 {
     /**
      * @var InMemoryStore<TModel>
@@ -209,6 +210,21 @@ final class InMemoryDataProvider implements DataProviderInterface, PivotAwarePro
         // opt-in, or ?withCount=_self_ under a countable() resource); otherwise the
         // executor fetches count-free via the window+1 probe and reports `hasMore`.
         return $this->applyAndWindow($criteria, $this->store->all(), countable: $criteria->wantsCount);
+    }
+
+    /**
+     * Each value's page, read off the store as {@see fetchCollection()} reads it with the
+     * partition filter narrowed to that value. The rows are already in memory, so a value
+     * costs no query.
+     */
+    public function fetchPartitioned(string $type, PartitionCriteria $criteria): PartitionedCollectionResult
+    {
+        $partitions = [];
+        foreach ($criteria->values as $value) {
+            $partitions[$value] = $this->fetchCollection($type, $criteria->forValue($value));
+        }
+
+        return new PartitionedCollectionResult($partitions);
     }
 
     /**
