@@ -96,7 +96,10 @@ $kernel->shutdown();
 // The response documents both adapters' conformance suites assert against, copied as they
 // are committed here: hand-written expectations, not output, so they are copied, never
 // generated.
-$conformance = ['identified-morph-many' => \dirname(__DIR__) . '/tests/Functional/App/IdentifiedMorphMany/documents'];
+$conformance = [
+    'identified-morph-many' => \dirname(__DIR__) . '/tests/Functional/App/IdentifiedMorphMany/documents',
+    'partitioned-pages' => \dirname(__DIR__) . '/examples/music-catalog-symfony/documents/partitioned-pages',
+];
 foreach ($conformance as $name => $source) {
     $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($source, \FilesystemIterator::SKIP_DOTS));
     foreach ($iterator as $file) {

@@ -62,6 +62,13 @@ final class TrackResource extends AbstractResource
 {
     public static string $type = 'tracks';
 
+    public function __construct()
+    {
+        // A client may count the collection with `?withCount=_self_`, which on a
+        // partitioned page counts each partition.
+        $this->countable();
+    }
+
     public function fields(): array
     {
         return [

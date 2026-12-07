@@ -10,6 +10,7 @@ use haddowg\JsonApi\Pagination\CursorPaginationProfile;
 use haddowg\JsonApi\Pagination\OffsetWindow;
 use haddowg\JsonApi\Pagination\PartitionedWindow;
 use haddowg\JsonApi\Resource\Filter\WhereIn;
+use haddowg\JsonApi\Schema\Profile\CountableProfile;
 use haddowg\JsonApi\Schema\Profile\PartitionedPagesProfile;
 use haddowg\JsonApiBundle\DataProvider\CollectionCriteria;
 use haddowg\JsonApiBundle\DataProvider\Doctrine\DoctrineDataProvider;
@@ -37,6 +38,8 @@ abstract class PartitionedPagesTestCase extends MusicCatalogKernelTestCase
     protected const string MORNING = SeedManifest::OWNED_PLAYLIST_ID;
 
     protected const string EVENING = '00000000-0000-4000-8000-000000000002';
+
+    protected const string MISSING = '00000000-0000-4000-8000-000000000099';
 
     private QueryCountingLogger $queries;
 
@@ -158,10 +161,8 @@ abstract class PartitionedPagesTestCase extends MusicCatalogKernelTestCase
         self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
         self::assertStringContainsString(CursorPaginationProfile::URI, (string) $response->headers->get('Content-Type'));
         $partitions = $this->partitions($this->decode($response));
-        self::assertSame(['1'], $partitions['1']['ids'] ?? null);
-        self::assertTrue($partitions['1']['page']['hasMore'] ?? null);
-        self::assertSame(['4'], $partitions['2']['ids'] ?? null);
-        self::assertFalse($partitions['2']['page']['hasMore'] ?? null);
+        self::assertSame(['ids' => ['1'], 'page' => ['perPage' => 1, 'from' => '1', 'to' => '1', 'hasMore' => true]], $partitions['1'] ?? null);
+        self::assertSame(['ids' => ['4'], 'page' => ['perPage' => 1, 'from' => '4', 'to' => '4', 'hasMore' => false]], $partitions['2'] ?? null);
     }
 
     #[Test]
@@ -204,6 +205,36 @@ abstract class PartitionedPagesTestCase extends MusicCatalogKernelTestCase
             $meta = $document['meta'] ?? [];
             self::assertIsArray($meta);
             self::assertArrayNotHasKey('partitions', $meta, $uri);
+        }
+    }
+
+    /**
+     * The partitioned responses the Laravel adapter's music catalog renders byte for byte,
+     * on the same seed plus the evening playlist this suite adds. Set
+     * `UPDATE_PARTITION_DOCUMENTS=1` to rewrite them, and read the diff.
+     */
+    #[Test]
+    public function everyResponseIsItsSharedDocument(): void
+    {
+        $countable = ['HTTP_ACCEPT' => 'application/vnd.api+json;profile="' . CountableProfile::URI . '"'];
+        foreach ([
+            // A counted page per playlist: track 1 is on both, and the third playlist doesn't exist.
+            'counted' => [\sprintf('/tracks?filter[playlist]=%s,%s,%s&page[partition]=playlist&page[size]=2&withCount=_self_', self::EVENING, self::MORNING, self::MISSING), $countable],
+            'cursor' => ['/tracks?filter[album]=1,2,3&page[partition]=album&page[kind]=cursor&page[size]=1', []],
+        ] as $name => [$uri, $server]) {
+            $response = $this->handle($uri, 'GET', null, $server);
+            self::assertSame(200, $response->getStatusCode(), $uri . ': ' . $response->getContent());
+
+            $file = \dirname(__DIR__) . '/documents/partitioned-pages/' . $name . '.json';
+            if (\getenv('UPDATE_PARTITION_DOCUMENTS') === '1') {
+                if (!\is_dir(\dirname($file))) {
+                    \mkdir(\dirname($file), 0o777, true);
+                }
+                \file_put_contents($file, (string) $response->getContent());
+            }
+
+            self::assertFileExists($file);
+            self::assertSame(\file_get_contents($file), $response->getContent(), $uri);
         }
     }
 
