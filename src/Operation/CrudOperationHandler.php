@@ -858,7 +858,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         $this->applyRelationshipCounts($server, $type, $items, $request);
         $serializer = $this->withPivotLinkage($server, $type, $items, $serializer, $request);
 
-        $response = DataResponse::fromPage($paginator->paginatePartitions($request, $result), $serializer);
+        $response = DataResponse::fromPage($paginator->paginatePartitions($request, $result, $serializer->getId(...)), $serializer);
 
         return $this->afterFetchCollection($response, $type, $request, $items, $paginator, $activatedProfiles);
     }
