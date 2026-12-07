@@ -97,6 +97,66 @@ final class HttpRemoteTransportTest extends TestCase
         self::assertCount(6, $this->events);
     }
 
+    #[Test]
+    public function aStartedReadIsTakenBySendInsteadOfSentAgain(): void
+    {
+        $transport = $this->transport([new MockResponse('{"data":[{"type":"contacts","id":"c1"}]}')]);
+        $read = new RemoteRequest('crm', '/contacts', ['filter[id]' => 'c1']);
+
+        $transport->start([$read]);
+        $transport->start([new RemoteRequest('crm', '/contacts', ['filter[id]' => 'c1'])]);
+        self::assertCount(1, $this->started, 'an equal read already started is not started twice');
+
+        [$document] = $transport->send([$read]);
+
+        self::assertCount(1, $this->started);
+        self::assertSame(200, $document->status);
+        self::assertSame('c1', $document->resources()[0]->id());
+    }
+
+    #[Test]
+    public function aReadThatFinishesWhileProgressingIsAnsweredBySend(): void
+    {
+        $transport = $this->transport([
+            new MockResponse('{"data":[{"type":"contacts","id":"c1"}]}'),
+            new MockResponse('{"errors":[{"status":"404"}]}', ['http_code' => 404]),
+            new MockResponse('', ['error' => 'Connection refused']),
+        ]);
+        $reads = [new RemoteRequest('crm', '/a'), new RemoteRequest('crm', '/b'), new RemoteRequest('crm', '/c')];
+
+        $transport->start($reads);
+        $transport->progress();
+        $documents = $transport->send($reads);
+
+        self::assertSame([200, 404, 0], \array_map(static fn($document): int => $document->status, $documents));
+        self::assertSame('c1', $documents[0]->resources()[0]->id());
+    }
+
+    #[Test]
+    public function aStartedReadLeavesMaxDurationToSend(): void
+    {
+        $transport = $this->transport([new MockResponse('{"data":[]}')]);
+
+        $transport->start([new RemoteRequest('crm', '/contacts')]);
+
+        self::assertSame(2.5, $this->started[0]['options']['timeout'] ?? null);
+        self::assertNotSame(10.0, $this->started[0]['options']['max_duration'] ?? null, 'the client would count it from the start');
+    }
+
+    #[Test]
+    public function resetDropsTheReadsNoSendTook(): void
+    {
+        $transport = $this->transport([new MockResponse('{"data":[]}'), new MockResponse('{"data":[]}')]);
+        $read = new RemoteRequest('crm', '/contacts');
+
+        $transport->start([$read]);
+        $transport->reset();
+        [$document] = $transport->send([$read]);
+
+        self::assertCount(2, $this->started, 'send starts the read again');
+        self::assertSame(200, $document->status);
+    }
+
     /**
      * @param list<MockResponse> $responses
      */

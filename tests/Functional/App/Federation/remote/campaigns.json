@@ -1,0 +1,38 @@
+{
+    "descriptorVersion": 1,
+    "type": "campaigns",
+    "owner": "crm",
+    "relations": [
+        {
+            "name": "invoice",
+            "toMany": false,
+            "relatedTypes": [
+                "invoices"
+            ],
+            "includable": true,
+            "ownerServes": []
+        }
+    ],
+    "idFilter": "id",
+    "listFilters": [
+        "id"
+    ],
+    "filters": [
+        "id"
+    ],
+    "sorts": [],
+    "partitions": [],
+    "paths": {
+        "collection": "/campaigns",
+        "resource": "/campaigns/{id}"
+    },
+    "paginator": null,
+    "paginatorArms": {},
+    "scopes": {
+        "fetchOne": [],
+        "fetchCollection": []
+    },
+    "fieldset": null,
+    "components": {}
+}
+

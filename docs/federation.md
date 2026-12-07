@@ -39,8 +39,8 @@ json_api:
         owners:
             catalog:
                 base_uri: 'https://catalog.internal'
-                timeout: 2.5        # seconds a read may sit idle (optional)
-                max_duration: 10    # seconds a read may take in all (optional)
+                timeout: 2.5        # seconds the wait for a read may go with nothing from the owner (optional)
+                max_duration: 10    # seconds the wait for a read may take in all (optional)
             billing:
                 handler: app.billing_owner
 
@@ -85,8 +85,26 @@ composer require symfony/http-client
 The bundle uses the application's `http_client` service when FrameworkBundle defines one, so
 its retry, proxy and TLS settings apply, and otherwise a default client. Each read is a `GET`
 of `/{type}` or `/{type}/{id}` under the base URI, with `Accept: application/vnd.api+json`.
-The reads one batch needs are all started before any answer is read, so they run
-concurrently. A read that times out or can't connect counts as an owner that didn't answer.
+Every read the transport is handed at once is started before any answer is read, and the
+answers are streamed together, so they run concurrently. A read that times out or can't
+connect counts as an owner that didn't answer.
+
+The remote provider starts each read over HTTP as soon as it queues it, and the include walk
+moves the started reads along after each step of a level, so a read is in flight while the
+level's local queries run. Symfony's client only connects, sends and takes in answers while
+something streams it, so that is when they happen: after each step, and when the level
+settles. A connection that needs more round trips than the steps give it, such as a new TLS
+handshake, finishes when the level settles.
+
+The answers are read when the level settles, and a read's `timeout` and `max_duration` count
+from then, when the request starts waiting on it. `timeout` is how long the wait may go with
+nothing arriving from the owner, and `max_duration` how long the wait may take in all. The
+time a read spends in flight before that, while the level's other steps run, doesn't count, so
+a slow local level never fails a read the owner answered in time.
+
+A `transport` service of your own gets the same early start when it implements
+[`StartsRemoteReadsInterface`](../src/Federation/StartsRemoteReadsInterface.php). Any other
+transport is handed the level's reads when the level settles.
 
 An owner with a `handler` is read in process through core's `InProcessTransport`, which hands
 each read to that PSR-15 request handler service. To serve an owner that is another server
@@ -184,6 +202,24 @@ so that no read's URL, the owner's base URI included, exceeds `max_url_length`. 
 of a remote type an owner's answer held is kept for the rest of the request with the fieldset
 it was read with, so a later lookup of the same resource sends nothing unless it needs a field
 that read left out. A filtered read is always sent.
+
+### One include level's reads go out together
+
+The include walk plans each level before it runs it, and the remote provider defers its reads
+([`DefersBatchesInterface`](custom-data-providers.md#deferring-reads-so-a-levels-reads-run-together)).
+So every remote read of one include level, across relations and owners, goes to the transport
+in one call, and over HTTP they are in flight together. For a local `leads` type related to
+`campaigns` from one owner and `invoices` from another, `?include=campaign,invoice` sends both
+reads in one call, and the reads of each level below go out together too. A request waits on
+the slowest owner of each level rather than the sum of them, and over HTTP an owner's time
+overlaps the level's local queries. A request that two relations of a
+level queue alike goes out once.
+
+A local relation's targets wait for their level too, so the remote reads below a local
+relation go out with the rest of the level below. For `?include=agent.invoice,campaign.invoice`,
+with `agents` local, the agents' invoices and the campaigns' invoices go to the transport in
+one call. A read outside an include walk, such as a related endpoint's own read, goes out at
+once.
 
 ### Linkage and `admitsLinkage()`
 

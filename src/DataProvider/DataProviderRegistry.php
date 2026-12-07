@@ -71,4 +71,33 @@ final class DataProviderRegistry
 
         return false;
     }
+
+    /**
+     * Whether the provider of `$type` defers its reads ({@see DefersBatchesInterface}).
+     * `false` for a type no provider supports.
+     */
+    public function defersReadsOf(string $type): bool
+    {
+        foreach ($this->providers as $provider) {
+            if ($provider->supports($type)) {
+                return $provider instanceof DefersBatchesInterface;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether any registered provider defers its reads ({@see DefersBatchesInterface}).
+     */
+    public function hasDeferringProvider(): bool
+    {
+        foreach ($this->providers as $provider) {
+            if ($provider instanceof DefersBatchesInterface) {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

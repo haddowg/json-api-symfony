@@ -29,6 +29,13 @@
         <server name="SHELL_VERBOSITY" value="-1"/>
         <env name="SHELL_VERBOSITY" value="-1"/>
     </php>
+    <!-- The sockets group starts `php -S` owners and times real requests against them, so
+         it is left out of the default run. Select the group to run it. -->
+    <groups>
+        <exclude>
+            <group>sockets</group>
+        </exclude>
+    </groups>
     <testsuites>
         <testsuite name="haddowg/json-api-symfony test suite">
             <directory>tests</directory>

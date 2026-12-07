@@ -29,6 +29,7 @@ use haddowg\JsonApi\Resource\Field\RelationInterface;
 use haddowg\JsonApi\Server\Server;
 use haddowg\JsonApiBundle\Federation\FederationContextHolder;
 use haddowg\JsonApiBundle\Federation\RemoteTypeRegistry;
+use haddowg\JsonApiBundle\Federation\StartsRemoteReadsInterface;
 use haddowg\JsonApiBundle\Server\ServerProvider;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\Service\ResetInterface;
@@ -62,13 +63,20 @@ use Symfony\Contracts\Service\ResetInterface;
  * read with, and answers a later lookup by id that needs no more fields, until
  * {@see reset()}.
  *
+ * Every read is queued and its answer taken when the provider settles
+ * ({@see DefersBatchesInterface}). Outside an include level that is at once. In a step of an
+ * include level it is once every step has started, so the level's reads to every owner go to
+ * the transport in one call. A transport that {@see StartsRemoteReadsInterface starts reads}
+ * starts each one as it is queued, and {@see progressDeferred()} moves them along between the
+ * level's steps, so they are in flight while the level's local reads run.
+ *
  * One provider registry serves every server, so it claims a type only when the request's
  * server registers that type as remote. Outside a request it claims a type that is remote
  * somewhere and that no server owns.
  *
  * @extends AbstractDataProvider<RemoteResourceObject>
  */
-final class RemoteDataProvider extends AbstractDataProvider implements FetchesByIdsInterface, AdmitsIdsInterface, ReadsByForeignKeyInterface, ResetInterface
+final class RemoteDataProvider extends AbstractDataProvider implements FetchesByIdsInterface, AdmitsIdsInterface, ReadsByForeignKeyInterface, ProgressesDeferredInterface, ResetInterface
 {
     public const int DEFAULT_MAX_URL_LENGTH = 6144;
 
@@ -93,6 +101,13 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
     private array $servedLocally = [];
 
     /**
+     * The reads waiting for {@see settleDeferred()}, each with the deferred its answers go to.
+     *
+     * @var list<array{requests: list<RemoteRequest>, deferred: Deferred<list<RemoteDocument>>}>
+     */
+    private array $queued = [];
+
+    /**
      * @param \Closure(): ServerProvider $servers
      * @param list<string>               $serverNames   every configured server
      * @param array<string, string>      $ownerBaseUris owner name => the base URI its reads go to, counted in the URL limit
@@ -113,6 +128,49 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
     {
         $this->known = [];
         $this->admitted = [];
+        $this->queued = [];
+    }
+
+    /**
+     * Sends every queued read to the transport in one call, so reads to different owners
+     * and for different relations are in flight together. A request two reads queued goes
+     * out once, and each read gets its own copy of the answer.
+     */
+    public function settleDeferred(): void
+    {
+        $queued = $this->queued;
+        $this->queued = [];
+
+        $requests = [];
+        $positions = [];
+        $slots = [];
+        foreach ($queued as $read => $entry) {
+            foreach ($entry['requests'] as $index => $request) {
+                $key = $request->owner . "\0" . $request->uri() . "\0" . \serialize($request->headers);
+                if (!isset($positions[$key])) {
+                    $positions[$key] = \count($requests);
+                    $requests[] = $request;
+                }
+                $slots[$read][$index] = $positions[$key];
+            }
+        }
+
+        $documents = $requests === [] ? [] : $this->transport->send($requests);
+        foreach ($queued as $read => $entry) {
+            $answers = [];
+            foreach ($entry['requests'] as $index => $request) {
+                $document = $documents[$slots[$read][$index]];
+                $answers[] = $document->request === $request ? $document : new RemoteDocument($request, $document->status, $document->body);
+            }
+            $entry['deferred']->resolve($answers);
+        }
+    }
+
+    public function progressDeferred(): void
+    {
+        if ($this->queued !== [] && $this->transport instanceof StartsRemoteReadsInterface) {
+            $this->transport->progress();
+        }
     }
 
     public function supports(string $type): bool
@@ -143,7 +201,7 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
         }
 
         $descriptor = $this->descriptor($type, null);
-        [$document] = $this->transport->send([RemoteRequest::one($descriptor, $id, null, $this->context->current())]);
+        [$document] = $this->send([RemoteRequest::one($descriptor, $id, null, $this->context->current())]);
         if ($document->status === 404) {
             return null;
         }
@@ -183,7 +241,7 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
         if ($unknown !== [] && $descriptor->idFilter !== null) {
             $idOnly = new PushDown(fields: [$type => '']);
             $requests = $this->chunked($unknown, fn(string ...$chunk): RemoteRequest => RemoteRequest::collection($descriptor, [$descriptor->idFilter => \array_values($chunk)], $idOnly, FederationContext::fromRequest($request)));
-            foreach ($this->answered($this->transport->send($requests), false) as $resources) {
+            foreach ($this->answered($this->send($requests), false) as $resources) {
                 foreach ($resources as $resource) {
                     $this->admitted[$type][$resource->id()] = true;
                     $admitted[] = $resource->id();
@@ -367,7 +425,7 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
         $requests = $partitioned
             ? $this->chunked(\array_values($values), $build, $this->maxPartitions)
             : \array_map(static fn(string $value): RemoteRequest => $build($value), \array_values($values));
-        $documents = $this->transport->send($requests);
+        $documents = $this->send($requests);
         $answered = $this->answered($documents);
 
         $pages = [];
@@ -689,7 +747,7 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
             ? $this->chunked($missing, static fn(string ...$chunk): RemoteRequest => self::withQuery(RemoteRequest::collection($descriptor, [(string) $descriptor->idFilter => \array_values($chunk)], $pushDown, $context, includePath: $includePath), $query))
             : \array_map(static fn(string $id): RemoteRequest => RemoteRequest::one($descriptor, $id, $pushDown, $context, $includePath), $missing);
 
-        $documents = $this->transport->send($requests);
+        $documents = $this->send($requests);
         foreach ($documents as $index => $document) {
             // A read of one resource the owner doesn't have, or won't show the caller.
             if ($descriptor->idFilter === null && $document->status === 404) {
@@ -706,6 +764,27 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
         }
 
         return $found;
+    }
+
+    /**
+     * The owners' answers to `$requests`, in order. The reads are queued, started when the
+     * transport can start them, and answered when the provider settles: at once, or with
+     * the rest of an include level's reads.
+     *
+     * @param list<RemoteRequest> $requests
+     *
+     * @return list<RemoteDocument>
+     */
+    private function send(array $requests): array
+    {
+        /** @var Deferred<list<RemoteDocument>> $deferred */
+        $deferred = new Deferred($this);
+        $this->queued[] = ['requests' => $requests, 'deferred' => $deferred];
+        if ($this->transport instanceof StartsRemoteReadsInterface && $requests !== []) {
+            $this->transport->start($requests);
+        }
+
+        return $deferred->wait();
     }
 
     /**
