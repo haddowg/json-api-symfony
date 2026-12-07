@@ -14,6 +14,7 @@ use haddowg\JsonApi\Resource\Field\MorphTo;
 use haddowg\JsonApi\Resource\Filter\WhereIdIn;
 use haddowg\JsonApi\Resource\Filter\WhereMorph;
 use haddowg\JsonApi\Resource\Filter\WhereSet;
+use haddowg\JsonApi\Resource\Sort\SortByField;
 use haddowg\JsonApiBundle\Attribute\AsJsonApiResource;
 use haddowg\JsonApiBundle\Examples\MusicCatalog\DataFixtures\SeedManifest;
 use haddowg\JsonApiBundle\Examples\MusicCatalog\Entity\Favorite;
@@ -93,6 +94,13 @@ final class FavoriteResource extends AbstractResource
             // a user's favorites one page per user, partitioned by `user`.
             WhereIdIn::make(),
             WhereIdIn::make('user')->acceptsList(),
+        ];
+    }
+
+    public function sorts(): array
+    {
+        return [
+            SortByField::make('favoritedAt')->describedAs('By when the favorite was made.'),
         ];
     }
 

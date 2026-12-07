@@ -36,9 +36,22 @@
         "id",
         "user"
     ],
+    "filters": [
+        "favoritable",
+        "dated",
+        "id",
+        "user"
+    ],
+    "sorts": [
+        "favoritedAt"
+    ],
     "partitions": [
         "user"
     ],
+    "paths": {
+        "collection": "/favorites",
+        "resource": "/favorites/{id}"
+    },
     "paginator": {
         "strategy": "page",
         "keys": {
@@ -49,6 +62,7 @@
             "user"
         ]
     },
+    "paginatorArms": {},
     "scopes": {
         "fetchOne": [
             "favorites:read"

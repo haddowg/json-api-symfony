@@ -120,6 +120,56 @@ final class FederationTest extends MusicCatalogKernelTestCase
     }
 
     #[Test]
+    public function aPathPastTheReturnHopIsLoadedLikeALocalPath(): void
+    {
+        // favorites (remote) -> user (a local public-profiles row) -> favorites (remote
+        // again): the profile is loaded through its own provider and its relation is read
+        // as a level of its own, through the owner, which hides Ada's private favorite from
+        // Mallory.
+        $asMallory = $this->decode($this->get('/admin/users/1/favorites?include=user.favorites', self::MALLORY));
+        $asAda = $this->decode($this->get('/admin/users/1/favorites?include=user.favorites', self::ADA));
+
+        self::assertSame(['1', '2', '3'], $this->linkageIds($this->at($this->included($asMallory), 'public-profiles:1', 'relationships', 'favorites', 'data')));
+        self::assertSame(['1', '2', '3', '4'], $this->linkageIds($this->at($this->included($asAda), 'public-profiles:1', 'relationships', 'favorites', 'data')));
+        self::assertSame('https://admin.music.example/admin/public-profiles/1', $this->at($this->included($asAda), 'public-profiles:1', 'links', 'self', 'href'));
+    }
+
+    #[Test]
+    public function aPathPastTheReturnHopIsValidatedBeforeAnyRemoteRead(): void
+    {
+        $response = $this->get('/admin/users/1/favorites?include=user.bogus', self::ADA);
+
+        self::assertSame(Response::HTTP_BAD_REQUEST, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame('INCLUSION_UNRECOGNIZED', $this->at($this->decode($response), 'errors', 0, 'code'));
+        self::assertFalse($this->ownerBooted());
+    }
+
+    #[Test]
+    public function theRelatedEndpointForwardsTheFilterAndSortTheDescriptorVouchesFor(): void
+    {
+        $this->pin(null, undated: '3');
+
+        $sorted = $this->decode($this->get('/admin/users/1/favorites?sort=-favoritedAt', self::ADA));
+        $undated = $this->decode($this->get('/admin/users/1/favorites?filter[dated]=false', self::ADA));
+
+        self::assertSame(['4', '2', '1'], $this->ids($this->at($sorted, 'data')));
+        self::assertSame(['3'], $this->ids($this->at($undated, 'data')));
+    }
+
+    #[Test]
+    public function aFilterOrSortTheDescriptorCannotVouchForIsRefusedBeforeAnyRemoteRead(): void
+    {
+        $filter = $this->get('/admin/users/1/favorites?filter[bogus]=1', self::ADA);
+        $sort = $this->get('/admin/users/1/favorites?sort=bogus', self::ADA);
+
+        self::assertSame(Response::HTTP_BAD_REQUEST, $filter->getStatusCode(), (string) $filter->getContent());
+        self::assertSame('FILTERING_UNRECOGNIZED', $this->at($this->decode($filter), 'errors', 0, 'code'));
+        self::assertSame(Response::HTTP_BAD_REQUEST, $sort->getStatusCode(), (string) $sort->getContent());
+        self::assertSame('SORTING_UNRECOGNIZED', $this->at($this->decode($sort), 'errors', 0, 'code'));
+        self::assertFalse($this->ownerBooted());
+    }
+
+    #[Test]
     public function theOwnerHidesRowsTheForwardedTokenMayNotSee(): void
     {
         $asMallory = $this->decode($this->get('/admin/users/1?include=favorites', self::MALLORY));
@@ -190,12 +240,17 @@ final class FederationTest extends MusicCatalogKernelTestCase
         return $this->handle($path, extraServer: $authorization === null ? [] : ['HTTP_AUTHORIZATION' => $authorization]);
     }
 
-    private function pin(string $favorite): void
+    private function pin(?string $favorite, ?string $undated = null): void
     {
         $entityManager = $this->entityManager();
         $ada = $entityManager->find(User::class, 1);
         self::assertInstanceOf(User::class, $ada);
         $ada->pinnedFavoriteId = $favorite;
+        if ($undated !== null) {
+            $favoriteRow = $entityManager->find(Favorite::class, (int) $undated);
+            self::assertInstanceOf(Favorite::class, $favoriteRow);
+            $favoriteRow->favoritedAt = null;
+        }
         $entityManager->flush();
         $entityManager->clear();
     }
@@ -247,6 +302,23 @@ final class FederationTest extends MusicCatalogKernelTestCase
         \ksort($included);
 
         return $included;
+    }
+
+    /**
+     * The ids of `$data` in their order.
+     *
+     * @return list<string>
+     */
+    private function ids(mixed $data): array
+    {
+        $ids = [];
+        foreach (\is_array($data) ? $data : [] as $resource) {
+            if (\is_array($resource) && \is_string($resource['id'] ?? null)) {
+                $ids[] = $resource['id'];
+            }
+        }
+
+        return $ids;
     }
 
     /**

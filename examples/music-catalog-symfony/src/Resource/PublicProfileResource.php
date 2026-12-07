@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\Examples\MusicCatalog\Resource;
 
 use haddowg\JsonApi\Resource\AbstractResource;
+use haddowg\JsonApi\Resource\Field\HasMany;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\Str;
 use haddowg\JsonApiBundle\Attribute\AsJsonApiResource;
@@ -66,6 +67,10 @@ final class PublicProfileResource extends AbstractResource
             // declared, so this view can never render them — the same row, a
             // strictly narrower projection than `users`.
             Str::make('displayName')->example('Ada')->sortable()->guaranteed(),
+            // The user's favorites, read by the favorites' `user` key. The default server
+            // owns favorites; the admin server reads them from it as a remote type, so a
+            // path such as `favorites.user.favorites` crosses back to the owner.
+            HasMany::make('favorites', 'favorites', 'user')->readOnly()->exampleId('1'),
         ];
     }
 

@@ -7,10 +7,13 @@ namespace haddowg\JsonApiBundle\Examples\MusicCatalog\Provider;
 use Doctrine\ORM\EntityManagerInterface;
 use haddowg\JsonApi\Collection\CollectionResult;
 use haddowg\JsonApi\Request\JsonApiRequestInterface;
+use haddowg\JsonApi\Resource\Field\ForeignKey;
 use haddowg\JsonApi\Resource\Field\RelationInterface;
 use haddowg\JsonApiBundle\DataProvider\CollectionCriteria;
 use haddowg\JsonApiBundle\DataProvider\DataProviderInterface;
 use haddowg\JsonApiBundle\DataProvider\Doctrine\DoctrineDataProvider;
+use haddowg\JsonApiBundle\DataProvider\ForeignKeyParents;
+use haddowg\JsonApiBundle\DataProvider\ReadsByForeignKeyInterface;
 use haddowg\JsonApiBundle\DataProvider\RelatedBatch;
 use haddowg\JsonApiBundle\Examples\MusicCatalog\Entity\Album;
 use haddowg\JsonApiBundle\Examples\MusicCatalog\Entity\Artist;
@@ -34,7 +37,7 @@ use haddowg\JsonApiBundle\Examples\MusicCatalog\Entity\Track;
  *
  * @implements DataProviderInterface<object>
  */
-final class FavoriteProvider implements DataProviderInterface
+final class FavoriteProvider implements DataProviderInterface, ReadsByForeignKeyInterface
 {
     /**
      * @var array<string, class-string>
@@ -96,6 +99,41 @@ final class FavoriteProvider implements DataProviderInterface
         JsonApiRequestInterface $request,
     ): RelatedBatch {
         return $this->doctrine->fetchRelatedCollectionBatch($parentType, $parents, $relation, $criteria, $request);
+    }
+
+    /**
+     * A user's favorites (`public-profiles.favorites`), read by their `user` key through
+     * the Doctrine provider, with each target resolved.
+     */
+    public function fetchByForeignKey(
+        string $relatedType,
+        RelationInterface $relation,
+        ForeignKey $foreignKey,
+        ForeignKeyParents $parents,
+        CollectionCriteria $criteria,
+        JsonApiRequestInterface $request,
+    ): RelatedBatch {
+        $batch = $this->doctrine->fetchByForeignKey($relatedType, $relation, $foreignKey, $parents, $criteria, $request);
+        foreach (\array_keys($parents->keys) as $wireId) {
+            foreach ($batch->for((string) $wireId)->items as $favorite) {
+                if ($favorite instanceof Favorite) {
+                    $this->resolveTarget($favorite);
+                }
+            }
+        }
+
+        return $batch;
+    }
+
+    public function countByForeignKey(
+        string $relatedType,
+        RelationInterface $relation,
+        ForeignKey $foreignKey,
+        ForeignKeyParents $parents,
+        CollectionCriteria $criteria,
+        JsonApiRequestInterface $request,
+    ): array {
+        return $this->doctrine->countByForeignKey($relatedType, $relation, $foreignKey, $parents, $criteria, $request);
     }
 
     public function fetchRelationshipPivot(string $type, object $parent, RelationInterface $relation): array

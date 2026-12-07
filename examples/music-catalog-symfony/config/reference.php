@@ -1308,7 +1308,7 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *             max_duration?: float|Param, // Seconds an HTTP read may take in all. Null sets no limit. // Default: null
  *         }>,
  *         transport?: scalar|Param|null, // The id of a haddowg\JsonApi\Remote\RemoteTransportInterface service to send every read through instead of the one built from `owners`. // Default: null
- *         max_url_length?: int|Param, // The longest path and query, in characters, a read sends its owner. Longer id lists are split across reads. Default 6144. // Default: 6144
+ *         max_url_length?: int|Param, // The longest URL, in characters and the owner's base URI included, a read sends its owner. Longer id lists are split across reads. Default 6144. // Default: 6144
  *         max_partitions?: int|Param, // The most parents one partitioned read asks its owner for; keep it at or below the owner's own cap. Default 50. // Default: 50
  *     },
  *     openapi?: array{ // OpenAPI 3.1 document generation, serving and export.
