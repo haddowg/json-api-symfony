@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace haddowg\JsonApiBundle\Examples\MusicCatalog\Resource;
 
+use haddowg\JsonApi\Pagination\CursorPaginator;
+use haddowg\JsonApi\Pagination\MultiPaginator;
 use haddowg\JsonApi\Pagination\PagePaginator;
 use haddowg\JsonApi\Pagination\PaginatorInterface;
 use haddowg\JsonApi\Resource\AbstractResource;
@@ -105,10 +107,15 @@ final class FavoriteResource extends AbstractResource
     }
 
     /**
-     * Pages by number, and cuts one page per user for `page[partition]=user`.
+     * Pages by number by default, or by cursor with `page[kind]=cursor`, and cuts one page
+     * per user for `page[partition]=user`. The admin server reads a user's favorites a
+     * cursor page at a time, passing the cursors this server mints back to it.
      */
     public function pagination(?PaginatorInterface $serverDefault): PaginatorInterface
     {
-        return PagePaginator::make()->withMaxPerPage(SeedManifest::MAX_PER_PAGE)->partitionableBy('user');
+        return MultiPaginator::make(
+            PagePaginator::make()->withMaxPerPage(SeedManifest::MAX_PER_PAGE),
+            CursorPaginator::make()->withMaxPerPage(SeedManifest::MAX_PER_PAGE),
+        )->default('page')->partitionableBy('user');
     }
 }

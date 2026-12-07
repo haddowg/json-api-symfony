@@ -53,16 +53,32 @@
         "resource": "/favorites/{id}"
     },
     "paginator": {
-        "strategy": "page",
-        "keys": {
-            "number": "number",
-            "size": "size"
-        },
-        "partitions": [
-            "user"
-        ]
+        "strategy": "multi",
+        "default": "page"
     },
-    "paginatorArms": {},
+    "paginatorArms": {
+        "page": {
+            "strategy": "page",
+            "keys": {
+                "number": "number",
+                "size": "size"
+            },
+            "partitions": [
+                "user"
+            ]
+        },
+        "cursor": {
+            "strategy": "cursor",
+            "keys": {
+                "after": "after",
+                "before": "before",
+                "size": "size"
+            },
+            "partitions": [
+                "user"
+            ]
+        }
+    },
     "scopes": {
         "fetchOne": [
             "favorites:read"

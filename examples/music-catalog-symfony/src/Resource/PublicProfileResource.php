@@ -53,6 +53,8 @@ use haddowg\JsonApiBundle\Operation\Operation;
     server: ['default', 'admin'],
     operations: [Operation::FetchCollection, Operation::FetchOne],
     tags: ['Library'],
+    // A user can hide their profile; then no one reads it, directly or through a relation.
+    securityRead: "not (object.preferences['hideProfile'] ?? false)",
 )]
 final class PublicProfileResource extends AbstractResource
 {

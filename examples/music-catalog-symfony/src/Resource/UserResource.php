@@ -104,10 +104,12 @@ final class UserResource extends AbstractResource
             // Favorites live on the default server, which this server reads them from as
             // a remote type (config/remote/admin/favorites.json). A relation to a remote
             // type is read-only. `favorites` reads them by the owner's `user` filter, a
-            // page per user in one partitioned read; `pinnedFavorite` by the id the user
-            // row stores. Its linkage renders only once the owner admits the id, since
-            // a private favorite's id would otherwise show to anyone who reads the user.
-            HasMany::make('favorites', 'favorites', 'user')->readOnly()->exampleId('1'),
+            // cursor page at a time, linking to further pages with the owner's own
+            // cursors. `pinnedFavorite` reads the id the user row stores, and its linkage
+            // renders only once the owner admits the id, since a private favorite's id
+            // would otherwise show to anyone who reads the user.
+            HasMany::make('favorites', 'favorites', 'user')->readOnly()->exampleId('1')
+                ->paginate(CursorPaginator::make()),
             BelongsTo::make('pinnedFavorite', 'favorites')->readOnly()->withData()->admitsLinkage()->exampleId('1'),
         ];
     }

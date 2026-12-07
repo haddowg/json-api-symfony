@@ -66,7 +66,7 @@ final class FederationTest extends MusicCatalogKernelTestCase
     }
 
     #[Test]
-    public function aToManyIncludeCrossesTheBoundaryInOnePartitionedRead(): void
+    public function aToManyIncludeCrossesTheBoundary(): void
     {
         $response = $this->get('/admin/users/1?include=favorites', self::ADA);
         $document = $this->decode($response);
@@ -167,6 +167,48 @@ final class FederationTest extends MusicCatalogKernelTestCase
         self::assertSame(Response::HTTP_BAD_REQUEST, $sort->getStatusCode(), (string) $sort->getContent());
         self::assertSame('SORTING_UNRECOGNIZED', $this->at($this->decode($sort), 'errors', 0, 'code'));
         self::assertFalse($this->ownerBooted());
+    }
+
+    #[Test]
+    public function aRowTheReadGateHidesPastTheReturnHopLeavesNoTrace(): void
+    {
+        // Ada pins a favorite of a user who hides their profile.
+        $entityManager = $this->entityManager();
+        $hidden = new User('hidden@example.com', 'Hidden', preferences: ['hideProfile' => true]);
+        $entityManager->persist($hidden);
+        $favorite = new Favorite(new \DateTimeImmutable('2024-05-01T09:00:00+00:00'), 'tracks', '1', $hidden);
+        $entityManager->persist($favorite);
+        $entityManager->flush();
+        $this->pin((string) $favorite->id);
+
+        $included = $this->decode($this->get('/admin/users/1?include=pinnedFavorite.user', self::ADA));
+        $linkage = $this->decode($this->get('/admin/users/1?include=pinnedFavorite', self::ADA));
+
+        self::assertSame(['favorites:' . $favorite->id], \array_keys($this->included($included)), 'the hidden profile is not included');
+        $user = $this->at($this->included($included), 'favorites:' . $favorite->id, 'relationships', 'user');
+        self::assertIsArray($user);
+        self::assertArrayHasKey('data', $user);
+        self::assertNull($user['data'], 'nor does its id show as linkage');
+        self::assertNull($this->at($this->included($linkage), 'favorites:' . $favorite->id, 'relationships', 'user', 'data'), 'not even when only linkage renders');
+        self::assertSame(['type' => 'public-profiles', 'id' => '1'], $this->at($this->included($this->decode($this->get('/admin/users/1?include=favorites', self::ADA))), 'favorites:1', 'relationships', 'user', 'data'));
+    }
+
+    #[Test]
+    public function aCursorPageLinksToTheNextWithTheOwnersCursor(): void
+    {
+        $first = $this->decode($this->get('/admin/users/1/favorites?page[size]=2', self::ADA));
+        $next = $this->at($first, 'links', 'next', 'href');
+        self::assertIsString($next);
+        \parse_str((string) \parse_url($next, \PHP_URL_QUERY), $query);
+        $after = $this->at($query, 'page', 'after');
+        self::assertIsString($after);
+
+        $second = $this->decode($this->get('/admin/users/1/favorites?page[after]=' . \rawurlencode($after) . '&page[size]=2', self::ADA));
+
+        self::assertSame(['1', '2'], $this->ids($this->at($first, 'data')));
+        self::assertSame(['3', '4'], $this->ids($this->at($second, 'data')));
+        self::assertNull($this->at($second, 'links', 'next'));
+        self::assertIsString($this->at($second, 'links', 'prev', 'href'));
     }
 
     #[Test]
