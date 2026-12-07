@@ -472,7 +472,7 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *     },
  *     disallow_search_engine_index?: bool|Param, // Enabled by default when debug is enabled. // Default: true
  *     http_client?: bool|array{ // HTTP Client configuration
- *         enabled?: bool|Param, // Default: false
+ *         enabled?: bool|Param, // Default: true
  *         max_host_connections?: int|Param, // The maximum number of connections to a single host.
  *         default_options?: array{
  *             headers?: array<string, mixed>,
@@ -1299,6 +1299,18 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *         scopes?: mixed, // The OAuth scopes the Atomic Operations endpoint itself needs, on every server, overriding the scope resolver. Each operation in a batch is still checked against its own scopes. [] needs none; null (the default) asks the resolver. // Default: null
  *     },
  *     profiles?: list<scalar|Param|null>,
+ *     federation?: array{ // Remote types: types another server owns, rendered and included here and read from their owner with the caller's own credentials.
+ *         remote_types?: array<string, list<scalar|Param|null>>,
+ *         owners?: array<string, array{ // Default: []
+ *             base_uri?: scalar|Param|null, // The owner's base URI. Each read is a GET of /{type} or /{type}/{id} under it. Needs symfony/http-client. // Default: null
+ *             handler?: scalar|Param|null, // The id of a Psr\Http\Server\RequestHandlerInterface service serving the owner in process, through core's InProcessTransport. // Default: null
+ *             timeout?: float|Param, // Seconds an HTTP read may sit idle before it fails. Null uses the HTTP client's default. // Default: null
+ *             max_duration?: float|Param, // Seconds an HTTP read may take in all. Null sets no limit. // Default: null
+ *         }>,
+ *         transport?: scalar|Param|null, // The id of a haddowg\JsonApi\Remote\RemoteTransportInterface service to send every read through instead of the one built from `owners`. // Default: null
+ *         max_url_length?: int|Param, // The longest path and query, in characters, a read sends its owner. Longer id lists are split across reads. Default 6144. // Default: 6144
+ *         max_partitions?: int|Param, // The most parents one partitioned read asks its owner for; keep it at or below the owner's own cap. Default 50. // Default: 50
+ *     },
  *     openapi?: array{ // OpenAPI 3.1 document generation, serving and export.
  *         enabled?: bool|Param, // Whether OpenAPI generation is available at all. When false, no document routes are emitted and the cache warmer skips warming (the CLI export still works). Default true. // Default: true
  *         expose_in_prod?: bool|Param, // Expose the document HTTP routes outside kernel.debug. Routes are auto-exposed in debug; set true to also serve them in prod. Default false. // Default: false

@@ -75,7 +75,8 @@ final class ScopesTest extends MusicCatalogKernelTestCase
         self::assertArrayNotHasKey('security', $this->nested($document, 'paths', '/albums/-actions/summary', 'post'));
 
         $flow = $this->nested($document, 'components', 'securitySchemes', 'oauth2', 'flows', 'clientCredentials');
-        self::assertSame(['catalog:write', 'catalog:media', 'library:write', 'library:admin', 'batch'], \array_keys($this->nested($flow, 'scopes')));
+        self::assertSame(['catalog:write', 'catalog:media', 'library:write', 'library:admin', 'batch', 'favorites:read'], \array_keys($this->nested($flow, 'scopes')));
+        self::assertSame([['oauth2' => ['favorites:read']]], $this->nested($document, 'paths', '/favorites', 'get')['security'] ?? null);
     }
 
     #[Test]

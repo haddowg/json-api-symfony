@@ -20,6 +20,7 @@ final class CatalogScopeCatalog implements ScopeCatalogInterface
             'library:write' => 'Create and change playlists and their tracks.',
             'library:admin' => 'Delete playlists.',
             'batch' => 'Send Atomic Operations batches.',
+            'favorites:read' => 'Read favorites.',
         ];
     }
 }
