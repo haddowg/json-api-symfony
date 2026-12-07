@@ -150,6 +150,18 @@ One `POST /operations` request, run as a single transaction through the CRUD han
 **Async accept**:
 A persister's `AcceptedForProcessing` return, rendered as a `202` instead of the written resource.
 
+### Federation
+
+**Remote provider**:
+The bundle's `RemoteDataProvider`, the data provider of every remote type (core's term). It reads the type from its owner through a transport, claiming a type only for the server the request runs on.
+
+**Owner entry**:
+One `json_api.federation.owners` entry: how the reads of one owner's types are sent, over HTTP to a `base_uri` or in process to a PSR-15 `handler`.
+_Avoid_: remote server, upstream
+
+**In-process owner**:
+An owner served by a second kernel instance of the same application through `HttpKernelRequestHandler`, never the kernel handling the request.
+
 ### OpenAPI serving
 
 **Artifact**:

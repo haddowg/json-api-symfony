@@ -99,6 +99,7 @@ nav:
       - routing.md
       - errors.md
       - multi-server-and-testing.md
+      - federation.md
   - OpenAPI & documentation:
       - openapi.md
   - How it compares:

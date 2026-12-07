@@ -51,6 +51,7 @@
         "symfony/doctrine-bridge": "^6.4 || ^7.0 || ^8.0",
         "symfony/expression-language": "^6.4 || ^7.0 || ^8.0",
         "symfony/framework-bundle": "^6.4 || ^7.0 || ^8.0",
+        "symfony/http-client": "^6.4 || ^7.0 || ^8.0",
         "symfony/intl": "^6.4 || ^7.0 || ^8.0",
         "symfony/security-bundle": "^6.4 || ^7.0 || ^8.0",
         "symfony/security-core": "^6.4 || ^7.0 || ^8.0",
@@ -77,6 +78,7 @@
         "symfony/intl": "Enables sourcing a reference-data resource (e.g. a countries list) from the ICU dataset; used by the music-catalog example app (^6.4 || ^7.0 || ^8.0).",
         "symfony/translation": "Enables localizing/overriding the error catalogue: title/detail are looked up per error code in the jsonapi_errors translation domain, rendered in the request's negotiated locale (^6.4 || ^7.0 || ^8.0).",
         "symfony/framework-bundle": "Enables the JsonApiBrowser test utility (it extends Symfony's KernelBrowser); only needed in test/dev (^6.4 || ^7.0 || ^8.0).",
+        "symfony/http-client": "Sends reads to the owners of remote types over HTTP (json_api.federation.owners with a base_uri); without it remote types can only be read in process (^6.4 || ^7.0 || ^8.0).",
         "symfony/browser-kit": "Enables the JsonApiBrowser test utility (KernelBrowser's BrowserKit base); only needed in test/dev (^6.4 || ^7.0 || ^8.0).",
         "symfony/yaml": "Enables the served OpenAPI YAML document (GET /docs.yaml and /{server}/docs.yaml, json_api.openapi.yaml), YAML output for the OpenAPI export command (json-api:openapi:export --format=yaml) and the optional static .yaml artifact the OpenAPI cache warmer writes to public_path; without it only JSON is emitted (^6.4 || ^7.0 || ^8.0)."
     },
