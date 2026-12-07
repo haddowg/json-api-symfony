@@ -9,7 +9,7 @@ use haddowg\JsonApi\Remote\RemoteResourceObject;
 /**
  * A local lead holding a campaign the `crm` owner serves and an invoice the `billing`
  * owner serves, each as the remote resource's identifier. Its source campaign is the same
- * campaign under a second relation.
+ * campaign under a second relation. Its agent is local.
  */
 final class Lead
 {
@@ -20,6 +20,7 @@ final class Lead
         public string $name = '',
         public ?RemoteResourceObject $campaign = null,
         public ?RemoteResourceObject $invoice = null,
+        public ?Agent $agent = null,
     ) {
         $this->sourceCampaign = $campaign;
     }

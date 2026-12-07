@@ -24,6 +24,7 @@ final class LeadResource extends AbstractResource
             BelongsTo::make('campaign', 'campaigns')->readOnly(),
             BelongsTo::make('invoice', 'invoices')->readOnly(),
             BelongsTo::make('sourceCampaign', 'campaigns')->readOnly(),
+            BelongsTo::make('agent', 'agents')->readOnly(),
         ];
     }
 }

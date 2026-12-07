@@ -9,10 +9,10 @@ namespace haddowg\JsonApiBundle\DataProvider;
  * one relation and returns what the walk descends into next.
  *
  * A step that may read through a {@see DefersBatchesInterface} provider runs in a fiber, so
- * a {@see Deferred} it waits on pauses it. Every other step runs as a plain call. A step
- * that finishes without waiting returns its result at once. {@see settle()} then settles
- * every provider a paused step waits on, resumes the steps until they finish, and returns
- * their results in the order the steps started.
+ * a {@see Deferred} it waits on pauses it. Every other step runs as a plain call.
+ * {@see settle()} then settles every provider a paused step waits on, resumes the steps
+ * until they finish, and returns every step's result in the order the steps started, so the
+ * walk descends into the whole level below at once.
  *
  * @internal
  *
@@ -25,6 +25,9 @@ final class IncludeLevelRun
 
     /** @var array<int, array{fiber: \Fiber<mixed, mixed, mixed, mixed>, waitsOn: Deferred<mixed>}> */
     private array $waiting = [];
+
+    /** @var array<int, list<TNext>> */
+    private array $finished = [];
 
     private int $started = 0;
 
@@ -39,18 +42,18 @@ final class IncludeLevelRun
     }
 
     /**
-     * Runs `$step` and returns its result, or `null` when it waits on a deferred read and
-     * {@see settle()} returns its result instead. Only a step that `$defers` can wait.
+     * Runs `$step` until it finishes or waits on a deferred read. Only a step that `$defers`
+     * can wait. {@see settle()} returns its result.
      *
      * @param \Closure(): list<TNext> $step
-     *
-     * @return list<TNext>|null
      */
-    public function start(\Closure $step, bool $defers): ?array
+    public function start(\Closure $step, bool $defers): void
     {
         $order = $this->started++;
         if (!$defers) {
-            return $step();
+            $this->finished[$order] = $step();
+
+            return;
         }
 
         /** @var \Fiber<mixed, mixed, mixed, mixed> $fiber */
@@ -60,23 +63,22 @@ final class IncludeLevelRun
 
         $suspended = $fiber->start();
         if ($fiber->isTerminated()) {
-            return self::result($fiber);
+            $this->finished[$order] = self::result($fiber);
+        } else {
+            $this->waiting[$order] = ['fiber' => $fiber, 'waitsOn' => self::deferred($suspended)];
         }
-
-        $this->waiting[$order] = ['fiber' => $fiber, 'waitsOn' => self::deferred($suspended)];
-
-        return null;
     }
 
     /**
      * Settles the reads the waiting steps wait on, resumes each step until it finishes, and
-     * returns their results in the order the steps started.
+     * returns every step's result in the order the steps started.
      *
      * @return list<TNext>
      */
     public function settle(): array
     {
-        $finished = [];
+        $finished = $this->finished;
+        $this->finished = [];
         while ($this->waiting !== []) {
             $providers = [];
             foreach ($this->waiting as $entry) {

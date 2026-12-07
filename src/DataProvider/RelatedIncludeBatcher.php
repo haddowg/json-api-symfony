@@ -377,10 +377,10 @@ final class RelatedIncludeBatcher
      *
      * Each group is planned in turn: its eager pass runs, and each relation it renders
      * becomes a step. The steps then run in order. A step that reads through a deferring
-     * provider ({@see DefersBatchesInterface}) may wait on its read; one that doesn't
-     * descends into its targets at once. Once every group's steps have started, the reads
-     * the waiting steps wait on are settled together, and the walk descends into all of
-     * their targets as one level.
+     * provider ({@see DefersBatchesInterface}) may wait on its read. Once every group's steps
+     * have started, the reads the waiting steps wait on are settled together, and the walk
+     * descends into every step's targets as one level, so a local relation's targets wait
+     * for the level too and their remote reads go out with the rest of the level below.
      *
      * @param list<array{entities: list<object>, type: string, path: string}> $groups
      * @param list<string>|null                                              $allowedPaths
@@ -398,10 +398,7 @@ final class RelatedIncludeBatcher
         $run = new IncludeLevelRun();
         foreach ($groups as $group) {
             foreach ($this->planLevel($server, $group['entities'], $group['type'], $request, $group['path'], $maxDepth, $allowedPaths, $linkages) as $step) {
-                $next = $run->start($step['load'], $step['defers']);
-                if ($next !== null && $next !== []) {
-                    $this->walkLevels($server, $next, $request, $maxDepth, $allowedPaths, $linkages);
-                }
+                $run->start($step['load'], $step['defers']);
             }
         }
 

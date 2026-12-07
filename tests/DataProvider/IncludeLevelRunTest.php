@@ -23,13 +23,19 @@ final class IncludeLevelRunTest extends TestCase
         /** @var IncludeLevelRun<string> $run */
         $run = new IncludeLevelRun();
 
-        self::assertNull($run->start(static fn(): array => [$crm->read('a')], true));
-        self::assertSame(['local'], $run->start(static fn(): array => ['local'], false), 'a step that cannot wait runs at once');
-        self::assertNull($run->start(static fn(): array => [$billing->read('b'), $crm->read('c')], true));
-        self::assertSame(['d'], $run->start(static fn(): array => ['d'], true), 'a step that does not wait finishes at once');
+        $ran = [];
+        $run->start(static fn(): array => [$crm->read('a')], true);
+        $run->start(static function () use (&$ran): array {
+            $ran[] = 'local';
+
+            return ['local'];
+        }, false);
+        self::assertSame(['local'], $ran, 'a step that cannot wait runs at once');
+        $run->start(static fn(): array => [$billing->read('b'), $crm->read('c')], true);
+        $run->start(static fn(): array => ['d'], true);
         self::assertSame([], $crm->settled, 'nothing is read until the level settles');
 
-        self::assertSame(['A', 'B', 'C'], $run->settle());
+        self::assertSame(['A', 'local', 'B', 'C', 'd'], $run->settle(), 'every step\'s result, in the order the steps started');
         self::assertSame([['a'], ['c']], $crm->settled, 'the first round settles every waiting read; a later read waits for the next');
         self::assertSame([['b']], $billing->settled);
     }

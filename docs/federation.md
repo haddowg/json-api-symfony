@@ -197,8 +197,11 @@ reads in one call, and the reads of each level below go out together too. A requ
 the slowest owner of each level rather than the sum of them. A request that two relations of a
 level queue alike goes out once.
 
-Local relations of the level load and descend in order, as before. A read outside an include
-walk, such as a related endpoint's own read, goes out at once.
+A local relation's targets wait for their level too, so the remote reads below a local
+relation go out with the rest of the level below. For `?include=agent.invoice,campaign.invoice`,
+with `agents` local, the agents' invoices and the campaigns' invoices go to the transport in
+one call. A read outside an include walk, such as a related endpoint's own read, goes out at
+once.
 
 ### Linkage and `admitsLinkage()`
 

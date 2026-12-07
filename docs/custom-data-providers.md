@@ -393,9 +393,9 @@ read off the model as before. Return
 ### Deferring reads so a level's reads run together
 
 The batcher plans each level before it runs it: every relation of the level becomes a step,
-and the steps run in order. A step that doesn't wait descends into its targets at once, so a
-level whose providers answer straight away loads in the same order, with the same queries, as
-a depth-first walk.
+and the steps run in order. Only once every step of the level has finished does the walk go
+down a level, into every step's targets together. So a document loads one depth at a time:
+`?include=author.profile,tags.group` loads `author` and `tags` before `profile` and `group`.
 
 A provider whose reads are slow on their own, such as one that calls another service, can let
 a level's reads wait for one another by implementing
@@ -425,7 +425,7 @@ public function settleDeferred(): void
 In a step of an include level, `wait()` pauses the step: the batcher runs each step that
 reads through such a provider in a PHP fiber. Once every step of the level has started, the
 batcher calls `settleDeferred()` on each provider a step waits on, resumes the steps, and
-then descends into all of their targets as one level. Anywhere else, `wait()` calls
+then descends into the level below with the other steps' targets. Anywhere else, `wait()` calls
 `settleDeferred()` at once, so the read behaves as if it were never queued. Resolve every
 deferred you queued, or `wait()` throws a `\LogicException`. A read that suspends its fiber
 any other way is refused with a `\LogicException`.

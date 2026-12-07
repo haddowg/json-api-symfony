@@ -20,7 +20,8 @@ use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 /**
  * Serves local {@see LeadResource} leads from the in-memory provider. Each lead relates
  * to `campaigns`, which the `crm` owner serves, and to `invoices`, which the `billing`
- * owner serves. Every read goes through the {@see RecordingOwnersTransport}.
+ * owner serves, and to a local agent holding an invoice. Every read goes through the
+ * {@see RecordingOwnersTransport}.
  */
 final class FederatedLeadsTestKernel extends Kernel
 {
@@ -54,11 +55,31 @@ final class FederatedLeadsTestKernel extends Kernel
 
     public static function leads(): InMemoryDataProvider
     {
+        $agents = self::agentRows();
+
         return new InMemoryDataProvider('leads', [
-            '1' => new Lead('1', 'Ada', RemoteResourceObject::identifier('campaigns', 'c1'), RemoteResourceObject::identifier('invoices', 'i1')),
-            '2' => new Lead('2', 'Grace', RemoteResourceObject::identifier('campaigns', 'c2'), RemoteResourceObject::identifier('invoices', 'i2')),
+            '1' => new Lead('1', 'Ada', RemoteResourceObject::identifier('campaigns', 'c1'), RemoteResourceObject::identifier('invoices', 'i1'), $agents['a1']),
+            '2' => new Lead('2', 'Grace', RemoteResourceObject::identifier('campaigns', 'c2'), RemoteResourceObject::identifier('invoices', 'i2'), $agents['a2']),
             '3' => new Lead('3', 'Edsger', RemoteResourceObject::identifier('campaigns', 'c1')),
         ]);
+    }
+
+    public static function agents(): InMemoryDataProvider
+    {
+        return new InMemoryDataProvider('agents', self::agentRows());
+    }
+
+    /**
+     * @return array<string, Agent>
+     */
+    private static function agentRows(): array
+    {
+        static $agents = null;
+
+        return $agents ??= [
+            'a1' => new Agent('a1', 'Alan', RemoteResourceObject::identifier('invoices', 'ia1')),
+            'a2' => new Agent('a2', 'Barbara', RemoteResourceObject::identifier('invoices', 'ia2')),
+        ];
     }
 
     protected function configureContainer(ContainerConfigurator $container, LoaderInterface $loader, ContainerBuilder $builder): void
@@ -90,6 +111,10 @@ final class FederatedLeadsTestKernel extends Kernel
         $services->set(LeadResource::class);
         $services->set('test.leads_provider', InMemoryDataProvider::class)
             ->factory([self::class, 'leads'])
+            ->tag(JsonApiBundle::DATA_PROVIDER_TAG);
+        $services->set(AgentResource::class);
+        $services->set('test.agents_provider', InMemoryDataProvider::class)
+            ->factory([self::class, 'agents'])
             ->tag(JsonApiBundle::DATA_PROVIDER_TAG);
     }
 

@@ -68,6 +68,47 @@ final class FederatedIncludeLevelTest extends JsonApiFunctionalTestCase
     }
 
     #[Test]
+    public function aLocalRelationsRemoteReadsGoOutWithTheRestOfTheirLevel(): void
+    {
+        $transport = $this->transport();
+
+        // The agent is local; its invoices sit at the second level with the campaigns'.
+        $response = $this->handle('/leads?include=agent.invoice,campaign.invoice');
+
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame(2, $transport->calls, 'one transport call per level');
+        self::assertSame([
+            'start crm /campaigns?filter[id]=c1,c2',
+            'complete crm /campaigns?filter[id]=c1,c2',
+            'start billing /invoices?filter[id]=for-c1,for-c2',
+            'start billing /invoices?filter[id]=ia1,ia2',
+            'complete billing /invoices?filter[id]=for-c1,for-c2',
+            'complete billing /invoices?filter[id]=ia1,ia2',
+        ], $transport->events);
+        self::assertSame([
+            'agents:a1', 'agents:a2', 'campaigns:c1', 'campaigns:c2',
+            'invoices:for-c1', 'invoices:for-c2', 'invoices:ia1', 'invoices:ia2',
+        ], $this->included($this->decode($response)));
+    }
+
+    #[Test]
+    public function aLocalRelationsSubtreeWaitsForItsLevelsRemoteReads(): void
+    {
+        $transport = $this->transport();
+
+        $response = $this->handle('/leads?include=agent.invoice,campaign');
+
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame([
+            'start crm /campaigns?filter[id]=c1,c2',
+            'complete crm /campaigns?filter[id]=c1,c2',
+            'start billing /invoices?filter[id]=ia1,ia2',
+            'complete billing /invoices?filter[id]=ia1,ia2',
+        ], $transport->events, 'the first level\'s read goes out before the one below the local relation');
+        self::assertSame(['agents:a1', 'agents:a2', 'campaigns:c1', 'campaigns:c2', 'invoices:ia1', 'invoices:ia2'], $this->included($this->decode($response)));
+    }
+
+    #[Test]
     public function aReadTwoRelationsQueueGoesOutOnce(): void
     {
         $transport = $this->transport();
