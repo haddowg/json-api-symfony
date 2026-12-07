@@ -1,0 +1,38 @@
+{
+    "descriptorVersion": 1,
+    "type": "invoices",
+    "owner": "billing",
+    "relations": [
+        {
+            "name": "campaign",
+            "toMany": false,
+            "relatedTypes": [
+                "campaigns"
+            ],
+            "includable": true,
+            "ownerServes": []
+        }
+    ],
+    "idFilter": "id",
+    "listFilters": [
+        "id"
+    ],
+    "filters": [
+        "id"
+    ],
+    "sorts": [],
+    "partitions": [],
+    "paths": {
+        "collection": "/invoices",
+        "resource": "/invoices/{id}"
+    },
+    "paginator": null,
+    "paginatorArms": {},
+    "scopes": {
+        "fetchOne": [],
+        "fetchCollection": []
+    },
+    "fieldset": null,
+    "components": {}
+}
+

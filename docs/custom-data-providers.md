@@ -430,8 +430,8 @@ then descends into all of their targets as one level. Anywhere else, `wait()` ca
 deferred you queued, or `wait()` throws a `\LogicException`. A read that suspends its fiber
 any other way is refused with a `\LogicException`.
 
-Steps over a type whose provider doesn't implement the interface run as plain calls, never
-in a fiber.
+The bundle's [remote provider](#remote-types) implements the interface. Steps over a type
+whose provider doesn't run as plain calls, never in a fiber.
 
 ### Batching a relation into a type you serve
 
@@ -667,6 +667,8 @@ It implements the interfaces this page describes, against the owner rather than 
 reads a partitioned page, `fetchRelatedCollectionBatch()` answers a relation whose parent
 holds the remote ids, and `scopesRelatedReads()` answers `true`, so every relation into a
 remote type is read through it and never off your model. Its `fetchCollection()` throws.
+It also implements [`DefersBatchesInterface`](#deferring-reads-so-a-levels-reads-run-together),
+so one include level's reads to every owner go to the transport together.
 
 A model that holds a remote id returns it from the relation's getter, as a
 `RemoteResourceObject::identifier('favorites', $id)`, a plain id, or a list of either. The

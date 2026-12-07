@@ -15,7 +15,8 @@ use Symfony\Contracts\HttpClient\ResponseInterface;
 /**
  * Sends reads to remote types' owners over HTTP with `symfony/http-client`. Each owner
  * name maps to a base URI and its own timeouts. Every request of one {@see send()} is
- * started before any response is read, so the client runs them concurrently.
+ * started before any response is read, and the responses are streamed together, so the
+ * client runs them concurrently and reads each as it completes.
  *
  * A timeout or a failed connection answers status `0`; an owner's error status is
  * answered as it is, for {@see RemoteDocument::orFail()} to map.
@@ -37,21 +38,47 @@ final class HttpRemoteTransport implements RemoteTransportInterface
 
     public function send(array $requests): array
     {
+        $documents = [];
         $responses = [];
+        /** @var \SplObjectStorage<ResponseInterface, int> $indices */
+        $indices = new \SplObjectStorage();
         foreach ($requests as $index => $request) {
             try {
-                $responses[$index] = $this->start($request);
+                $response = $this->start($request);
+                $responses[] = $response;
+                $indices[$response] = $index;
             } catch (TransportExceptionInterface) {
-                $responses[$index] = null;
+                $documents[$index] = new RemoteDocument($request, 0);
             }
         }
 
-        $documents = [];
-        foreach ($requests as $index => $request) {
-            $documents[] = self::read($request, $responses[$index] ?? null);
+        if ($responses !== []) {
+            foreach ($this->client->stream($responses) as $response => $chunk) {
+                $index = $indices[$response];
+                if (isset($documents[$index])) {
+                    continue;
+                }
+                try {
+                    // The chunk first, so a failed one throws here; then the status, which
+                    // keeps the client from throwing for an owner's error status.
+                    $last = $chunk->isLast();
+                    $status = $response->getStatusCode();
+                    if ($last) {
+                        $documents[$index] = RemoteDocument::fromJson($requests[$index], $status, $response->getContent(false));
+                    }
+                } catch (TransportExceptionInterface) {
+                    $response->cancel();
+                    $documents[$index] = new RemoteDocument($requests[$index], 0);
+                }
+            }
         }
 
-        return $documents;
+        $answered = [];
+        foreach ($requests as $index => $request) {
+            $answered[] = $documents[$index] ?? new RemoteDocument($request, 0);
+        }
+
+        return $answered;
     }
 
     private function start(RemoteRequest $request): ResponseInterface
@@ -70,18 +97,5 @@ final class HttpRemoteTransport implements RemoteTransportInterface
         }
 
         return $this->client->request('GET', \rtrim($owner['base_uri'], '/') . $request->uri(), $options);
-    }
-
-    private static function read(RemoteRequest $request, ?ResponseInterface $response): RemoteDocument
-    {
-        if ($response === null) {
-            return new RemoteDocument($request, 0);
-        }
-
-        try {
-            return RemoteDocument::fromJson($request, $response->getStatusCode(), $response->getContent(false));
-        } catch (TransportExceptionInterface) {
-            return new RemoteDocument($request, 0);
-        }
     }
 }
