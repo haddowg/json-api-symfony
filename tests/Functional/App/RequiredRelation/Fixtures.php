@@ -15,11 +15,10 @@ use haddowg\JsonApiBundle\DataProvider\InMemorySnapshotCoordinator;
  */
 final class Fixtures
 {
+    /** @var array{members: InMemoryDataProvider, tasks: InMemoryDataProvider}|null */
+    private ?array $stores = null;
+
     private readonly InMemorySnapshotCoordinator $coordinator;
-
-    private ?InMemoryDataProvider $members = null;
-
-    private ?InMemoryDataProvider $tasks = null;
 
     public function __construct()
     {
@@ -42,18 +41,12 @@ final class Fixtures
 
     public function members(): InMemoryDataProvider
     {
-        $this->seed();
-        \assert($this->members !== null);
-
-        return $this->members;
+        return $this->stores()['members'];
     }
 
     public function tasks(): InMemoryDataProvider
     {
-        $this->seed();
-        \assert($this->tasks !== null);
-
-        return $this->tasks;
+        return $this->stores()['tasks'];
     }
 
     public function membersPersister(): InMemoryDataPersister
@@ -79,10 +72,13 @@ final class Fixtures
         );
     }
 
-    private function seed(): void
+    /**
+     * @return array{members: InMemoryDataProvider, tasks: InMemoryDataProvider}
+     */
+    private function stores(): array
     {
-        if ($this->members !== null) {
-            return;
+        if ($this->stores !== null) {
+            return $this->stores;
         }
 
         $graph = self::graph();
@@ -92,8 +88,10 @@ final class Fixtures
             $tasks[$id] = $task;
         }
 
-        $this->members = $this->provider('members', $graph['members']);
-        $this->tasks = $this->provider('tasks', $tasks);
+        return $this->stores = [
+            'members' => $this->provider('members', $graph['members']),
+            'tasks' => $this->provider('tasks', $tasks),
+        ];
     }
 
     /**
