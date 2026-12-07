@@ -17,6 +17,7 @@ use haddowg\JsonApi\Resource\SerializerResolverAwareInterface;
 use haddowg\JsonApi\Resource\SerializerResolverInterface;
 use haddowg\JsonApi\Schema\Link\ResourceLinks;
 use haddowg\JsonApi\Serializer\AbstractSerializer;
+use haddowg\JsonApi\Serializer\CountableSelfInterface;
 use haddowg\JsonApi\Serializer\RendersDeclaredLinksInterface;
 use haddowg\JsonApiBundle\Examples\MusicCatalog\Entity\Track;
 use haddowg\JsonApiBundle\Examples\MusicCatalog\Resource\TrackResource;
@@ -43,7 +44,7 @@ use haddowg\JsonApiBundle\Examples\MusicCatalog\Resource\TrackResource;
  * only what it implements, so without this the link the OpenAPI document describes
  * would never reach the wire.
  */
-final class TrackSerializer extends AbstractSerializer implements SerializerResolverAwareInterface, RendersDeclaredLinksInterface
+final class TrackSerializer extends AbstractSerializer implements SerializerResolverAwareInterface, RendersDeclaredLinksInterface, CountableSelfInterface
 {
     use RendersRelationsTrait;
 
@@ -52,6 +53,14 @@ final class TrackSerializer extends AbstractSerializer implements SerializerReso
     private ?DeclaredLink $previewLink = null;
 
     public function __construct(private readonly string $catalogTag) {}
+
+    /**
+     * The tracks collection accepts `?withCount=_self_`, as {@see TrackResource} declares.
+     */
+    public function isCountable(): bool
+    {
+        return true;
+    }
 
     public function setSerializerResolver(SerializerResolverInterface $resolver): void
     {

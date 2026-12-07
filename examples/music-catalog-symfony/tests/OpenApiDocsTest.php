@@ -378,10 +378,11 @@ final class OpenApiDocsTest extends MusicCatalogKernelTestCase
             self::assertIsString($kind);
             $shapes[$kind] = \array_keys($properties);
         }
+        // Every strategy partitions by album or playlist, so each branch takes `partition`.
         self::assertSame([
-            'page' => ['number', 'size', 'kind'],
-            'cursor' => ['after', 'before', 'size', 'kind'],
-            'offset' => ['offset', 'limit', 'kind'],
+            'page' => ['number', 'size', 'partition', 'kind'],
+            'cursor' => ['after', 'before', 'size', 'partition', 'kind'],
+            'offset' => ['offset', 'limit', 'partition', 'kind'],
         ], $shapes);
 
         // The menu belongs to `tracks` alone: `albums` keeps the plain page object.

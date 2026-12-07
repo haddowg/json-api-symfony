@@ -6,6 +6,7 @@ namespace haddowg\JsonApiBundle\DataProvider;
 
 use haddowg\JsonApi\Operation\QueryParameters;
 use haddowg\JsonApi\Pagination\PaginatorInterface;
+use haddowg\JsonApi\Pagination\PartitionablePaginatorInterface;
 use haddowg\JsonApi\Pagination\WindowInterface;
 use haddowg\JsonApi\Request\JsonApiRequestInterface;
 use haddowg\JsonApi\Resource\AbstractResource;
@@ -107,8 +108,12 @@ final class RelationCriteriaFactory
     public static function resolvePaginator(RelationInterface $relation, ?AbstractResource $relatedResource, ?PaginatorInterface $serverDefault): ?PaginatorInterface
     {
         $fallback = $relatedResource?->pagination($serverDefault) ?? $serverDefault;
+        $paginator = $relation->pagination($fallback);
 
-        return $relation->pagination($fallback);
+        // Partitioned pages belong to the collection endpoint, so a relation never inherits its keys.
+        return $paginator instanceof PartitionablePaginatorInterface && $paginator->partitionKeys() !== []
+            ? $paginator->partitionableBy()
+            : $paginator;
     }
 
     /**

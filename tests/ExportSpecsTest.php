@@ -92,6 +92,22 @@ final class ExportSpecsTest extends TestCase
     }
 
     #[Test]
+    public function itCopiesTheMusicCatalogsPartitionedPagesVerbatim(): void
+    {
+        $this->export();
+
+        $source = \dirname(__DIR__) . '/examples/music-catalog-symfony/documents/partitioned-pages';
+        $sources = \glob($source . '/*.json') ?: [];
+        self::assertNotSame([], $sources);
+
+        $copied = \glob($this->directory . '/conformance/partitioned-pages/*.json') ?: [];
+        self::assertCount(\count($sources), $copied);
+        foreach ($sources as $file) {
+            self::assertFileEquals($file, $this->directory . '/conformance/partitioned-pages/' . \basename($file), \basename($file));
+        }
+    }
+
+    #[Test]
     public function itWritesTheSameBytesEveryTime(): void
     {
         $this->export();

@@ -16,7 +16,9 @@ use haddowg\JsonApi\Collection\Keyset\KeysetResolver;
 use haddowg\JsonApi\Collection\LinkRows\LinkRowKeysInterface;
 use haddowg\JsonApi\Collection\LinkRows\LinkRowQuery;
 use haddowg\JsonApi\Collection\LinkRows\LinkRowQueryInterface;
+use haddowg\JsonApi\Collection\PartitionedCollectionResult;
 use haddowg\JsonApi\Collection\WindowExecutor;
+use haddowg\JsonApi\Exception\FilterValueInvalid;
 use haddowg\JsonApi\Exception\SortParamUnrecognized;
 use haddowg\JsonApi\Operation\QueryParameters;
 use haddowg\JsonApi\Pagination\CursorCodec;
@@ -31,8 +33,11 @@ use haddowg\JsonApi\Resource\Field\PivotRelationInterface;
 use haddowg\JsonApi\Resource\Field\RelationInterface;
 use haddowg\JsonApi\Resource\Field\StoredIdForms;
 use haddowg\JsonApi\Resource\Filter\FilterDefaults;
+use haddowg\JsonApi\Resource\Filter\FilterMatcher;
 use haddowg\JsonApi\Resource\Filter\WhereDoesntHave;
 use haddowg\JsonApi\Resource\Filter\WhereHas;
+use haddowg\JsonApi\Resource\Filter\WhereIdIn;
+use haddowg\JsonApi\Resource\Filter\WhereIn;
 use haddowg\JsonApi\Resource\Sort\SortByField;
 use haddowg\JsonApi\Resource\Sort\SortDirective;
 use haddowg\JsonApi\Resource\Sort\SortInterface;
@@ -45,9 +50,11 @@ use haddowg\JsonApiBundle\DataProvider\CollectionCriteria;
 use haddowg\JsonApiBundle\DataProvider\CriteriaApplier;
 use haddowg\JsonApiBundle\DataProvider\DataProviderInterface;
 use haddowg\JsonApiBundle\DataProvider\FetchesByIdsInterface;
+use haddowg\JsonApiBundle\DataProvider\FetchesPartitionsInterface;
 use haddowg\JsonApiBundle\DataProvider\FilterPaths;
 use haddowg\JsonApiBundle\DataProvider\ForeignKeyParents;
 use haddowg\JsonApiBundle\DataProvider\KeysCursorSortsInterface;
+use haddowg\JsonApiBundle\DataProvider\PartitionCriteria;
 use haddowg\JsonApiBundle\DataProvider\PivotAwareProviderInterface;
 use haddowg\JsonApiBundle\DataProvider\PivotCollectionResult;
 use haddowg\JsonApiBundle\DataProvider\PivotCursorCollectionResult;
@@ -107,7 +114,7 @@ use haddowg\JsonApiBundle\Server\IdEncoderResolver;
  * @implements DataProviderInterface<object>
  * @implements PivotAwareProviderInterface<object>
  */
-final class DoctrineDataProvider implements DataProviderInterface, PivotAwareProviderInterface, ScopesRelatedReadsInterface, AdmitsRowsInterface, FetchesByIdsInterface, AdmitsIdsInterface, QueriesFilteredCollectionInterface, LinkRowQueryInterface, LinkRowKeysInterface, ReadsLinkRowsInterface, ReadsByForeignKeyInterface, ScopesToParentsInterface, KeysCursorSortsInterface, PivotRowRelations
+final class DoctrineDataProvider implements DataProviderInterface, PivotAwareProviderInterface, ScopesRelatedReadsInterface, AdmitsRowsInterface, FetchesByIdsInterface, AdmitsIdsInterface, QueriesFilteredCollectionInterface, LinkRowQueryInterface, LinkRowKeysInterface, ReadsLinkRowsInterface, ReadsByForeignKeyInterface, ScopesToParentsInterface, KeysCursorSortsInterface, PivotRowRelations, FetchesPartitionsInterface
 {
     /**
      * The root alias every generated QueryBuilder uses; handlers re-read it
@@ -398,6 +405,253 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
                 (clone $builder)->setFirstResult($offset)->setMaxResults($limit),
             ),
         );
+    }
+
+    /**
+     * Every partition in one query when the partition filter compares a column the query
+     * can read on each row: a column or to-one association of the root (`WhereIn`), or the
+     * related id of a relation one hop away (`WhereIdIn` keyed by the relation, or reaching
+     * through it), which is joined and restricted to the requested ids under the related
+     * type's scope. The filtered query, sorted per partition, is wrapped in a `ROW_NUMBER`
+     * window partitioned by that column, as a windowed include is, and a counted page reads
+     * each partition's total off `COUNT(*) OVER`. A first cursor page orders the window by
+     * the keyset and mints each partition's cursors from its rows.
+     *
+     * Window functions turned off, any other filter, a sort that is not a plain column, a
+     * counted cursor page or a stored key that maps back to no requested value reads one
+     * collection per value instead, with the filter narrowed to it.
+     */
+    public function fetchPartitioned(string $type, PartitionCriteria $criteria): PartitionedCollectionResult
+    {
+        if ($this->windowFunctions && WindowedRelationBatch::readsQueryInternals()) {
+            $result = $this->windowPartitions($type, $criteria);
+            if ($result !== null) {
+                return $result;
+            }
+        }
+
+        $partitions = [];
+        foreach ($criteria->values as $value) {
+            $partitions[$value] = $this->fetchCollection($type, $criteria->forValue($value));
+        }
+
+        return new PartitionedCollectionResult($partitions);
+    }
+
+    /**
+     * The windowed arm of {@see fetchPartitioned()}, or null when it can't serve the page.
+     *
+     * @return PartitionedCollectionResult<object>|null
+     */
+    private function windowPartitions(string $type, PartitionCriteria $criteria): ?PartitionedCollectionResult
+    {
+        $window = $criteria->window;
+        $cursor = $window instanceof CursorWindow && $window->after === null && $window->before === null && !$criteria->criteria->wantsCount;
+        if (!$window instanceof OffsetWindow && !$cursor) {
+            return null;
+        }
+
+        $entityClass = $this->entityClassFor($type);
+        $metadata = $this->entityManager->getClassMetadata($entityClass);
+
+        $orderBy = $window instanceof OffsetWindow ? $this->windowSortColumns($criteria->criteria, $metadata) : [];
+        $columns = $cursor ? $this->resolveKeysetColumns($criteria->criteria, $metadata->getSingleIdentifierFieldName()) : [];
+        if ($orderBy === null || \array_filter($columns, static fn(KeysetColumn $c): bool => $c->sort !== null || \str_contains($c->column, '.')) !== []) {
+            return null;
+        }
+
+        $builder = $this->entityManager->getRepository($entityClass)->createQueryBuilder(self::ROOT_ALIAS);
+        $builder = $this->extend($builder, new ExtensionContext($type, QueryPurpose::FetchCollection, aliases: ExtensionAliases::of($builder)));
+
+        $partition = $this->partitionColumn($builder, $metadata, $criteria);
+        if ($partition === null) {
+            return null;
+        }
+
+        $builder = $this->applier->apply($this->filtersOnly($criteria->criteria), $builder, $this->filterHandler, $this->sortHandler);
+        if ($partition->association !== null) {
+            $builder->innerJoin(\sprintf('%s.%s', self::ROOT_ALIAS, $partition->association), PartitionColumn::JOIN_ALIAS, 'WITH', $partition->joinCondition);
+        }
+        $builder
+            ->addSelect(\sprintf('%s AS %s', $partition->select, BatchScope::PARENT_DISCRIMINATOR_ALIAS))
+            ->addSelect(\sprintf('%s AS %s', $partition->select, WindowedRelationBatch::ROW_KEY_ALIAS))
+            ->addSelect(\sprintf('%s AS %s', DoctrineIdentifiers::path($metadata, self::ROOT_ALIAS), BatchScope::RELATED_DISCRIMINATOR_ALIAS));
+
+        $order = [];
+        if ($window instanceof OffsetWindow) {
+            foreach ($orderBy as $i => [$path, $descending]) {
+                $alias = \sprintf('jsonapi_sort_%d', $i);
+                $builder->addSelect(\sprintf('%s AS %s', $path, $alias));
+                $order[] = [$alias, $descending];
+            }
+            $countable = $criteria->criteria->wantsCount;
+            $rows = $this->windowedBatch->windowRows($builder, self::ROOT_ALIAS, $order, $window->offset + $window->limit + ($countable ? 0 : 1), $countable);
+        } else {
+            $keyset = new DoctrineKeyset($metadata, self::ROOT_ALIAS, sorts: $this->sortHandler, ids: $this->ids);
+            foreach ($columns as $i => $column) {
+                $alias = \sprintf('jsonapi_sort_%d', $i);
+                $keyset->selectAs($builder, $column, $alias);
+                $order[] = [$alias, $column->descending];
+            }
+            $countable = false;
+            $rows = $this->windowedBatch->windowRows($builder, self::ROOT_ALIAS, $order, $window->limit + 1, false, nullsLargest: true);
+        }
+
+        // The outer select carries no ORDER BY, so each partition's rows are put back in row-number order.
+        \usort($rows, static fn(array $a, array $b): int => (\is_numeric($a['rn'] ?? null) ? (int) $a['rn'] : 0) <=> (\is_numeric($b['rn'] ?? null) ? (int) $b['rn'] : 0));
+
+        $byValue = \array_fill_keys($criteria->values, []);
+        $totals = [];
+        foreach ($rows as $row) {
+            $values = $partition->valuesOf($row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null);
+            $entity = $row[0] ?? null;
+            if ($values === null || !\is_object($entity)) {
+                return null;
+            }
+            foreach ($values as $value) {
+                $byValue[$value][] = $entity;
+                $total = $row['total'] ?? null;
+                $totals[$value] = \is_numeric($total) ? (int) $total : 0;
+            }
+        }
+
+        $partitions = [];
+        foreach ($byValue as $value => $entities) {
+            $value = (string) $value;
+            if ($window instanceof CursorWindow) {
+                $page = \array_slice($entities, 0, $window->limit);
+                $partitions[$value] = $this->minter->mint(
+                    $window,
+                    $columns,
+                    $page,
+                    \count($entities) > $window->limit,
+                    fn(object $row, string $column): string|int|float|bool|null => CursorTokenMinter::coerce($this->ids->fieldValue($metadata, $row, $column)),
+                );
+
+                continue;
+            }
+
+            if ($countable) {
+                $partitions[$value] = new CollectionResult(\array_slice($entities, $window->offset, $window->limit), $totals[$value] ?? 0);
+
+                continue;
+            }
+
+            $page = \array_slice($entities, $window->offset, $window->limit + 1);
+            $hasMore = \count($page) > $window->limit;
+            $partitions[$value] = new CollectionResult($hasMore ? \array_slice($page, 0, $window->limit) : $page, null, windowed: true, hasMore: $hasMore);
+        }
+
+        return new PartitionedCollectionResult($partitions);
+    }
+
+    /**
+     * The column the partition filter of `$criteria` compares, when the window can read it
+     * on each row, with the join that reaches it bound on `$builder`; null otherwise.
+     *
+     * @param ClassMetadata<object> $metadata
+     */
+    private function partitionColumn(QueryBuilder $builder, ClassMetadata $metadata, PartitionCriteria $criteria): ?PartitionColumn
+    {
+        $request = $criteria->criteria->request;
+        $filter = FilterMatcher::match($criteria->criteria->filters, $criteria->key, $request);
+        if ($filter === null) {
+            return null;
+        }
+        $paths = $criteria->criteria->paths;
+        $filter = $paths?->resolve($filter) ?? $filter;
+
+        $path = $filter instanceof WhereIn || $filter instanceof WhereIdIn ? $filter->resolvedThrough() : null;
+        if ($path !== null) {
+            return $filter instanceof WhereIdIn && $paths !== null ? $this->relatedPartitionColumn($builder, $metadata, $criteria, $path, $paths) : null;
+        }
+
+        if (!$filter instanceof WhereIn || $filter->through !== null || $filter->deserialize !== null || \str_contains($filter->column, '.')) {
+            return null;
+        }
+
+        $column = $filter->column;
+        if ($metadata->hasAssociation($column)) {
+            if (!$metadata->isSingleValuedAssociation($column)) {
+                return null;
+            }
+            $select = \sprintf('IDENTITY(%s.%s)', self::ROOT_ALIAS, $column);
+        } elseif ($metadata->hasField($column)) {
+            $select = \sprintf('%s.%s', self::ROOT_ALIAS, $column);
+        } else {
+            return null;
+        }
+
+        $keyOf = function (mixed $value) use ($metadata, $column): ?string {
+            $key = $this->ids->fieldKey($metadata, $column, $value);
+
+            return $key === null ? null : StoredIdForms::comparable($key);
+        };
+        $valuesByKey = [];
+        foreach ($criteria->values as $value) {
+            $key = $keyOf($value);
+            if ($key === null) {
+                return null;
+            }
+            $valuesByKey[$key][] = $value;
+        }
+
+        return new PartitionColumn($select, $keyOf, $valuesByKey);
+    }
+
+    /**
+     * The partition column of an id filter one relation hop away: the related entity
+     * joined through the root's association, restricted to the requested ids and to the
+     * rows the related type's scope admits, so a row joins once per partition it sits in.
+     *
+     * @param ClassMetadata<object> $metadata
+     */
+    private function relatedPartitionColumn(QueryBuilder $builder, ClassMetadata $metadata, PartitionCriteria $criteria, \haddowg\JsonApi\Resource\Through\RelationPath $path, FilterPaths $paths): ?PartitionColumn
+    {
+        if (\count($path->hops) !== 1 || $path->reachesPivot()) {
+            return null;
+        }
+        $hop = $path->hops[0];
+        $relation = $hop->relation;
+        $relatedTypes = $relation->relatedTypes();
+        $association = $hop->storage();
+        if (\count($relatedTypes) !== 1 || $paths->refuses($relation) || $paths->foreignKeyOf($relation) !== null || !$metadata->hasAssociation($association)) {
+            return null;
+        }
+
+        $relatedMetadata = $this->entityManager->getClassMetadata($metadata->getAssociationTargetClass($association));
+        $keyOf = function (mixed $value) use ($relatedMetadata): ?string {
+            return $this->comparableKey($relatedMetadata, $value);
+        };
+
+        $valuesByKey = [];
+        $storage = [];
+        foreach ($criteria->values as $value) {
+            try {
+                $stored = $path->storageValue($criteria->key, $value);
+            } catch (FilterValueInvalid) {
+                continue;
+            }
+            $key = $keyOf($stored);
+            if ($key === null) {
+                continue;
+            }
+            $valuesByKey[$key][] = $value;
+            $storage[] = $stored;
+        }
+        if ($storage === []) {
+            return null;
+        }
+
+        $condition = \sprintf('%s IN (:jsonapi_partition_keys)', DoctrineIdentifiers::entity($relatedMetadata, PartitionColumn::JOIN_ALIAS));
+        [$keys] = DoctrineIdentifiers::caseForms($storage);
+        $this->ids->bindList($builder, 'jsonapi_partition_keys', $relatedMetadata, $keys);
+        $scope = ExtensionScope::condition($builder, PartitionColumn::JOIN_ALIAS, $relatedMetadata, $relatedTypes[0], $this->extensionsFor($relatedTypes[0]), $criteria->criteria->request);
+        if ($scope !== null) {
+            $condition .= ' AND ' . $scope;
+        }
+
+        return new PartitionColumn(DoctrineIdentifiers::path($relatedMetadata, PartitionColumn::JOIN_ALIAS), $keyOf, $valuesByKey, $association, $condition);
     }
 
     /**
