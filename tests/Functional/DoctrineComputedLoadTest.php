@@ -1,0 +1,139 @@
+<?php
+
+declare(strict_types=1);
+
+namespace haddowg\JsonApiBundle\Tests\Functional;
+
+use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Tools\SchemaTool;
+use haddowg\JsonApiBundle\Tests\Functional\App\ComputedLoad\ClDoctrineTestKernel;
+use haddowg\JsonApiBundle\Tests\Functional\App\ComputedLoad\ClFixtures;
+use haddowg\JsonApiBundle\Tests\Functional\App\QueryCountingLogger;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\Test;
+
+/**
+ * {@see ComputedLoadConformanceTestCase} against the Doctrine provider, where every
+ * closure returns a lazy proxy: the targets a document reads past their id load in one
+ * query per class, not one per target, and linkage alone loads none.
+ */
+final class DoctrineComputedLoadTest extends ComputedLoadConformanceTestCase
+{
+    protected static function getKernelClass(): string
+    {
+        return ClDoctrineTestKernel::class;
+    }
+
+    protected function afterBoot(): void
+    {
+        $entityManager = $this->entityManager();
+        (new SchemaTool($entityManager))->createSchema($entityManager->getMetadataFactory()->getAllMetadata());
+
+        foreach (ClFixtures::graph() as $items) {
+            foreach ($items as $item) {
+                $entityManager->persist($item);
+            }
+        }
+        $entityManager->flush();
+        $entityManager->clear();
+    }
+
+    #[Test]
+    #[Group('spec:resource-linkage')]
+    public function identifierMetaOverALazyAssociationLoadsTheTargetsInOneQuery(): void
+    {
+        $this->assertQueries('/cl-imports?fields[cl-imports]=creator', ['cl_import' => 1, 'cl_user' => 1]);
+    }
+
+    #[Test]
+    #[Group('spec:resource-linkage')]
+    public function identifierMetaOverReferencesLoadsTheTargetsInOneQuery(): void
+    {
+        $this->assertQueries('/cl-imports?fields[cl-imports]=author', ['cl_import' => 1, 'cl_user' => 1]);
+    }
+
+    #[Test]
+    #[Group('spec:resource-linkage')]
+    public function aLinkageOnlyRelationLoadsNoTarget(): void
+    {
+        $this->assertQueries('/cl-imports?fields[cl-imports]=watcher', ['cl_import' => 1]);
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function anIncludedComputedToManyLoadsItsMembersInOneQuery(): void
+    {
+        $this->assertQueries('/cl-imports?include=reviewers&fields[cl-imports]=reviewers', ['cl_import' => 1, 'cl_user' => 1]);
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function aPaginatedComputedToManyLoadsItsMembersInOneQuery(): void
+    {
+        $this->assertQueries('/cl-imports?include=pagedReviewers&fields[cl-imports]=pagedReviewers', ['cl_import' => 1, 'cl_user' => 1]);
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function aNestedComputedRelationLoadsItsTargetsInOneQuery(): void
+    {
+        $this->assertQueries('/cl-imports?include=folder.owner&fields[cl-imports]=folder', ['cl_import' => 1, 'cl_folder' => 1, 'cl_user' => 1]);
+    }
+
+    #[Test]
+    #[Group('spec:resource-linkage')]
+    public function aScopedTypeAdmitsThenLoadsOnlyTheAdmittedTargets(): void
+    {
+        $statements = $this->assertQueries('/cl-imports?fields[cl-imports]=team', ['cl_import' => 1, 'cl_team' => 2]);
+
+        // The admitted ids alone load: the hidden team 2 is never hydrated.
+        $teams = \array_values(\array_filter($statements, static fn(string $sql): bool => \str_contains($sql, 'cl_team')));
+        self::assertStringContainsString('hidden', $teams[0]);
+        self::assertStringNotContainsString('hidden', \explode(' FROM ', $teams[1])[1] ?? '');
+    }
+
+    /**
+     * Asserts the SELECT statements `$path` runs, counted per table, and returns them.
+     *
+     * @param array<string, int> $expected
+     *
+     * @return list<string>
+     */
+    private function assertQueries(string $path, array $expected): array
+    {
+        $logger = $this->logger();
+        $logger->reset();
+
+        $this->document($path);
+
+        $statements = $logger->statements();
+        $counts = [];
+        foreach ($statements as $sql) {
+            if (\preg_match('/\bfrom (\w+)/i', $sql, $match) === 1 && \str_starts_with(\strtolower(\ltrim($sql)), 'select')) {
+                $counts[$match[1]] = ($counts[$match[1]] ?? 0) + 1;
+            }
+        }
+        \ksort($counts);
+        \ksort($expected);
+        self::assertSame($expected, $counts, \implode("\n", $statements));
+        self::assertSame(\array_sum($expected), $logger->queryCount(), \implode("\n", $statements));
+
+        return $statements;
+    }
+
+    private function entityManager(): EntityManagerInterface
+    {
+        $entityManager = static::getContainer()->get('doctrine.orm.entity_manager');
+        self::assertInstanceOf(EntityManagerInterface::class, $entityManager);
+
+        return $entityManager;
+    }
+
+    private function logger(): QueryCountingLogger
+    {
+        $logger = static::getContainer()->get(QueryCountingLogger::class);
+        self::assertInstanceOf(QueryCountingLogger::class, $logger);
+
+        return $logger;
+    }
+}

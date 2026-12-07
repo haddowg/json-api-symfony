@@ -48,6 +48,7 @@ use haddowg\JsonApiBundle\DataProvider\FetchesByIdsInterface;
 use haddowg\JsonApiBundle\DataProvider\FilterPaths;
 use haddowg\JsonApiBundle\DataProvider\ForeignKeyParents;
 use haddowg\JsonApiBundle\DataProvider\KeysCursorSortsInterface;
+use haddowg\JsonApiBundle\DataProvider\LoadsRowsInterface;
 use haddowg\JsonApiBundle\DataProvider\PivotAwareProviderInterface;
 use haddowg\JsonApiBundle\DataProvider\PivotCollectionResult;
 use haddowg\JsonApiBundle\DataProvider\PivotCursorCollectionResult;
@@ -107,7 +108,7 @@ use haddowg\JsonApiBundle\Server\IdEncoderResolver;
  * @implements DataProviderInterface<object>
  * @implements PivotAwareProviderInterface<object>
  */
-final class DoctrineDataProvider implements DataProviderInterface, PivotAwareProviderInterface, ScopesRelatedReadsInterface, AdmitsRowsInterface, FetchesByIdsInterface, AdmitsIdsInterface, QueriesFilteredCollectionInterface, LinkRowQueryInterface, LinkRowKeysInterface, ReadsLinkRowsInterface, ReadsByForeignKeyInterface, ScopesToParentsInterface, KeysCursorSortsInterface, PivotRowRelations
+final class DoctrineDataProvider implements DataProviderInterface, PivotAwareProviderInterface, ScopesRelatedReadsInterface, AdmitsRowsInterface, LoadsRowsInterface, FetchesByIdsInterface, AdmitsIdsInterface, QueriesFilteredCollectionInterface, LinkRowQueryInterface, LinkRowKeysInterface, ReadsLinkRowsInterface, ReadsByForeignKeyInterface, ScopesToParentsInterface, KeysCursorSortsInterface, PivotRowRelations
 {
     /**
      * The root alias every generated QueryBuilder uses; handlers re-read it
@@ -2958,6 +2959,56 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
             return $key !== null && isset($admitted[$key]);
         }));
+    }
+
+    /**
+     * One `WHERE id IN (…)` query per entity class for the proxies this entity manager
+     * holds uninitialised. Hydrating a row initialises the proxy the identity map holds
+     * for it, so each row keeps its object, and a proxy still uninitialised afterwards has
+     * no row. The load applies no query extension: a scoped type's rows arrive here
+     * already admitted. A proxy with a composite id stays lazy.
+     */
+    public function loadRows(array $rows): array
+    {
+        $unitOfWork = $this->entityManager->getUnitOfWork();
+
+        /** @var array<class-string, array{metadata: ClassMetadata<object>, ids: array<string, mixed>}> $pending */
+        $pending = [];
+        $queried = [];
+        foreach ($rows as $row) {
+            if (!$unitOfWork->isInIdentityMap($row) || !$unitOfWork->isUninitializedObject($row)) {
+                continue;
+            }
+
+            $metadata = $this->entityManager->getClassMetadata($row::class);
+            if ($metadata->isIdentifierComposite) {
+                continue;
+            }
+
+            $value = $this->ids->valueOf($metadata, $row);
+            $key = $this->ids->key($metadata, $value);
+            if ($key === null) {
+                continue;
+            }
+
+            $pending[$metadata->name] ??= ['metadata' => $metadata, 'ids' => []];
+            $pending[$metadata->name]['ids'][$key] = $value;
+            $queried[\spl_object_id($row)] = true;
+        }
+
+        foreach ($pending as $class => ['metadata' => $metadata, 'ids' => $ids]) {
+            $builder = $this->entityManager->createQueryBuilder()
+                ->select(self::ROOT_ALIAS)
+                ->from($class, self::ROOT_ALIAS)
+                ->where(DoctrineIdentifiers::path($metadata, self::ROOT_ALIAS) . ' IN (:jsonapi_load_ids)');
+            $this->ids->bindList($builder, 'jsonapi_load_ids', $metadata, \array_values($ids));
+            $builder->getQuery()->getResult();
+        }
+
+        return \array_values(\array_filter(
+            $rows,
+            static fn(object $row): bool => !isset($queried[\spl_object_id($row)]) || !$unitOfWork->isUninitializedObject($row),
+        ));
     }
 
     /**

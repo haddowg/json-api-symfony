@@ -579,6 +579,32 @@ rows through `fetchByIds()` and keeps their ids, or asks `fetchOne()` one id at 
 The Doctrine provider runs one id-only `WHERE id IN (...)` under the type's extensions,
 and the in-memory provider checks its store.
 
+### Loading the rows a closure returns
+
+A computed (`extractUsing()`) relation renders what its closure returns. When your
+storage hands out objects before their state is loaded, as Doctrine's proxies are, and a
+document reads past their id (an include, `identifierMeta()`, an in-memory sort), each
+one would load on its own. Implement
+[`LoadsRowsInterface`](../src/DataProvider/LoadsRowsInterface.php) to load them together:
+
+```php
+public function loadRows(array $rows): array
+{
+    $this->store->loadMany($rows); // one query for every unloaded row
+
+    return array_values(array_filter($rows, fn(object $row): bool => $this->store->exists($row)));
+}
+```
+
+The bundle calls it once per document level and relation with every object the closures
+returned for the related type. Return the rows in their given order and leave out the
+ones whose row no longer exists: a to-one then renders `null` and a to-many drops the
+member. Keep a row that is loaded already, or that you don't hold, as it is. The rows of
+a scoped type have already passed `admitRows()`, so don't scope them again. The Doctrine
+provider loads the uninitialised proxies its entity manager holds with one
+`WHERE id IN (...)` per entity class. The in-memory provider holds loaded objects and
+doesn't implement it.
+
 ## The in-memory provider as a worked example
 
 [`InMemoryDataProvider`](../src/DataProvider/InMemoryDataProvider.php),

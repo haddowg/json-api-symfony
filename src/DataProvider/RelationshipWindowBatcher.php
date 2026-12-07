@@ -281,7 +281,9 @@ final class RelationshipWindowBatcher
         $column = $relation->column() ?? $relation->name();
 
         $windows = [];
-        foreach ($this->firstPages($server, $type, $parents, $relation, $request, $request->getRelatedQuery($relation->name()), root: true) ?? [] as $objectId => $window) {
+        // A computed relation's window is cut in memory and may render included, so the
+        // objects its closure returns load first, together.
+        foreach ($this->firstPages($server, $type, $parents, $relation, $request, $request->getRelatedQuery($relation->name()), root: true, loadComputed: $this->router->isComputed($relation)) ?? [] as $objectId => $window) {
             // Wrapped to the column's container so the serializer reads the same shape it
             // would off the property.
             $windows[$objectId] = [
@@ -306,7 +308,9 @@ final class RelationshipWindowBatcher
      * Each entry is keyed by the parent's object id and holds the page's members and
      * its {@see RelationshipPagination}, `null` when the relation is not paginated and a
      * `$relatedQuery` only reorders or narrows it. `$root` marks a relation of the
-     * request's primary resources, the only ones a `?withCount` names.
+     * request's primary resources, the only ones a `?withCount` names. `$loadComputed`
+     * loads the members a computed relation's closure returns before the page is cut
+     * ({@see RelatedReadRouter::loadRows()}).
      *
      * Returns `null` when the relation has no page to cut: it is not paginated and no
      * `$relatedQuery` applies, it is a `MorphToMany` declared with `identifiedBy()` (read
@@ -325,6 +329,7 @@ final class RelationshipWindowBatcher
         JsonApiRequestInterface $request,
         ?RelatedQuery $relatedQuery = null,
         bool $root = false,
+        bool $loadComputed = false,
     ): ?array {
         if (!$relation->isToMany() || RelatedReadRouter::identifiesMembers($relation)) {
             return null;
@@ -389,8 +394,8 @@ final class RelationshipWindowBatcher
         $results = $shareKey !== null && isset($this->shared[$shareKey])
             ? $this->shared[$shareKey]
             : ($polymorphic
-                ? $this->polymorphicResults($server, $parents, $relation, $criteria, $pageRequest)
-                : $this->batchedResults($server, $type, $parents, $relation, $relatedType, $criteria, $pageRequest));
+                ? $this->polymorphicResults($server, $parents, $relation, $criteria, $pageRequest, $loadComputed)
+                : $this->batchedResults($server, $type, $parents, $relation, $relatedType, $criteria, $pageRequest, $loadComputed));
         if ($shareKey !== null) {
             $this->shared[$shareKey] = $results;
         }
@@ -474,9 +479,9 @@ final class RelationshipWindowBatcher
      *
      * @return list<CollectionResult<object>>
      */
-    private function batchedResults(Server $server, string $type, array $parents, RelationInterface $relation, string $relatedType, CollectionCriteria $criteria, JsonApiRequestInterface $pageRequest): array
+    private function batchedResults(Server $server, string $type, array $parents, RelationInterface $relation, string $relatedType, CollectionCriteria $criteria, JsonApiRequestInterface $pageRequest, bool $loadComputed): array
     {
-        $batch = $this->router->batch($server, $type, $parents, $relation, $criteria, $pageRequest);
+        $batch = $this->router->batch($server, $type, $parents, $relation, $criteria, $pageRequest, $loadComputed);
         $serializer = $server->serializerFor($type);
 
         if ($batch->isSupported()) {
@@ -485,7 +490,7 @@ final class RelationshipWindowBatcher
 
         // A value the model computes is cut from what each parent holds.
         if ($batch->isComputed()) {
-            return $this->router->memberPages($server, $parents, $relation, $criteria, $pageRequest);
+            return $this->router->memberPages($server, $parents, $relation, $criteria, $pageRequest, $loadComputed);
         }
 
         // A relation the provider cannot batch is read per parent exactly as its related
@@ -507,9 +512,9 @@ final class RelationshipWindowBatcher
      *
      * @return list<CollectionResult<object>>
      */
-    private function polymorphicResults(Server $server, array $parents, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $pageRequest): array
+    private function polymorphicResults(Server $server, array $parents, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $pageRequest, bool $loadComputed): array
     {
-        return $this->router->memberPages($server, $parents, $relation, $criteria, $pageRequest);
+        return $this->router->memberPages($server, $parents, $relation, $criteria, $pageRequest, $loadComputed && $this->router->isComputed($relation));
     }
 
     /**

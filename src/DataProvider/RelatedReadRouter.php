@@ -15,12 +15,14 @@ use haddowg\JsonApi\Pagination\OffsetWindow;
 use haddowg\JsonApi\Request\JsonApiRequestInterface;
 use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\AbstractFieldValue;
+use haddowg\JsonApi\Resource\Field\AbstractRelationValue;
 use haddowg\JsonApi\Resource\Field\ForeignKey;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\IdEncoderInterface;
 use haddowg\JsonApi\Resource\Field\MorphTo;
 use haddowg\JsonApi\Resource\Field\MorphToMany;
 use haddowg\JsonApi\Resource\Field\RelationInterface;
+use haddowg\JsonApi\Resource\Field\RelationState;
 use haddowg\JsonApi\Resource\Field\StoredIdForms;
 use haddowg\JsonApi\Resource\SerializerResolverInterface;
 use haddowg\JsonApi\Resource\Sort\RelationSorts;
@@ -728,13 +730,14 @@ final class RelatedReadRouter implements ResetInterface
     /**
      * Loads `$relation` for every parent per `$criteria`, keyed by parent wire id. A
      * pivot relation's pages keep the pivot values they were read with for
-     * {@see loadedPivotMap()}.
+     * {@see loadedPivotMap()}. With `$loadComputed`, the members a computed relation's
+     * closure returns are loaded ({@see loadRows()}) before `$criteria` runs over them.
      *
      * @param list<object> $parents
      */
-    public function batch(Server $server, string $type, array $parents, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request): RelatedBatch
+    public function batch(Server $server, string $type, array $parents, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request, bool $loadComputed = false): RelatedBatch
     {
-        $batch = $this->load($server, $type, $parents, $relation, $criteria, $request);
+        $batch = $this->load($server, $type, $parents, $relation, $criteria, $request, $loadComputed);
         if ($batch->isSupported() && $this->isPivot($relation)) {
             $this->rememberPivotMaps($server, $type, $parents, $relation, $batch);
         }
@@ -770,7 +773,7 @@ final class RelatedReadRouter implements ResetInterface
     /**
      * @param list<object> $parents
      */
-    private function load(Server $server, string $type, array $parents, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request): RelatedBatch
+    private function load(Server $server, string $type, array $parents, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request, bool $loadComputed): RelatedBatch
     {
         if ($this->readsByForeignKey($relation)) {
             return $this->foreignKeyBatch($server, $type, $parents, $relation, $criteria, $request);
@@ -778,8 +781,13 @@ final class RelatedReadRouter implements ResetInterface
 
         if ($this->isComputed($relation)) {
             $serializer = $server->serializerFor($type);
+            $admitted = $this->admitComputed($server, $parents, $relation, $request);
+            if ($loadComputed) {
+                $admitted = $this->loadMemberLists($server, $relation, $admitted);
+            }
+
             $results = [];
-            foreach ($this->admitComputed($server, $parents, $relation, $request) as $index => $members) {
+            foreach ($admitted as $index => $members) {
                 $results[$serializer->getId($parents[$index])] = $this->queryMembers($relation, $members, $criteria);
             }
 
@@ -1505,7 +1513,7 @@ final class RelatedReadRouter implements ResetInterface
      *
      * @return list<CollectionResult<object>>
      */
-    public function memberPages(Server $server, array $parents, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request): array
+    public function memberPages(Server $server, array $parents, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request, bool $load = false): array
     {
         $candidates = [];
         foreach ($parents as $parent) {
@@ -1514,8 +1522,107 @@ final class RelatedReadRouter implements ResetInterface
         }
 
         $members = $this->isScoped($relation) ? $this->narrow($server, $candidates, $relation, $request) : $candidates;
+        if ($load) {
+            $members = $this->loadMemberLists($server, $relation, $members);
+        }
 
         return \array_map(fn(array $narrowed): CollectionResult => $this->queryMembers($relation, $narrowed, $criteria), $members);
+    }
+
+    /**
+     * `$rows`, members of `$relation`, in their given order with each one its type's
+     * provider holds unloaded now loaded ({@see LoadsRowsInterface}), one call per
+     * provider. A row whose row no longer exists is left out. A row of a type no provider
+     * serves, or whose provider can't load rows, is kept as it is.
+     *
+     * @param list<object> $rows
+     *
+     * @return list<object>
+     */
+    public function loadRows(Server $server, RelationInterface $relation, array $rows): array
+    {
+        $types = $relation->relatedTypes();
+        $providers = [];
+        $byProvider = [];
+        foreach ($rows as $row) {
+            $type = \count($types) === 1 ? $types[0] : $relation->resolveSerializer($row, $server)?->getType($row);
+            if ($type === null || !$this->providers->supportsType($type)) {
+                continue;
+            }
+
+            $provider = $this->providers->forType($type);
+            if (!$provider instanceof LoadsRowsInterface) {
+                continue;
+            }
+
+            $providers[\spl_object_id($provider)] = $provider;
+            $byProvider[\spl_object_id($provider)][\spl_object_id($row)] = $row;
+        }
+
+        $dropped = [];
+        foreach ($byProvider as $providerId => $held) {
+            $present = [];
+            foreach ($providers[$providerId]->loadRows(\array_values($held)) as $row) {
+                $present[\spl_object_id($row)] = true;
+            }
+            foreach ($held as $rowId => $row) {
+                if (!isset($present[$rowId])) {
+                    $dropped[$rowId] = true;
+                }
+            }
+        }
+
+        return $dropped === []
+            ? $rows
+            : \array_values(\array_filter($rows, static fn(object $row): bool => !isset($dropped[\spl_object_id($row)])));
+    }
+
+    /**
+     * Whether `$relation` declares an `identifierMeta()` resolver, which reads each
+     * target it renders. Core keeps the resolver on the relation's protected state, so
+     * this reads it by reflection.
+     */
+    public static function readsIdentifierMeta(RelationInterface $relation): bool
+    {
+        if (!$relation instanceof AbstractRelationValue) {
+            return false;
+        }
+
+        static $state = null;
+        $state ??= new \ReflectionProperty(AbstractRelationValue::class, 'relationState');
+        $relationState = $state->getValue($relation);
+
+        return $relationState instanceof RelationState && $relationState->identifierMetaResolver !== null;
+    }
+
+    /**
+     * Each parent's members with every one {@see loadRows()} loads, all parents' at once.
+     *
+     * @param list<list<object>> $members
+     *
+     * @return list<list<object>>
+     */
+    private function loadMemberLists(Server $server, RelationInterface $relation, array $members): array
+    {
+        $rows = [];
+        foreach ($members as $list) {
+            foreach ($list as $member) {
+                $rows[\spl_object_id($member)] = $member;
+            }
+        }
+        if ($rows === []) {
+            return $members;
+        }
+
+        $present = [];
+        foreach ($this->loadRows($server, $relation, \array_values($rows)) as $row) {
+            $present[\spl_object_id($row)] = true;
+        }
+
+        return \array_map(
+            static fn(array $list): array => \array_values(\array_filter($list, static fn(object $member): bool => isset($present[\spl_object_id($member)]))),
+            $members,
+        );
     }
 
     /**
