@@ -27,6 +27,9 @@ json_api:
     # own cap via withMaxPerPage().
     pagination:
         max_per_page: !php/const haddowg\JsonApiBundle\Examples\MusicCatalog\DataFixtures\SeedManifest::MAX_PER_PAGE
+        # A partitioned page (`page[partition]`) may ask for at most this many values.
+        # The default is 50; set low here so the refusal is easy to witness.
+        max_partitions: 5
     # Reject an unrecognized top-level query-parameter family with a 400 (docs/configuration.md) rather than silently dropping it — so a client typo (?bogus, a misspelled
     # ?pag[number]) surfaces as an error instead of a wrong-but-200 result. This is the
     # DEFAULT (true), so the key is omitted here and strict validation is already on;
@@ -34,6 +37,14 @@ json_api:
     # negotiated relatedQuery/rQ family stay recognized automatically. See
     # tests/StrictQueryParametersTest.php and tests/RelaxedQueryParametersTest.php.
     # strict_query_parameters: true
+    # The four built-in profiles, plus Partitioned Pages, which a server applies to the
+    # response of every `page[partition]` read and advertises once registered.
+    profiles:
+        - haddowg\JsonApi\Pagination\CursorPaginationProfile
+        - haddowg\JsonApi\Schema\Profile\CountableProfile
+        - haddowg\JsonApi\Schema\Profile\RelationshipQueriesProfile
+        - haddowg\JsonApi\Schema\Profile\NestedFieldsetsProfile
+        - haddowg\JsonApi\Schema\Profile\PartitionedPagesProfile
     servers:
         admin:
             # The admin routes are imported under `/admin`, and a configured

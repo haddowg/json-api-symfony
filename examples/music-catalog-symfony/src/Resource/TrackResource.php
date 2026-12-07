@@ -22,6 +22,7 @@ use haddowg\JsonApi\Resource\Field\Str;
 use haddowg\JsonApi\Resource\Field\Time;
 use haddowg\JsonApi\Resource\Filter\DateRange;
 use haddowg\JsonApi\Resource\Filter\Where;
+use haddowg\JsonApi\Resource\Filter\WhereIdIn;
 use haddowg\JsonApi\Resource\Filter\WhereIn;
 use haddowg\JsonApi\Resource\Link\DeclaredLink;
 use haddowg\JsonApi\Resource\Link\DeclaredLinkBuilder;
@@ -155,7 +156,11 @@ final class TrackResource extends AbstractResource
             PagePaginator::make()->withMaxPerPage(SeedManifest::MAX_PER_PAGE),
             CursorPaginator::make()->withMaxPerPage(SeedManifest::MAX_PER_PAGE),
             OffsetPaginator::make()->withMaxPerPage(SeedManifest::MAX_PER_PAGE),
-        )->default('page');
+        )->default('page')
+            // `GET /tracks?filter[album]=1,2&page[partition]=album` answers the first page of
+            // each album's tracks in one read; `playlist` does the same per playlist, where a
+            // track on two playlists sits in both partitions.
+            ->partitionableBy('album', 'playlist');
     }
 
     public function filters(): array
@@ -179,6 +184,10 @@ final class TrackResource extends AbstractResource
             // Reached through the album: its `availableFrom` is a Date, so the range takes
             // full dates and compares calendar days, as it would on the album itself.
             DateRange::make('albumAvailableFrom', 'availableFrom')->through('album'),
+            // The tracks of these albums, and of these playlists. Each is a list of ids, so
+            // pagination() can partition a page by it.
+            WhereIdIn::make('album')->acceptsList(),
+            WhereIdIn::make('playlist')->through('playlists')->acceptsList(),
         ];
     }
 

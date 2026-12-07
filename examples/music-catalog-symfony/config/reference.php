@@ -1252,6 +1252,7 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *     },
  *     pagination?: array{ // Tuning for the server's default page-based paginator. See core docs/pagination.md.
  *         max_per_page?: int|Param, // Cap the client-controlled page[size]/page[limit] of the server default paginator (closes a page-size DoS vector). The default is core's PagePaginator::DEFAULT_MAX_PER_PAGE (100); set 0 to disable the cap (unlimited). A resource with its own pagination() sets its own cap via withMaxPerPage(). // Default: 100
+ *         max_partitions?: int|Param, // Cap the values one partitioned page may ask for: a collection read sent with page[partition] whose filter holds more distinct values is refused with a 400 PAGE_PARTITION_LIMIT_EXCEEDED. The default is 50. Named servers inherit it. // Default: 50
  *     },
  *     doctrine?: array{ // Tuning for the reference Doctrine data provider.
  *         window_functions?: bool|Param, // Use SQL window functions (ROW_NUMBER/COUNT OVER) for the bounded windowed-include batch — ONE native query per relation fetches only ~limit rows per parent and the REAL per-parent total, instead of materialising every parent's whole related set. Default true. Requires MySQL>=8, MariaDB>=10.2, SQLite>=3.25, or any PostgreSQL. On an older engine this throws a 500 at the first windowed include — set false to use the per-parent bounded fallback instead (M bounded LIMIT queries per relation, no window functions). // Default: true
