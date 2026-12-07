@@ -390,6 +390,49 @@ read off the model as before. Return
 `RelatedBatch::computed()` for one whose value the model computes itself. An empty
 `new RelatedBatch([])` means every parent has no members.
 
+### Deferring reads so a level's reads run together
+
+The batcher plans each level before it runs it: every relation of the level becomes a step,
+and the steps run in order. A step that doesn't wait descends into its targets at once, so a
+level whose providers answer straight away loads in the same order, with the same queries, as
+a depth-first walk.
+
+A provider whose reads are slow on their own, such as one that calls another service, can let
+a level's reads wait for one another by implementing
+[`DefersBatchesInterface`](../src/DataProvider/DefersBatchesInterface.php). Inside a read it
+queues the work, and returns the value of a
+[`Deferred`](../src/DataProvider/Deferred.php) it creates for it:
+
+```php
+public function fetchByIds(string $type, array $ids, JsonApiRequestInterface $request): array
+{
+    $deferred = new Deferred($this);
+    $this->queued[] = [$type, $ids, $deferred];
+
+    return $deferred->wait();
+}
+
+public function settleDeferred(): void
+{
+    [$queued, $this->queued] = [$this->queued, []];
+    $rows = $this->client->fetchAll($queued); // one round trip for every queued read
+    foreach ($queued as $index => [, , $deferred]) {
+        $deferred->resolve($rows[$index]);
+    }
+}
+```
+
+In a step of an include level, `wait()` pauses the step: the batcher runs each step that
+reads through such a provider in a PHP fiber. Once every step of the level has started, the
+batcher calls `settleDeferred()` on each provider a step waits on, resumes the steps, and
+then descends into all of their targets as one level. Anywhere else, `wait()` calls
+`settleDeferred()` at once, so the read behaves as if it were never queued. Resolve every
+deferred you queued, or `wait()` throws a `\LogicException`. A read that suspends its fiber
+any other way is refused with a `\LogicException`.
+
+Steps over a type whose provider doesn't implement the interface run as plain calls, never
+in a fiber.
+
 ### Batching a relation into a type you serve
 
 The same method is also called on the provider of a relation's **related** type, when

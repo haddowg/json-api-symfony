@@ -162,6 +162,9 @@ _Avoid_: remote server, upstream
 **In-process owner**:
 An owner served by a second kernel instance of the same application through `HttpKernelRequestHandler`, never the kernel handling the request.
 
+**Deferred read**:
+A read a `DefersBatchesInterface` provider queues and answers through a `Deferred`. In a step of an include level it waits until the level settles, so the level's deferred reads run together.
+
 ### OpenAPI serving
 
 **Artifact**:

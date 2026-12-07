@@ -37,8 +37,10 @@ use haddowg\JsonApiBundle\Server\TypeMetadataResolver;
  * and linkage `data` hold exactly what the related endpoint returns, and so includes
  * do not N+1.
  *
- * It walks the document level by level, starting from the primary resources. At each
- * level it looks at every relation of the level's type:
+ * It walks the document level by level, starting from the primary resources. Each level
+ * is planned as one step per relation before any step runs ({@see walkLevels()}), so the
+ * reads of a provider that defers them ({@see DefersBatchesInterface}) go out together. At
+ * each level it looks at every relation of the level's type:
  *
  *  - an **included** relation (explicit `?include` or a default include, within the
  *    root's depth cap and allowed paths) is loaded for the whole level in one
@@ -161,6 +163,11 @@ final class RelatedIncludeBatcher
      */
     private array $levels = [];
 
+    /**
+     * Whether any provider defers its reads, read once.
+     */
+    private ?bool $defers = null;
+
     private readonly RelationshipWindowBatcher $windows;
 
     public function __construct(
@@ -279,7 +286,7 @@ final class RelatedIncludeBatcher
                 ? $rootSerializer->getAllowedIncludePaths()
                 : null;
 
-            $this->walkLevel($server, $entities, $type, $request, '', $maxDepth, $allowedPaths, $linkages);
+            $this->walkLevels($server, [['entities' => $entities, 'type' => $type, 'path' => '']], $request, $maxDepth, $allowedPaths, $linkages);
         }
 
         return $this->linkage($linkages);
@@ -365,14 +372,58 @@ final class RelatedIncludeBatcher
     }
 
     /**
-     * One level of the walk: the eager pass, then every rendered relation of `$type`
-     * over `$entities`, descending into the targets of the included ones.
+     * Walks one include level, given as groups of resources of one type each, then the
+     * levels below it.
+     *
+     * Each group is planned in turn: its eager pass runs, and each relation it renders
+     * becomes a step. The steps then run in order. A step that reads through a deferring
+     * provider ({@see DefersBatchesInterface}) may wait on its read; one that doesn't
+     * descends into its targets at once. Once every group's steps have started, the reads
+     * the waiting steps wait on are settled together, and the walk descends into all of
+     * their targets as one level.
+     *
+     * @param list<array{entities: list<object>, type: string, path: string}> $groups
+     * @param list<string>|null                                              $allowedPaths
+     * @param array<int, array<string, RelationshipLinkage>>                 $linkages
+     */
+    private function walkLevels(
+        Server $server,
+        array $groups,
+        JsonApiRequestInterface $request,
+        ?int $maxDepth,
+        ?array $allowedPaths,
+        array &$linkages,
+    ): void {
+        /** @var IncludeLevelRun<array{entities: list<object>, type: string, path: string}> $run */
+        $run = new IncludeLevelRun();
+        foreach ($groups as $group) {
+            foreach ($this->planLevel($server, $group['entities'], $group['type'], $request, $group['path'], $maxDepth, $allowedPaths, $linkages) as $step) {
+                $next = $run->start($step['load'], $step['defers']);
+                if ($next !== null && $next !== []) {
+                    $this->walkLevels($server, $next, $request, $maxDepth, $allowedPaths, $linkages);
+                }
+            }
+        }
+
+        $next = $run->settle();
+        if ($next !== []) {
+            $this->walkLevels($server, $next, $request, $maxDepth, $allowedPaths, $linkages);
+        }
+    }
+
+    /**
+     * Plans one group of a level: runs the eager pass, and returns a step for every
+     * relation of `$type` over `$entities`. A step's `load` loads the relation when its
+     * data renders, and returns the groups of the level below: its targets, grouped by
+     * type, when it is included.
      *
      * @param list<object>                                   $entities
      * @param list<string>|null                              $allowedPaths
      * @param array<int, array<string, RelationshipLinkage>> $linkages
+     *
+     * @return list<array{load: \Closure(): list<array{entities: list<object>, type: string, path: string}>, defers: bool}>
      */
-    private function walkLevel(
+    private function planLevel(
         Server $server,
         array $entities,
         string $type,
@@ -381,10 +432,10 @@ final class RelatedIncludeBatcher
         ?int $maxDepth,
         ?array $allowedPaths,
         array &$linkages,
-    ): void {
+    ): array {
         if ($entities === [] || !$server->hasSerializerFor($type)) {
             // A type the server cannot serialize renders no relationships at all.
-            return;
+            return [];
         }
 
         if ($basePath !== '') {
@@ -393,9 +444,7 @@ final class RelatedIncludeBatcher
 
         $serializer = $server->serializerFor($type);
         if ($serializer instanceof RemoteSerializer) {
-            $this->walkRemoteLevel($server, $entities, $serializer, $request, $basePath, $maxDepth, $allowedPaths, $linkages);
-
-            return;
+            return $this->planRemoteLevel($server, $entities, $serializer, $request, $basePath, $maxDepth, $allowedPaths);
         }
 
         // Relations already loaded at this level, keyed by name, holding their targets,
@@ -406,7 +455,7 @@ final class RelatedIncludeBatcher
 
         $relations = $this->types->readableRelationsFor($server, $type, $request);
         if ($relations === []) {
-            return;
+            return [];
         }
 
         $resource = $this->types->resourceFor($server, $type);
@@ -414,57 +463,65 @@ final class RelatedIncludeBatcher
             ? []
             : \array_flip($resource->getDefaultIncludedRelationships($entities[0]));
 
+        $steps = [];
         foreach ($relations as $relation) {
             $name = $relation->name();
             $childPath = $basePath === '' ? $name : $basePath . '.' . $name;
 
-            $windowedTargets = $basePath === '' ? $this->windowedTargets($entities, $relation, $request) : null;
-            if ($windowedTargets !== null) {
-                $loaded[$name] = $windowedTargets;
-            }
+            $load = function () use ($server, $entities, $type, $request, $basePath, $maxDepth, $allowedPaths, $defaults, $relation, $name, $childPath, &$loaded, &$linkages): array {
+                $windowedTargets = $basePath === '' ? $this->windowedTargets($entities, $relation, $request) : null;
+                if ($windowedTargets !== null) {
+                    $loaded[$name] = $windowedTargets;
+                }
 
-            if ($this->isIncluded($relation, $request, $entities[0], $basePath, $childPath, $defaults, $maxDepth, $allowedPaths)) {
-                $targets = $loaded[$name]
-                    ?? $this->loadRelation($server, $type, $entities, $relation, $request, true, true, $linkages, firstPage: true, root: $basePath === '');
-                $loaded[$name] = $targets;
+                if ($this->isIncluded($relation, $request, $entities[0], $basePath, $childPath, $defaults, $maxDepth, $allowedPaths)) {
+                    $targets = $loaded[$name]
+                        ?? $this->loadRelation($server, $type, $entities, $relation, $request, true, true, $linkages, firstPage: true, root: $basePath === '');
+                    $loaded[$name] = $targets;
 
-                $this->descend($server, $relation, $targets, $request, $childPath, $maxDepth, $allowedPaths, $linkages);
+                    return $this->childGroups($server, $relation, $targets, $childPath);
+                }
 
-                continue;
-            }
+                if (isset($loaded[$name]) || !self::rendersField($request, $type, $relation)) {
+                    return [];
+                }
 
-            if (isset($loaded[$name]) || !self::rendersField($request, $type, $relation)) {
-                continue;
-            }
+                // Linkage only: load the parents whose relationship data renders anyway, and
+                // leave the deferred ones (links only) untouched so the document keeps its shape.
+                $rendering = \array_values(\array_filter(
+                    $entities,
+                    fn(object $entity): bool => $this->rendersLinkageData($server, $entity, $relation),
+                ));
+                if ($rendering !== []) {
+                    $this->loadRelation($server, $type, $rendering, $relation, $request, false, false, $linkages, linkageOnly: true, firstPage: true, root: $basePath === '');
+                }
 
-            // Linkage only: load the parents whose relationship data renders anyway, and
-            // leave the deferred ones (links only) untouched so the document keeps its shape.
-            $rendering = \array_values(\array_filter(
-                $entities,
-                fn(object $entity): bool => $this->rendersLinkageData($server, $entity, $relation),
-            ));
-            if ($rendering !== []) {
-                $this->loadRelation($server, $type, $rendering, $relation, $request, false, false, $linkages, linkageOnly: true, firstPage: true, root: $basePath === '');
-            }
+                return [];
+            };
+
+            $steps[] = ['load' => $load, 'defers' => $this->defersAny($relation->relatedTypes())];
         }
+
+        return $steps;
     }
 
     /**
-     * Walks a level of remote resources: each included relation's targets are found in
-     * the owner's answer when the owner included them, and otherwise loaded by id through
-     * their type's own provider, one call per type, under its scope and read gate. Each
-     * target is handed to the remote resource's answer, so the serializer renders it, and
-     * the walk descends into the targets as into any other level, so a local type reached
-     * back from a remote one batches and scopes its own relations. A target that doesn't
-     * come back is handed over as none, which leaves it out of the linkage. A relation
-     * rendered for its linkage alone loads only the local rows a scope or read gate could
-     * hide, for the same reason.
+     * Plans a level of remote resources: a step for each included relation and each type
+     * its targets take. A step finds each target in the owner's answer when the owner
+     * included it, and otherwise loads it by id through its type's own provider, one call
+     * per type, under its scope and read gate. Each target is handed to the remote
+     * resource's answer, so the serializer renders it, and the walk descends into the
+     * targets as into any other level, so a local type reached back from a remote one
+     * batches and scopes its own relations. A target that doesn't come back is handed over
+     * as none, which leaves it out of the linkage. A relation rendered for its linkage
+     * alone loads only the local rows a scope or read gate could hide, for the same reason.
      *
-     * @param list<object>                                   $entities
-     * @param list<string>|null                              $allowedPaths
-     * @param array<int, array<string, RelationshipLinkage>> $linkages
+     * @param list<object>      $entities
+     * @param list<string>|null $allowedPaths
+     *
+     * @return list<array{load: \Closure(): list<array{entities: list<object>, type: string, path: string}>, defers: bool}>
      */
-    private function walkRemoteLevel(
+    private function planRemoteLevel(
         Server $server,
         array $entities,
         RemoteSerializer $serializer,
@@ -472,10 +529,10 @@ final class RelatedIncludeBatcher
         string $basePath,
         ?int $maxDepth,
         ?array $allowedPaths,
-        array &$linkages,
-    ): void {
+    ): array {
         $parents = \array_values(\array_filter($entities, static fn(object $entity): bool => $entity instanceof RemoteResourceObject));
 
+        $steps = [];
         foreach ($serializer->descriptor->relations as $relation) {
             $childPath = $basePath === '' ? $relation->name : $basePath . '.' . $relation->name;
             $included = $relation->includable
@@ -510,49 +567,90 @@ final class RelatedIncludeBatcher
                     continue;
                 }
 
-                $found = [];
-                $missing = [];
-                foreach ($byId as $id => $linking) {
-                    foreach ($remote ? $linking : [] as $parent) {
-                        $raw = $parent->index->find($targetType, (string) $id);
-                        if ($raw !== null) {
-                            $found[(string) $id] = new RemoteResourceObject($raw, $parent->index);
-
-                            break;
-                        }
-                    }
-                    if (!isset($found[(string) $id])) {
-                        $missing[] = (string) $id;
-                    }
-                }
-                if ($missing !== [] && $this->providers->supportsType($targetType)) {
-                    foreach ($this->loadByIds($server, $targetType, $missing, $request) as $id => $row) {
-                        if ($remote || $this->rows === null || $this->rows->allowsAs($row, $targetType)) {
-                            $found[$id] = $row;
-                        }
-                    }
-                }
-
-                $targets = [];
-                foreach ($byId as $id => $linking) {
-                    $target = $found[(string) $id] ?? null;
-                    foreach ($linking as $parent) {
-                        $parent->index->remember($targetType, (string) $id, $target);
-                    }
-                    if ($target !== null) {
-                        $targets[] = $target;
-                    }
-                }
-
-                if (!$included) {
-                    continue;
-                }
-
-                $targets = $this->unique($targets);
-                $this->remember($targets);
-                $this->walkLevel($server, $targets, $targetType, $request, $childPath, $maxDepth, $allowedPaths, $linkages);
+                $steps[] = [
+                    'load' => fn(): array => $this->loadRemoteTargets($server, $targetType, $byId, $remote, $included ? $childPath : null, $request),
+                    'defers' => $this->defersAny([$targetType]),
+                ];
             }
         }
+
+        return $steps;
+    }
+
+    /**
+     * Finds or loads the targets of `$targetType` remote parents link to, hands each to the
+     * parents' answer, and returns the group of the level below when they're included at
+     * `$childPath`.
+     *
+     * @param array<string, list<RemoteResourceObject>> $byId the parents linking each target id
+     *
+     * @return list<array{entities: list<object>, type: string, path: string}>
+     */
+    private function loadRemoteTargets(Server $server, string $targetType, array $byId, bool $remote, ?string $childPath, JsonApiRequestInterface $request): array
+    {
+        $found = [];
+        $missing = [];
+        foreach ($byId as $id => $linking) {
+            foreach ($remote ? $linking : [] as $parent) {
+                $raw = $parent->index->find($targetType, (string) $id);
+                if ($raw !== null) {
+                    $found[(string) $id] = new RemoteResourceObject($raw, $parent->index);
+
+                    break;
+                }
+            }
+            if (!isset($found[(string) $id])) {
+                $missing[] = (string) $id;
+            }
+        }
+        if ($missing !== [] && $this->providers->supportsType($targetType)) {
+            foreach ($this->loadByIds($server, $targetType, $missing, $request) as $id => $row) {
+                if ($remote || $this->rows === null || $this->rows->allowsAs($row, $targetType)) {
+                    $found[$id] = $row;
+                }
+            }
+        }
+
+        $targets = [];
+        foreach ($byId as $id => $linking) {
+            $target = $found[(string) $id] ?? null;
+            foreach ($linking as $parent) {
+                $parent->index->remember($targetType, (string) $id, $target);
+            }
+            if ($target !== null) {
+                $targets[] = $target;
+            }
+        }
+
+        if ($childPath === null) {
+            return [];
+        }
+
+        $targets = $this->unique($targets);
+        $this->remember($targets);
+
+        return $targets === [] ? [] : [['entities' => $targets, 'type' => $targetType, 'path' => $childPath]];
+    }
+
+    /**
+     * Whether a read of any of `$types` may go through a deferring provider, so its step
+     * runs where it can wait.
+     *
+     * @param list<string> $types
+     */
+    private function defersAny(array $types): bool
+    {
+        if (!($this->defers ??= $this->providers->hasDeferringProvider())) {
+            return false;
+        }
+
+        foreach ($types as $type) {
+            if ($this->providers->defersReadsOf($type)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1101,26 +1199,21 @@ final class RelatedIncludeBatcher
     }
 
     /**
-     * Continues the walk into an included relation's targets, grouped by their type (a
-     * polymorphic relation's targets span several).
+     * The groups of the level below an included relation: its targets grouped by their
+     * type, since a polymorphic relation's targets span several.
      *
-     * @param list<object>                                   $targets
-     * @param list<string>|null                              $allowedPaths
-     * @param array<int, array<string, RelationshipLinkage>> $linkages
+     * @param list<object> $targets
+     *
+     * @return list<array{entities: list<object>, type: string, path: string}>
      */
-    private function descend(
-        Server $server,
-        RelationInterface $relation,
-        array $targets,
-        JsonApiRequestInterface $request,
-        string $childPath,
-        ?int $maxDepth,
-        ?array $allowedPaths,
-        array &$linkages,
-    ): void {
+    private function childGroups(Server $server, RelationInterface $relation, array $targets, string $childPath): array
+    {
+        $groups = [];
         foreach ($this->groupByType($server, $relation, $targets) as $targetType => $group) {
-            $this->walkLevel($server, $group, $targetType, $request, $childPath, $maxDepth, $allowedPaths, $linkages);
+            $groups[] = ['entities' => $group, 'type' => $targetType, 'path' => $childPath];
         }
+
+        return $groups;
     }
 
     /**
