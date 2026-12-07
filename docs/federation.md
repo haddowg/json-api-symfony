@@ -147,6 +147,12 @@ to the owner's own collection or resource path, which the descriptor records, `/
 - Such a relation is read a page at a time. A to-many into a remote type with no paginator
   fails the cache warm-up, since the owner would cut a read of every member at its default
   page size; give the relation or the server a paginator.
+- A relation paged by cursor reads each parent with the owner's plain filtered read,
+  `GET /favorites?filter[user]=1&page[kind]=cursor&page[size]=15`, since only that answer
+  carries the owner's cursors, and its `next` and `prev` links carry those cursors as the
+  owner minted them. A later page, `page[after]=…`, passes the cursor back unchanged, and is
+  refused for more than one parent at once. Paging by cursor a type whose owner offers no
+  cursor pages fails the cache warm-up.
 - A relation whose parent holds the remote ids reads the included targets by id:
   `GET /favorites?filter[id]=4,7`. The model returns a `RemoteResourceObject::identifier()`,
   an id, or a list of either from the relation's getter.
@@ -168,7 +174,10 @@ include walk takes the linkage the owner returned, loads each local target by id
 type's own provider, under that provider's query extensions and the type's read gate, and walks
 on from there as from any other level: `favorites.user.favorites` loads the profiles locally,
 then reads their favorites from the owner again in one partitioned read. The include and scope
-checks run over the whole path before any remote read.
+checks run over the whole path before any remote read. A local row the caller may not read is
+left out of `included` and of the owner's linkage alike, as a local relation leaves it out:
+`null` for a to-one and no member for a to-many. Linkage that renders without an include is
+checked the same way for the local types a query extension or read gate could hide.
 
 Every parent is answered, an empty one included. Ids and filter values are split across reads
 so that no read's URL, the owner's base URI included, exceeds `max_url_length`. Every resource

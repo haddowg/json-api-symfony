@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\DataProvider;
 
 use haddowg\JsonApi\Collection\CollectionResult;
+use haddowg\JsonApi\Collection\CursorCollectionResult;
 use haddowg\JsonApi\Exception\FilterParamUnrecognized;
 use haddowg\JsonApi\Exception\RemoteContractMismatch;
 use haddowg\JsonApi\Exception\SortingUnsupported;
@@ -272,12 +273,14 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
         $pushDown = $this->pushDown($server, $descriptor, $hop['paths'], $request);
         $query = $hop['endpoint'] ? self::endpointQuery($descriptor, $request, $foreignKey->column) : [];
 
-        $pages = $this->partitions($descriptor, $foreignKey, $parents, $criteria->window, $criteria->wantsCount, $pushDown, FederationContext::fromRequest($request), $hop['includePath'], $query);
+        $pages = $this->partitions($descriptor, $foreignKey, $parents, $criteria->window, $criteria->wantsCount, $pushDown, FederationContext::fromRequest($request), $hop['includePath'], $query, self::cursorTokens($request, $criteria->window));
 
         $results = [];
         foreach ($parents->keys as $wireId => $key) {
-            $page = $pages[self::keyString($key)] ?? ['items' => [], 'meta' => []];
-            $results[(string) $wireId] = self::pageResult($page['items'], $page['meta'], $criteria->window);
+            $page = $pages[self::keyString($key)] ?? ['items' => [], 'meta' => [], 'cursors' => null];
+            $results[(string) $wireId] = $page['cursors'] !== null
+                ? new CursorCollectionResult($page['items'], $page['cursors']['before'], $page['cursors']['after'], $page['cursors']['before'] !== null, $page['cursors']['after'] !== null)
+                : self::pageResult($page['items'], $page['meta'], $criteria->window);
         }
 
         return new RelatedBatch($results);
@@ -296,7 +299,7 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
 
         $counts = [];
         foreach ($parents->keys as $wireId => $key) {
-            $page = $pages[self::keyString($key)] ?? ['items' => [], 'meta' => []];
+            $page = $pages[self::keyString($key)] ?? ['items' => [], 'meta' => [], 'cursors' => null];
             $total = $page['meta']['total'] ?? null;
             $counts[(string) $wireId] = \is_int($total) ? $total : \count($page['items']);
         }
@@ -308,9 +311,15 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
      * Each parent key's first page of the rows whose foreign key holds it: one partitioned
      * read per chunk of keys when the owner partitions by the key, else one read per key.
      *
-     * @param array<string, string> $query the related endpoint's filter and sort, forwarded
+     * A cursor window is read one parent at a time with the owner's plain filtered read,
+     * since only that answer carries the owner's cursors for the next and previous pages;
+     * a later page passes the cursor on as the owner minted it, and is refused for more
+     * than one parent.
      *
-     * @return array<string, array{items: list<RemoteResourceObject>, meta: array<string, mixed>}> keyed by the parent key
+     * @param array<string, string>                        $query  the related endpoint's filter and sort, forwarded
+     * @param array{after: ?string, before: ?string}|null $tokens the cursors the request sent for a cursor window
+     *
+     * @return array<string, array{items: list<RemoteResourceObject>, meta: array<string, mixed>, cursors: array{after: ?string, before: ?string}|null}> keyed by the parent key
      */
     private function partitions(
         RemoteTypeDescriptor $descriptor,
@@ -322,6 +331,7 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
         FederationContext $context,
         ?string $includePath,
         array $query = [],
+        ?array $tokens = null,
     ): array {
         $filter = $foreignKey->column;
         $values = [];
@@ -341,8 +351,17 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
             throw new \LogicException(\sprintf('A read of every "%s" through the foreign key "%s" would stop at its owner\'s default page size. Read it a page at a time.', $descriptor->type, $foreignKey->name));
         }
 
-        $partitioned = \in_array($filter, $descriptor->partitions, true);
-        $page = $this->pageQuery($descriptor, $window, $partitioned ? $filter : null);
+        $cursor = $window instanceof CursorWindow;
+        if ($cursor && !self::pagesByCursor($descriptor)) {
+            throw new \LogicException(\sprintf('The owner of "%s" offers no cursor pages, so a cursor page of it can\'t be read.', $descriptor->type));
+        }
+        if ($cursor && ($tokens['after'] ?? $tokens['before'] ?? null) !== null && \count($values) > 1) {
+            throw new \LogicException(\sprintf('A cursor names a position in one parent\'s "%s", so a later cursor page can\'t be read for %d parents at once.', $descriptor->type, \count($values)));
+        }
+
+        $partitioned = !$cursor && \in_array($filter, $descriptor->partitions, true);
+        $page = $this->pageQuery($descriptor, $window, $partitioned ? $filter : null, $tokens);
+        $cursorKeys = self::cursorKeys($descriptor);
         $build = static fn(string ...$chunk): RemoteRequest => self::filterRead($descriptor, $filter, \array_values($chunk), $pushDown, $context, $partitioned ? ['partition' => $filter, ...$page] : $page, $count, $includePath, $query);
 
         $requests = $partitioned
@@ -360,7 +379,11 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
 
             if (!$partitioned) {
                 $value = \array_values($values)[$index];
-                $pages[$value] = ['items' => \array_values($resources), 'meta' => self::map(self::map(self::map($document->body)['meta'] ?? null)['page'] ?? null)];
+                $pages[$value] = [
+                    'items' => \array_values($resources),
+                    'meta' => self::map(self::map(self::map($document->body)['meta'] ?? null)['page'] ?? null),
+                    'cursors' => $cursor ? self::ownerCursors($document, $cursorKeys) : null,
+                ];
 
                 continue;
             }
@@ -373,11 +396,99 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
                         $items[] = $resources[(string) $id];
                     }
                 }
-                $pages[(string) $value] = ['items' => $items, 'meta' => self::map($partition['page'] ?? null)];
+                $pages[(string) $value] = ['items' => $items, 'meta' => self::map($partition['page'] ?? null), 'cursors' => null];
             }
         }
 
         return $pages;
+    }
+
+    /**
+     * Whether the owner pages `$descriptor`'s type by cursor: its strategy, or one of its
+     * menu's.
+     */
+    public static function pagesByCursor(RemoteTypeDescriptor $descriptor): bool
+    {
+        if (($descriptor->paginator['strategy'] ?? null) === 'cursor') {
+            return true;
+        }
+        foreach ($descriptor->paginatorArms as $arm) {
+            if (($arm['strategy'] ?? null) === 'cursor') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The cursors the request sent for a cursor window, as the caller received them from
+     * the owner, or `null` for any other window.
+     *
+     * @return array{after: ?string, before: ?string}|null
+     */
+    private static function cursorTokens(JsonApiRequestInterface $request, ?WindowInterface $window): ?array
+    {
+        if (!$window instanceof CursorWindow) {
+            return null;
+        }
+
+        $pagination = $request->getPagination();
+        $after = $pagination['after'] ?? null;
+        $before = $pagination['before'] ?? null;
+
+        return [
+            'after' => $window->after !== null && \is_string($after) ? $after : null,
+            'before' => $window->before !== null && \is_string($before) ? $before : null,
+        ];
+    }
+
+    /**
+     * The `page[...]` keys the owner's cursor strategy reads its cursors from.
+     *
+     * @return array{after: string, before: string}
+     */
+    private static function cursorKeys(RemoteTypeDescriptor $descriptor): array
+    {
+        $stamp = $descriptor->paginatorArms !== [] ? ($descriptor->paginatorFor('cursor') ?? []) : ($descriptor->paginator ?? []);
+        $keys = self::map($stamp['keys'] ?? null);
+
+        return [
+            'after' => \is_string($keys['after'] ?? null) ? $keys['after'] : 'after',
+            'before' => \is_string($keys['before'] ?? null) ? $keys['before'] : 'before',
+        ];
+    }
+
+    /**
+     * The cursors of the owner's `next` and `prev` links, as it minted them, so the pages
+     * a caller links to are the owner's.
+     *
+     * @param array{after: string, before: string} $keys
+     *
+     * @return array{after: ?string, before: ?string}
+     */
+    private static function ownerCursors(RemoteDocument $document, array $keys): array
+    {
+        $links = self::map(self::map($document->body)['links'] ?? null);
+
+        return [
+            'after' => self::linkCursor($links['next'] ?? null, $keys['after']),
+            'before' => self::linkCursor($links['prev'] ?? null, $keys['before']),
+        ];
+    }
+
+    private static function linkCursor(mixed $link, string $key): ?string
+    {
+        $href = \is_array($link) ? ($link['href'] ?? null) : $link;
+        if (!\is_string($href)) {
+            return null;
+        }
+
+        \parse_str((string) \parse_url($href, \PHP_URL_QUERY), $query);
+        $page = $query['page'] ?? null;
+        $cursor = \is_array($page) ? ($page[$key] ?? null) : null;
+
+        return \is_string($cursor) && $cursor !== '' ? $cursor : null;
     }
 
     /**
@@ -481,11 +592,13 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
      * that partitions by `$partition` and best expresses the window, page or offset for an
      * offset window and cursor for a cursor one, selected with `page[kind]` unless it is
      * the menu's default. A window the strategy can't express falls back to its first page
-     * of the window's size.
+     * of the window's size. A cursor window's cursors go along as the request sent them.
+     *
+     * @param array{after: ?string, before: ?string}|null $tokens
      *
      * @return array<string, string>
      */
-    private function pageQuery(RemoteTypeDescriptor $descriptor, ?WindowInterface $window, ?string $partition = null): array
+    private function pageQuery(RemoteTypeDescriptor $descriptor, ?WindowInterface $window, ?string $partition = null, ?array $tokens = null): array
     {
         if ($window === null) {
             return [];
@@ -529,7 +642,11 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
 
         $page = match ($strategy) {
             'offset' => [$key('offset', 'offset') => (string) $offset, $key('limit', 'limit') => (string) $limit],
-            'cursor' => [$key('size', 'size') => (string) $limit],
+            'cursor' => [
+                $key('size', 'size') => (string) $limit,
+                ...(($tokens['after'] ?? null) !== null ? [$key('after', 'after') => (string) $tokens['after']] : []),
+                ...(($tokens['before'] ?? null) !== null ? [$key('before', 'before') => (string) $tokens['before']] : []),
+            ],
             'fixed' => [$key('number', 'number') => (string) (\intdiv($offset, $limit) + 1)],
             default => $offset % $limit === 0
                 ? [$key('number', 'number') => (string) (\intdiv($offset, $limit) + 1), $key('size', 'size') => (string) $limit]

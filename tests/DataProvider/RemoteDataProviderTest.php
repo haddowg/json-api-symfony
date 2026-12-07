@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace haddowg\JsonApiBundle\Tests\DataProvider;
 
+use haddowg\JsonApi\Collection\CursorCollectionResult;
 use haddowg\JsonApi\Exception\AuthenticationRequired;
 use haddowg\JsonApi\Exception\FilterParamUnrecognized;
 use haddowg\JsonApi\Exception\RemoteContractMismatch;
@@ -11,6 +12,8 @@ use haddowg\JsonApi\Exception\RemoteUnavailable;
 use haddowg\JsonApi\Exception\SortParamUnrecognized;
 use haddowg\JsonApi\Operation\OperationHandlerInterface;
 use haddowg\JsonApi\Operation\QueryParameters;
+use haddowg\JsonApi\Pagination\CursorBoundary;
+use haddowg\JsonApi\Pagination\CursorPaginator;
 use haddowg\JsonApi\Pagination\CursorWindow;
 use haddowg\JsonApi\Pagination\OffsetWindow;
 use haddowg\JsonApi\Remote\FederationContext;
@@ -161,6 +164,14 @@ final class RemoteDataProviderTest extends TestCase
     }
 
     #[Test]
+    public function aCursorPagedToManyIntoATypeItsOwnerCannotPageByCursorFailsTheBuild(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('pages the remote type "campaigns" by cursor, which its owner doesn\'t offer');
+        (new RemoteRelationWarmer($this->servers(lead: CursorLeadResource::class), ['default']))->warmUp('');
+    }
+
+    #[Test]
     public function idsAreSplitSoNoReadExceedsTheUrlLimit(): void
     {
         $ids = \array_map(static fn(int $id): string => 'campaign-' . $id, \range(1, 60));
@@ -219,8 +230,59 @@ final class RemoteDataProviderTest extends TestCase
 
         // The offset default doesn't partition by lead, so the page arm is selected by kind.
         self::assertSame('/marketing/campaigns?filter%5Blead%5D=1&page%5Bpartition%5D=lead&page%5Bn%5D=3&page%5Bs%5D=5&page%5Bkind%5D=page', $this->transport->sent[0]->uri());
-        self::assertSame('/marketing/campaigns?filter%5Blead%5D=1&page%5Bpartition%5D=lead&page%5Bsize%5D=3&page%5Bkind%5D=cursor', $this->transport->sent[1]->uri());
+        // A cursor page is the plain filtered read, whose links carry the owner's cursors.
+        self::assertSame('/marketing/campaigns?filter%5Blead%5D=1&page%5Bsize%5D=3&page%5Bkind%5D=cursor', $this->transport->sent[1]->uri());
         self::assertSame('/marketing/campaigns/c1', $this->transport->sent[2]->uri());
+    }
+
+    #[Test]
+    public function aLaterCursorPagePassesTheOwnersCursorOnAndLinksWithItsNext(): void
+    {
+        \file_put_contents($this->directory . '/campaigns.json', (new RemoteTypeDescriptor(
+            type: 'campaigns',
+            owner: 'crm',
+            idFilter: 'id',
+            listFilters: ['id', 'lead'],
+            partitions: ['lead'],
+            paginator: ['strategy' => 'cursor', 'keys' => ['after' => 'after', 'before' => 'before', 'size' => 'size'], 'partitions' => ['lead']],
+        ))->toJson());
+        $this->transport->answer = static fn(RemoteRequest $request): array => [
+            'data' => [self::campaign('c3'), self::campaign('c4')],
+            'links' => [
+                'next' => ['href' => 'https://crm.internal/campaigns?filter%5Blead%5D=1&page%5Bafter%5D=OWNER-NEXT&page%5Bsize%5D=2'],
+                'prev' => 'https://crm.internal/campaigns?filter%5Blead%5D=1&page%5Bbefore%5D=OWNER-PREV&page%5Bsize%5D=2',
+            ],
+        ];
+        $request = new JsonApiRequest((new ServerRequest('GET', '/leads/1/campaigns'))
+            ->withQueryParams(['page' => ['after' => 'OWNER-CURSOR', 'size' => '2']])
+            ->withAttribute('_jsonapi_server', 'default')
+            ->withAttribute('_jsonapi_type', 'leads')
+            ->withAttribute('relationship', 'campaigns'));
+        $window = new CursorWindow(2, new CursorBoundary(['id' => 'c2'], true));
+        $criteria = new CollectionCriteria(new QueryParameters(fields: [], includes: [], sort: [], filter: [], pagination: []), window: $window);
+
+        $page = $this->provider()->fetchByForeignKey('campaigns', $this->relation('campaigns'), new ForeignKey('lead', 'lead'), $this->parents(['1']), $criteria, $request)->for('1');
+
+        self::assertSame('/campaigns?filter%5Blead%5D=1&page%5Bsize%5D=2&page%5Bafter%5D=OWNER-CURSOR', $this->transport->sent[0]->uri());
+        self::assertInstanceOf(CursorCollectionResult::class, $page);
+        self::assertSame(['c3', 'c4'], self::ids($page->items));
+        self::assertSame('OWNER-NEXT', $page->cursorAfter);
+        self::assertSame('OWNER-PREV', $page->cursorBefore);
+        self::assertTrue($page->hasMore);
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('can\'t be read for 2 parents at once');
+        $this->provider()->fetchByForeignKey('campaigns', $this->relation('campaigns'), new ForeignKey('lead', 'lead'), $this->parents(['1', '2']), $criteria, $request);
+    }
+
+    #[Test]
+    public function aCursorPageOfAnOwnerWithoutCursorsIsRefused(): void
+    {
+        $criteria = new CollectionCriteria(new QueryParameters(fields: [], includes: [], sort: [], filter: [], pagination: []), window: new CursorWindow(2));
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('offers no cursor pages');
+        $this->provider()->fetchByForeignKey('campaigns', $this->relation('campaigns'), new ForeignKey('lead', 'lead'), $this->parents(['1']), $criteria, $this->request());
     }
 
     #[Test]
@@ -437,24 +499,27 @@ final class RemoteDataProviderTest extends TestCase
         return new ForeignKeyParents('leads', $parents, \array_combine($ids, $ids));
     }
 
-    private function servers(int $maxPerPage = 100): ServerProvider
+    /**
+     * @param class-string<AbstractResource> $lead
+     */
+    private function servers(int $maxPerPage = 100, string $lead = LeadResource::class): ServerProvider
     {
         $psr17 = new Psr17Factory();
         $handler = $this->createStub(OperationHandlerInterface::class);
         $resources = new class implements ContainerInterface {
             public function get(string $id): mixed
             {
-                return $id === LeadResource::class ? new LeadResource() : throw new \LogicException($id);
+                return \in_array($id, [LeadResource::class, CursorLeadResource::class], true) ? new $id() : throw new \LogicException($id);
             }
 
             public function has(string $id): bool
             {
-                return $id === LeadResource::class;
+                return \in_array($id, [LeadResource::class, CursorLeadResource::class], true);
             }
         };
 
         $factories = [
-            'default' => new ServerFactory(new ResourceLocator($resources, [LeadResource::class]), $psr17, $psr17, '', '1.1', $handler, maxPerPage: $maxPerPage, resourceClasses: [LeadResource::class], remoteTypes: $this->types, providers: new DataProviderRegistry([])),
+            'default' => new ServerFactory(new ResourceLocator($resources, [$lead]), $psr17, $psr17, '', '1.1', $handler, maxPerPage: $maxPerPage, resourceClasses: [$lead], remoteTypes: $this->types, providers: new DataProviderRegistry([])),
             'admin' => new ServerFactory(new ResourceLocator($resources, []), $psr17, $psr17, '', '1.1', $handler, serverName: 'admin', remoteTypes: $this->types),
         ];
 
@@ -569,6 +634,19 @@ final class LeadResource extends AbstractResource
             Id::make(),
             HasMany::make('campaigns', 'campaigns', 'lead')->readOnly(),
             BelongsTo::make('campaign', 'campaigns')->readOnly(),
+        ];
+    }
+}
+
+final class CursorLeadResource extends AbstractResource
+{
+    public static string $type = 'leads';
+
+    public function fields(): array
+    {
+        return [
+            Id::make(),
+            HasMany::make('campaigns', 'campaigns', 'lead')->readOnly()->paginate(CursorPaginator::make()),
         ];
     }
 }

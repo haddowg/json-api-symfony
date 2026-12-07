@@ -144,6 +144,14 @@ final class ReadableRows
     }
 
     /**
+     * Whether `$type` declares a read expression a single row is checked against.
+     */
+    public function guardsType(string $type, ?string $serverName = null): bool
+    {
+        return \is_string($this->registry->securityFor($type, $serverName ?? $this->serverName)?->forRead());
+    }
+
+    /**
      * Whether the caller may see the single row `$row` of `$type`, by that type's read
      * expression, as a row reached through a remote resource's relation is checked.
      */

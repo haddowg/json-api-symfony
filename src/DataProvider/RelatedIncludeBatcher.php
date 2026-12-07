@@ -455,7 +455,10 @@ final class RelatedIncludeBatcher
      * their type's own provider, one call per type, under its scope and read gate. Each
      * target is handed to the remote resource's answer, so the serializer renders it, and
      * the walk descends into the targets as into any other level, so a local type reached
-     * back from a remote one batches and scopes its own relations.
+     * back from a remote one batches and scopes its own relations. A target that doesn't
+     * come back is handed over as none, which leaves it out of the linkage. A relation
+     * rendered for its linkage alone loads only the local rows a scope or read gate could
+     * hide, for the same reason.
      *
      * @param list<object>                                   $entities
      * @param list<string>|null                              $allowedPaths
@@ -475,10 +478,13 @@ final class RelatedIncludeBatcher
 
         foreach ($serializer->descriptor->relations as $relation) {
             $childPath = $basePath === '' ? $relation->name : $basePath . '.' . $relation->name;
-            if (!$relation->includable
-                || !$request->isIncludedRelationship($basePath, $relation->name, [])
-                || ($maxDepth !== null && (\substr_count($childPath, '.') + 1) > $maxDepth)
-                || ($allowedPaths !== null && !\in_array($childPath, $allowedPaths, true))) {
+            $included = $relation->includable
+                && $request->isIncludedRelationship($basePath, $relation->name, [])
+                && ($maxDepth === null || (\substr_count($childPath, '.') + 1) <= $maxDepth)
+                && ($allowedPaths === null || \in_array($childPath, $allowedPaths, true));
+            // Linkage alone that renders is checked for the local rows it names that a
+            // scope or read gate could hide, so it shows no id a local relation wouldn't.
+            if (!$included && !$request->isIncludedField($serializer->descriptor->type, $relation->name)) {
                 continue;
             }
 
@@ -500,6 +506,9 @@ final class RelatedIncludeBatcher
                     continue;
                 }
                 $remote = $server->serializerFor($targetType) instanceof RemoteSerializer;
+                if (!$included && ($remote || !$this->hidesRows($targetType))) {
+                    continue;
+                }
 
                 $found = [];
                 $missing = [];
@@ -535,11 +544,32 @@ final class RelatedIncludeBatcher
                     }
                 }
 
+                if (!$included) {
+                    continue;
+                }
+
                 $targets = $this->unique($targets);
                 $this->remember($targets);
                 $this->walkLevel($server, $targets, $targetType, $request, $childPath, $maxDepth, $allowedPaths, $linkages);
             }
         }
+    }
+
+    /**
+     * Whether a row of the local `$type` can be hidden from the caller: its type declares a
+     * read gate, or its provider scopes a load by id.
+     */
+    private function hidesRows(string $type): bool
+    {
+        if ($this->rows?->guardsType($type) === true) {
+            return true;
+        }
+        if (!$this->providers->supportsType($type)) {
+            return false;
+        }
+        $provider = $this->providers->forType($type);
+
+        return !$provider instanceof FetchesByIdsInterface || $provider->scopesFetchByIds($type);
     }
 
     /**
