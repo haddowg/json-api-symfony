@@ -47,7 +47,7 @@ json_api:
         # Optional: a RemoteTransportInterface service that replaces the one built from `owners`.
         transport: ~
 
-        # The longest path and query one read sends; longer id lists are split. Default 6144.
+        # The longest URL one read sends, base URI included; longer id lists are split. Default 6144.
         max_url_length: 6144
 
         # The most parents one partitioned read asks for. Default 50, the owner's default cap.
@@ -131,18 +131,30 @@ request's headers; one made without, such as `fetchOne()`, forwards the holder's
 ## How remote types are read
 
 `RemoteDataProvider` serves every remote type. The bundle routes relations into a remote type
-through it, as it routes any relation whose related provider scopes its reads:
+through it, as it routes any relation whose related provider scopes its reads. Each read goes
+to the owner's own collection or resource path, which the descriptor records, `/{type}` and
+`/{type}/{id}` for an owner that serves the type at its name.
 
 - A to-many declared with a foreign key, `HasMany::make('favorites', 'favorites', 'user')`,
   is read as a [partitioned page](pagination.md#partitioned-pages-pagepartition):
   `GET /favorites?filter[user]=1,2,3&page[partition]=user&page[number]=1&page[size]=15`, one
   read for a page of parents, each parent's members and count taken from the owner's
-  `meta.partitions`. The foreign key names one of the owner's list filters. When the owner
-  doesn't partition by it, each parent is read on its own, in one batch.
+  `meta.partitions`. The foreign key names one of the owner's list filters. The page
+  parameters use the keys of the owner's strategy; when the owner offers a pagination menu,
+  the strategy that partitions by the key and best fits the page is selected with
+  `page[kind]`. When the owner doesn't partition by the key, each parent is read on its
+  own, in one batch.
+- Such a relation is read a page at a time. A to-many into a remote type with no paginator
+  fails the cache warm-up, since the owner would cut a read of every member at its default
+  page size; give the relation or the server a paginator.
 - A relation whose parent holds the remote ids reads the included targets by id:
   `GET /favorites?filter[id]=4,7`. The model returns a `RemoteResourceObject::identifier()`,
   an id, or a list of either from the relation's getter.
-- A related endpoint reads the same way, with the remote resources as primary data.
+- A related endpoint reads the same way, with the remote resources as primary data. Its
+  `filter[...]` and `sort` go to the owner when the descriptor lists the filter key and the
+  sort field, and are refused with `400 FILTERING_UNRECOGNIZED` or `400 SORTING_UNRECOGNIZED`
+  before any remote read when it doesn't. The foreign key's own filter is the relation's to
+  set, and a relation read by stored ids keeps their order, so it takes no `sort`.
 - `fetchOne()` reads `GET /{type}/{id}`. `fetchCollection()` is refused, since a remote type
   has no endpoints here.
 
@@ -151,10 +163,18 @@ can finish itself, with the request's `fields[...]` for those types, so `?includ
 on a server that serves `public-profiles` itself asks the owner for the favorites and loads the
 profiles locally from the linkage the owner returned.
 
+A path that leaves the owner and comes back is read like a local one past that point. The
+include walk takes the linkage the owner returned, loads each local target by id through its
+type's own provider, under that provider's query extensions and the type's read gate, and walks
+on from there as from any other level: `favorites.user.favorites` loads the profiles locally,
+then reads their favorites from the owner again in one partitioned read. The include and scope
+checks run over the whole path before any remote read.
+
 Every parent is answered, an empty one included. Ids and filter values are split across reads
-so that no read's path and query exceed `max_url_length`. Every resource of a remote type an
-owner's answer held is kept for the rest of the request, so a later lookup of the same
-resource sends nothing.
+so that no read's URL, the owner's base URI included, exceeds `max_url_length`. Every resource
+of a remote type an owner's answer held is kept for the rest of the request with the fieldset
+it was read with, so a later lookup of the same resource sends nothing unless it needs a field
+that read left out. A filtered read is always sent.
 
 ### Linkage and `admitsLinkage()`
 

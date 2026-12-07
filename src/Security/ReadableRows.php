@@ -138,10 +138,20 @@ final class ReadableRows
      */
     public function allows(object $row, RelationInterface $relation, ?string $serverName = null, ?string $type = null): bool
     {
-        $serverName ??= $this->serverName;
         $type = $type !== null && \in_array($type, $relation->relatedTypes(), true) ? $type : $this->typeOf($row, $relation);
-        $expression = $type !== null ? $this->registry->securityFor($type, $serverName)?->forRead() : null;
-        if ($type === null || !\is_string($expression)) {
+
+        return $type === null || $this->allowsAs($row, $type, $serverName);
+    }
+
+    /**
+     * Whether the caller may see the single row `$row` of `$type`, by that type's read
+     * expression, as a row reached through a remote resource's relation is checked.
+     */
+    public function allowsAs(object $row, string $type, ?string $serverName = null): bool
+    {
+        $serverName ??= $this->serverName;
+        $expression = $this->registry->securityFor($type, $serverName)?->forRead();
+        if (!\is_string($expression)) {
             return true;
         }
 

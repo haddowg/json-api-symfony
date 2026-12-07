@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\Tests\DataProvider;
 
 use haddowg\JsonApi\Exception\AuthenticationRequired;
+use haddowg\JsonApi\Exception\FilterParamUnrecognized;
 use haddowg\JsonApi\Exception\RemoteContractMismatch;
 use haddowg\JsonApi\Exception\RemoteUnavailable;
+use haddowg\JsonApi\Exception\SortParamUnrecognized;
 use haddowg\JsonApi\Operation\OperationHandlerInterface;
 use haddowg\JsonApi\Operation\QueryParameters;
+use haddowg\JsonApi\Pagination\CursorWindow;
 use haddowg\JsonApi\Pagination\OffsetWindow;
 use haddowg\JsonApi\Remote\FederationContext;
 use haddowg\JsonApi\Remote\RemoteDocument;
@@ -31,6 +34,7 @@ use haddowg\JsonApiBundle\DataProvider\DataProviderRegistry;
 use haddowg\JsonApiBundle\DataProvider\ForeignKeyParents;
 use haddowg\JsonApiBundle\DataProvider\RemoteDataProvider;
 use haddowg\JsonApiBundle\Federation\FederationContextHolder;
+use haddowg\JsonApiBundle\Federation\RemoteRelationWarmer;
 use haddowg\JsonApiBundle\Federation\RemoteTypeRegistry;
 use haddowg\JsonApiBundle\Server\ResourceLocator;
 use haddowg\JsonApiBundle\Server\ServerFactory;
@@ -134,6 +138,29 @@ final class RemoteDataProviderTest extends TestCase
     }
 
     #[Test]
+    public function aForeignKeyReadWithoutAWindowIsRefusedRatherThanTruncated(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('would stop at its owner\'s default page size');
+
+        try {
+            $this->provider()->fetchByForeignKey('campaigns', $this->relation('campaigns'), new ForeignKey('lead', 'lead'), $this->parents(['1']), $this->criteria(), $this->request());
+        } finally {
+            self::assertSame([], $this->transport->sent);
+        }
+    }
+
+    #[Test]
+    public function aToManyIntoARemoteTypeWithoutAPaginatorFailsTheBuild(): void
+    {
+        (new RemoteRelationWarmer($this->servers, ['default', 'admin']))->warmUp('');
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Relation "campaigns" on type "leads" (server "default") reads the remote type "campaigns" through a foreign key without a paginator');
+        (new RemoteRelationWarmer($this->servers(maxPerPage: 0), ['default']))->warmUp('');
+    }
+
+    #[Test]
     public function idsAreSplitSoNoReadExceedsTheUrlLimit(): void
     {
         $ids = \array_map(static fn(int $id): string => 'campaign-' . $id, \range(1, 60));
@@ -148,6 +175,82 @@ final class RemoteDataProviderTest extends TestCase
             \array_push($sent, ...\explode(',', $request->query['filter[id]'] ?? ''));
         }
         self::assertSame($ids, $sent);
+    }
+
+    #[Test]
+    public function theUrlLimitCountsTheOwnersBaseUri(): void
+    {
+        $ids = \array_map(static fn(int $id): string => 'campaign-' . $id, \range(1, 30));
+        $base = 'https://crm.internal/' . \str_repeat('x', 120);
+        $this->transport->answer = static fn(RemoteRequest $request): array => ['data' => []];
+
+        $this->provider(maxUrlLength: 256, baseUris: ['crm' => $base])->fetchByIds('campaigns', $ids, $this->request());
+
+        self::assertGreaterThan(2, \count($this->transport->sent));
+        foreach ($this->transport->sent as $request) {
+            self::assertLessThanOrEqual(256, \strlen($base) + \strlen($request->uri()));
+        }
+    }
+
+    #[Test]
+    public function aReadGoesToTheOwnersOwnPathsInTheKeysOfTheStrategyThatPartitions(): void
+    {
+        \file_put_contents($this->directory . '/campaigns.json', (new RemoteTypeDescriptor(
+            type: 'campaigns',
+            owner: 'crm',
+            idFilter: 'id',
+            listFilters: ['id', 'lead'],
+            partitions: ['lead'],
+            paginator: ['strategy' => 'multi', 'default' => 'offset'],
+            collectionPath: '/marketing/campaigns',
+            resourcePath: '/marketing/campaigns/{id}',
+            paginatorArms: [
+                'offset' => ['strategy' => 'offset', 'keys' => ['offset' => 'offset', 'limit' => 'limit']],
+                'page' => ['strategy' => 'page', 'keys' => ['number' => 'n', 'size' => 's'], 'partitions' => ['lead']],
+                'cursor' => ['strategy' => 'cursor', 'keys' => ['size' => 'size', 'after' => 'after', 'before' => 'before'], 'partitions' => ['lead']],
+            ],
+        ))->toJson());
+        $this->transport->answer = static fn(RemoteRequest $request): array => ['data' => [], 'meta' => ['partitions' => []]];
+        $provider = $this->provider();
+
+        $provider->fetchByForeignKey('campaigns', $this->relation('campaigns'), new ForeignKey('lead', 'lead'), $this->parents(['1']), $this->criteria(new OffsetWindow(10, 5)), $this->request());
+        $provider->fetchByForeignKey('campaigns', $this->relation('campaigns'), new ForeignKey('lead', 'lead'), $this->parents(['1']), new CollectionCriteria(new QueryParameters(fields: [], includes: [], sort: [], filter: [], pagination: []), window: new CursorWindow(3)), $this->request());
+        $provider->fetchOne('campaigns', 'c1');
+
+        // The offset default doesn't partition by lead, so the page arm is selected by kind.
+        self::assertSame('/marketing/campaigns?filter%5Blead%5D=1&page%5Bpartition%5D=lead&page%5Bn%5D=3&page%5Bs%5D=5&page%5Bkind%5D=page', $this->transport->sent[0]->uri());
+        self::assertSame('/marketing/campaigns?filter%5Blead%5D=1&page%5Bpartition%5D=lead&page%5Bsize%5D=3&page%5Bkind%5D=cursor', $this->transport->sent[1]->uri());
+        self::assertSame('/marketing/campaigns/c1', $this->transport->sent[2]->uri());
+    }
+
+    #[Test]
+    public function theRelatedEndpointForwardsTheFilterAndSortTheDescriptorListsAndRefusesTheRest(): void
+    {
+        $this->transport->answer = static fn(RemoteRequest $request): array => ['data' => [], 'meta' => ['partitions' => []]];
+        $related = fn(array $query): JsonApiRequestInterface => new JsonApiRequest((new ServerRequest('GET', '/leads/1/campaigns'))
+            ->withQueryParams($query)
+            ->withAttribute('_jsonapi_server', 'default')
+            ->withAttribute('_jsonapi_type', 'leads')
+            ->withAttribute('relationship', 'campaigns'));
+        $read = fn(array $query): mixed => $this->provider()->fetchByForeignKey('campaigns', $this->relation('campaigns'), new ForeignKey('lead', 'lead'), $this->parents(['1']), $this->criteria(new OffsetWindow(0, 5)), $related($query));
+
+        $read(['filter' => ['status' => ['live', 'draft']], 'sort' => '-name']);
+        self::assertSame('live,draft', $this->transport->sent[0]->query['filter[status]'] ?? null);
+        self::assertSame('-name', $this->transport->sent[0]->query['sort'] ?? null);
+
+        foreach ([
+            [['filter' => ['bogus' => '1']], FilterParamUnrecognized::class],
+            [['filter' => ['lead' => '2']], FilterParamUnrecognized::class],
+            [['sort' => 'bogus'], SortParamUnrecognized::class],
+        ] as [$query, $refusal]) {
+            try {
+                $read($query);
+                self::fail('Refused: ' . \json_encode($query));
+            } catch (\Exception $exception) {
+                self::assertInstanceOf($refusal, $exception);
+            }
+        }
+        self::assertCount(1, $this->transport->sent);
     }
 
     #[Test]
@@ -170,6 +273,26 @@ final class RemoteDataProviderTest extends TestCase
         $provider->reset();
         $provider->fetchByIds('campaigns', ['c1'], $this->request());
         self::assertCount(2, $this->transport->sent);
+    }
+
+    #[Test]
+    public function aResourceReadWithANarrowerFieldsetIsReadAgain(): void
+    {
+        $this->transport->answer = static fn(RemoteRequest $request): array => ['data' => [self::campaign('c1')]];
+        $provider = $this->provider();
+        $narrow = $this->request(['include' => 'campaign', 'fields' => ['campaigns' => 'name']]);
+
+        $provider->fetchRelatedCollectionBatch('leads', [new LeadModel('1', 'c1')], $this->relation('campaign'), $this->criteria(), $narrow);
+        $provider->fetchRelatedCollectionBatch('leads', [new LeadModel('1', 'c1')], $this->relation('campaign'), $this->criteria(), $narrow);
+        self::assertCount(1, $this->transport->sent, 'the same fieldset is answered from memory');
+        self::assertSame('name', $this->transport->sent[0]->query['fields[campaigns]'] ?? null);
+
+        $provider->fetchByIds('campaigns', ['c1'], $this->request());
+        self::assertCount(2, $this->transport->sent, 'every field is more than the narrow read held');
+        self::assertArrayNotHasKey('fields[campaigns]', $this->transport->sent[1]->query);
+
+        $provider->fetchRelatedCollectionBatch('leads', [new LeadModel('1', 'c1')], $this->relation('campaign'), $this->criteria(), $narrow);
+        self::assertCount(2, $this->transport->sent, 'a full read answers any narrower need');
     }
 
     #[Test]
@@ -256,7 +379,10 @@ final class RemoteDataProviderTest extends TestCase
         $this->provider()->fetchByIds('campaigns', ['c2'], $this->request());
     }
 
-    private function provider(int $maxUrlLength = RemoteDataProvider::DEFAULT_MAX_URL_LENGTH, ?FederationContextHolder $context = null): RemoteDataProvider
+    /**
+     * @param array<string, string> $baseUris
+     */
+    private function provider(int $maxUrlLength = RemoteDataProvider::DEFAULT_MAX_URL_LENGTH, ?FederationContextHolder $context = null, array $baseUris = []): RemoteDataProvider
     {
         $logged = &$this->logged;
         $logger = new class ($logged) extends AbstractLogger {
@@ -271,7 +397,7 @@ final class RemoteDataProviderTest extends TestCase
             }
         };
 
-        return new RemoteDataProvider($this->types, $this->transport, $context ?? new FederationContextHolder(), fn(): ServerProvider => $this->servers, ['default', 'admin'], $logger, $maxUrlLength);
+        return new RemoteDataProvider($this->types, $this->transport, $context ?? new FederationContextHolder(), fn(): ServerProvider => $this->servers, ['default', 'admin'], $logger, $maxUrlLength, ownerBaseUris: $baseUris);
     }
 
     /**
@@ -311,7 +437,7 @@ final class RemoteDataProviderTest extends TestCase
         return new ForeignKeyParents('leads', $parents, \array_combine($ids, $ids));
     }
 
-    private function servers(): ServerProvider
+    private function servers(int $maxPerPage = 100): ServerProvider
     {
         $psr17 = new Psr17Factory();
         $handler = $this->createStub(OperationHandlerInterface::class);
@@ -328,7 +454,7 @@ final class RemoteDataProviderTest extends TestCase
         };
 
         $factories = [
-            'default' => new ServerFactory(new ResourceLocator($resources, [LeadResource::class]), $psr17, $psr17, '', '1.1', $handler, resourceClasses: [LeadResource::class], remoteTypes: $this->types, providers: new DataProviderRegistry([])),
+            'default' => new ServerFactory(new ResourceLocator($resources, [LeadResource::class]), $psr17, $psr17, '', '1.1', $handler, maxPerPage: $maxPerPage, resourceClasses: [LeadResource::class], remoteTypes: $this->types, providers: new DataProviderRegistry([])),
             'admin' => new ServerFactory(new ResourceLocator($resources, []), $psr17, $psr17, '', '1.1', $handler, serverName: 'admin', remoteTypes: $this->types),
         ];
 
@@ -360,6 +486,8 @@ final class RemoteDataProviderTest extends TestCase
             listFilters: ['id', 'lead'],
             partitions: ['lead'],
             paginator: ['strategy' => 'page', 'keys' => ['number' => 'number', 'size' => 'size']],
+            filters: ['id', 'lead', 'status'],
+            sorts: ['name'],
         );
     }
 

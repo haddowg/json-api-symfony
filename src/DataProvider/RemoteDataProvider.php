@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\DataProvider;
 
 use haddowg\JsonApi\Collection\CollectionResult;
+use haddowg\JsonApi\Exception\FilterParamUnrecognized;
 use haddowg\JsonApi\Exception\RemoteContractMismatch;
+use haddowg\JsonApi\Exception\SortingUnsupported;
+use haddowg\JsonApi\Exception\SortParamUnrecognized;
 use haddowg\JsonApi\Pagination\CursorWindow;
 use haddowg\JsonApi\Pagination\OffsetWindow;
 use haddowg\JsonApi\Pagination\WindowInterface;
@@ -33,11 +36,18 @@ use Symfony\Contracts\Service\ResetInterface;
  * The data provider of every remote type: it reads a type another server owns from that
  * owner, through a {@see RemoteTransportInterface}, with the caller's forwarded headers.
  *
+ * Reads go to the owner's paths the descriptor records, `/{type}` and `/{type}/{id}` for an
+ * owner that serves the type at its name.
+ *
  * - {@see fetchByIds()} reads `GET /{type}?filter[id]=…`, and {@see admitIds()} the same
  *   with an empty fieldset, an id-only read.
  * - {@see fetchByForeignKey()} reads a relation declared with a foreign key as a
- *   partitioned page, `GET /{type}?filter[{fk}]=…&page[partition]={fk}&page[size]=n`, when
- *   the owner partitions by that key, and one read per parent otherwise.
+ *   partitioned page, `GET /{type}?filter[{fk}]=…&page[partition]={fk}&page[size]=n`, in
+ *   the keys of the owner's strategy that partitions by that key, and one read per parent
+ *   when none does. It reads a page at a time and refuses a read with no window, which the
+ *   owner would cut at its default page size. On the relation's related endpoint, the
+ *   request's `filter[...]` and `sort` go along when the descriptor lists them, and are
+ *   refused with the local `400` codes before any read when it doesn't.
  * - {@see fetchRelatedCollectionBatch()} answers a relation whose parent holds the remote
  *   ids, by id. A relation the request doesn't include renders its stored ids without a
  *   read, unless it declares `admitsLinkage()`, which checks them with {@see admitIds()}.
@@ -46,8 +56,9 @@ use Symfony\Contracts\Service\ResetInterface;
  *
  * An included read sends the owner the part of the include path below the hop that the
  * owner can finish itself, with the fieldsets for it. Ids are sent in chunks so no read's
- * path and query exceed `$maxUrlLength` characters. Every resource an owner's answer held
- * is kept for the rest of the request and answers a later lookup by id, until
+ * URL, the owner's base URI included, exceeds `$maxUrlLength` characters. Every resource
+ * an owner's answer held is kept for the rest of the request, with the fieldset it was
+ * read with, and answers a later lookup by id that needs no more fields, until
  * {@see reset()}.
  *
  * One provider registry serves every server, so it claims a type only when the request's
@@ -63,9 +74,10 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
     public const int DEFAULT_MAX_PARTITIONS = 50;
 
     /**
-     * Every resource of a remote type an owner answered with this request, by type and id.
+     * Every resource of a remote type an owner answered with this request, by type and id,
+     * with the fieldset it was read with: `null` for every field.
      *
-     * @var array<string, array<string, RemoteResourceObject>>
+     * @var array<string, array<string, array{resource: RemoteResourceObject, fields: list<string>|null}>>
      */
     private array $known = [];
 
@@ -81,7 +93,8 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
 
     /**
      * @param \Closure(): ServerProvider $servers
-     * @param list<string>               $serverNames every configured server
+     * @param list<string>               $serverNames   every configured server
+     * @param array<string, string>      $ownerBaseUris owner name => the base URI its reads go to, counted in the URL limit
      */
     public function __construct(
         private readonly RemoteTypeRegistry $types,
@@ -92,6 +105,7 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
         private readonly ?LoggerInterface $logger = null,
         private readonly int $maxUrlLength = self::DEFAULT_MAX_URL_LENGTH,
         private readonly int $maxPartitions = self::DEFAULT_MAX_PARTITIONS,
+        private readonly array $ownerBaseUris = [],
     ) {}
 
     public function reset(): void
@@ -122,7 +136,7 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
 
     public function fetchOne(string $type, string $id): ?RemoteResourceObject
     {
-        $known = $this->known[$type][$id] ?? null;
+        $known = $this->knownWith($type, $id, null);
         if ($known !== null) {
             return $known;
         }
@@ -211,7 +225,12 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
 
         $hop = $this->hop($server, $request, $parentType, $relation, $parents[0] ?? null);
         if ($hop['loads']) {
-            $rows = $this->readByIds($descriptor, $all, $this->pushDown($server, $descriptor, $hop['paths'], $request), FederationContext::fromRequest($request), $hop['includePath']);
+            // A related endpoint's filter narrows the read by id; its order is the stored one.
+            $query = $hop['endpoint'] ? self::endpointQuery($descriptor, $request, null) : [];
+            if (isset($query['sort'])) {
+                throw new SortingUnsupported();
+            }
+            $rows = $this->readByIds($descriptor, $all, $this->pushDown($server, $descriptor, $hop['paths'], $request), FederationContext::fromRequest($request), $hop['includePath'], $query);
         } else {
             // Linkage alone renders the stored ids, unless the relation asks the owner first.
             $kept = $relation instanceof AdmitsLinkageInterface && $relation->admitsLinkage() && $all !== []
@@ -220,7 +239,7 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
             $rows = [];
             foreach ($all as $id) {
                 if (isset($kept[$id])) {
-                    $rows[$id] = $this->known[$type][$id] ?? RemoteResourceObject::identifier($type, $id);
+                    $rows[$id] = $this->known[$type][$id]['resource'] ?? RemoteResourceObject::identifier($type, $id);
                 }
             }
         }
@@ -251,8 +270,9 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
         $server = $this->server($request);
         $hop = $this->hop($server, $request, $parents->type, $relation, \array_values($parents->parents)[0] ?? null);
         $pushDown = $this->pushDown($server, $descriptor, $hop['paths'], $request);
+        $query = $hop['endpoint'] ? self::endpointQuery($descriptor, $request, $foreignKey->column) : [];
 
-        $pages = $this->partitions($descriptor, $foreignKey, $parents, $criteria->window, $criteria->wantsCount, $pushDown, FederationContext::fromRequest($request), $hop['includePath']);
+        $pages = $this->partitions($descriptor, $foreignKey, $parents, $criteria->window, $criteria->wantsCount, $pushDown, FederationContext::fromRequest($request), $hop['includePath'], $query);
 
         $results = [];
         foreach ($parents->keys as $wireId => $key) {
@@ -288,6 +308,8 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
      * Each parent key's first page of the rows whose foreign key holds it: one partitioned
      * read per chunk of keys when the owner partitions by the key, else one read per key.
      *
+     * @param array<string, string> $query the related endpoint's filter and sort, forwarded
+     *
      * @return array<string, array{items: list<RemoteResourceObject>, meta: array<string, mixed>}> keyed by the parent key
      */
     private function partitions(
@@ -299,6 +321,7 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
         PushDown $pushDown,
         FederationContext $context,
         ?string $includePath,
+        array $query = [],
     ): array {
         $filter = $foreignKey->column;
         $values = [];
@@ -312,9 +335,15 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
             return [];
         }
 
-        $page = $this->pageQuery($descriptor, $window);
+        // The owner answers a page at a time; a read with no window would stop at its
+        // default page size, so it is refused rather than truncated.
+        if ($window === null) {
+            throw new \LogicException(\sprintf('A read of every "%s" through the foreign key "%s" would stop at its owner\'s default page size. Read it a page at a time.', $descriptor->type, $foreignKey->name));
+        }
+
         $partitioned = \in_array($filter, $descriptor->partitions, true);
-        $build = static fn(string ...$chunk): RemoteRequest => self::filterRead($descriptor, $filter, \array_values($chunk), $pushDown, $context, $partitioned ? ['partition' => $filter, ...$page] : $page, $count, $includePath);
+        $page = $this->pageQuery($descriptor, $window, $partitioned ? $filter : null);
+        $build = static fn(string ...$chunk): RemoteRequest => self::filterRead($descriptor, $filter, \array_values($chunk), $pushDown, $context, $partitioned ? ['partition' => $filter, ...$page] : $page, $count, $includePath, $query);
 
         $requests = $partitioned
             ? $this->chunked(\array_values($values), $build, $this->maxPartitions)
@@ -357,22 +386,106 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
      *
      * @param list<string>          $values
      * @param array<string, string> $page
+     * @param array<string, string> $query further query parameters, such as a forwarded filter and sort
      */
-    private static function filterRead(RemoteTypeDescriptor $descriptor, string $filter, array $values, PushDown $pushDown, FederationContext $context, array $page, bool $count, ?string $includePath): RemoteRequest
+    private static function filterRead(RemoteTypeDescriptor $descriptor, string $filter, array $values, PushDown $pushDown, FederationContext $context, array $page, bool $count, ?string $includePath, array $query = []): RemoteRequest
     {
         $request = RemoteRequest::collection($descriptor, [$filter => $values], $pushDown, $context, $page, $includePath);
+        if ($count) {
+            $query['withCount'] = '_self_';
+        }
 
-        return $count ? new RemoteRequest($request->owner, $request->path, [...$request->query, 'withCount' => '_self_'], $request->headers, $request->includePath) : $request;
+        return $query === [] ? $request : new RemoteRequest($request->owner, $request->path, [...$request->query, ...$query], $request->headers, $request->includePath, $request->type, $request->id);
+    }
+
+    /**
+     * `$request` with `$query` added.
+     *
+     * @param array<string, string> $query
+     */
+    private static function withQuery(RemoteRequest $request, array $query): RemoteRequest
+    {
+        return $query === [] ? $request : new RemoteRequest($request->owner, $request->path, [...$request->query, ...$query], $request->headers, $request->includePath, $request->type, $request->id);
+    }
+
+    /**
+     * The related endpoint's `filter[...]` and `sort` as query parameters for the owner,
+     * once the descriptor vouches for every key: the owner takes the filter and offers the
+     * sort field. Anything else is refused before any remote read, as a local type would
+     * refuse it. The foreign key's own filter is the relation's to set.
+     *
+     * @return array<string, string>
+     *
+     * @throws FilterParamUnrecognized
+     * @throws SortingUnsupported
+     * @throws SortParamUnrecognized
+     */
+    private static function endpointQuery(RemoteTypeDescriptor $descriptor, JsonApiRequestInterface $request, ?string $ownFilter): array
+    {
+        $params = $request->getQueryParams();
+        $query = [];
+
+        $filters = $params['filter'] ?? [];
+        foreach (\is_array($filters) ? $filters : [] as $key => $value) {
+            $key = (string) $key;
+            if ($key === $ownFilter || !\in_array($key, $descriptor->filterKeys(), true)) {
+                throw new FilterParamUnrecognized($key);
+            }
+            foreach (self::flatten('filter[' . $key . ']', $value) as $name => $flat) {
+                $query[$name] = $flat;
+            }
+        }
+
+        $sort = $params['sort'] ?? null;
+        if (\is_string($sort) && $sort !== '') {
+            if ($descriptor->sorts === []) {
+                throw new SortingUnsupported();
+            }
+            foreach (\explode(',', $sort) as $field) {
+                if (!\in_array(\ltrim($field, '-'), $descriptor->sorts, true)) {
+                    throw new SortParamUnrecognized($field);
+                }
+            }
+            $query['sort'] = $sort;
+        }
+
+        return $query;
+    }
+
+    /**
+     * A query value as flat `name => value` pairs: a list joined by commas, a map
+     * spread over bracketed names.
+     *
+     * @return array<string, string>
+     */
+    private static function flatten(string $name, mixed $value): array
+    {
+        if (\is_array($value) && \array_is_list($value)) {
+            return [$name => \implode(',', \array_map(static fn(mixed $item): string => \is_scalar($item) ? (string) $item : '', $value))];
+        }
+        if (\is_array($value)) {
+            $flat = [];
+            foreach ($value as $key => $item) {
+                $flat = [...$flat, ...self::flatten($name . '[' . $key . ']', $item)];
+            }
+
+            return $flat;
+        }
+
+        return [$name => \is_scalar($value) ? (string) $value : ''];
     }
 
     /**
      * The `page[...]` members that ask the owner, in its own paginator's keys, for the
-     * window the caller cuts. A window the owner's strategy can't express falls back to
-     * its first page of the window's size.
+     * window the caller cuts. For an owner with a pagination menu, the strategy is the one
+     * that partitions by `$partition` and best expresses the window, page or offset for an
+     * offset window and cursor for a cursor one, selected with `page[kind]` unless it is
+     * the menu's default. A window the strategy can't express falls back to its first page
+     * of the window's size.
      *
      * @return array<string, string>
      */
-    private function pageQuery(RemoteTypeDescriptor $descriptor, ?WindowInterface $window): array
+    private function pageQuery(RemoteTypeDescriptor $descriptor, ?WindowInterface $window, ?string $partition = null): array
     {
         if ($window === null) {
             return [];
@@ -387,12 +500,34 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
             return [];
         }
 
+        $kind = null;
         $stamp = $descriptor->paginator ?? [];
+        if ($descriptor->paginatorArms !== []) {
+            $default = \is_string($descriptor->paginator['default'] ?? null) ? $descriptor->paginator['default'] : null;
+            $arms = \array_filter(
+                $descriptor->paginatorArms,
+                static fn(array $arm): bool => $partition === null || \in_array($partition, \is_array($arm['partitions'] ?? null) ? $arm['partitions'] : [], true),
+            );
+            $preferred = $window instanceof CursorWindow ? ['cursor'] : ($offset % $limit === 0 ? ['page', 'offset'] : ['offset', 'page']);
+            foreach ($preferred as $strategy) {
+                foreach ($arms as $armKind => $arm) {
+                    if ($kind === null && ($arm['strategy'] ?? null) === $strategy) {
+                        $kind = $armKind;
+                    }
+                }
+            }
+            $kind ??= $default !== null && isset($arms[$default]) ? $default : (\array_key_first($arms) ?? $default);
+            $stamp = $kind !== null ? $descriptor->paginatorFor($kind) ?? [] : [];
+            if ($kind === $default) {
+                $kind = null;
+            }
+        }
+
         $strategy = $stamp['strategy'] ?? 'page';
         $keys = self::map($stamp['keys'] ?? null);
-        $key = static fn(string $member, string $default): string => \is_string($keys[$member] ?? null) ? $keys[$member] : $default;
+        $key = static fn(string $member, string $fallback): string => \is_string($keys[$member] ?? null) ? $keys[$member] : $fallback;
 
-        return match ($strategy) {
+        $page = match ($strategy) {
             'offset' => [$key('offset', 'offset') => (string) $offset, $key('limit', 'limit') => (string) $limit],
             'cursor' => [$key('size', 'size') => (string) $limit],
             'fixed' => [$key('number', 'number') => (string) (\intdiv($offset, $limit) + 1)],
@@ -400,24 +535,31 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
                 ? [$key('number', 'number') => (string) (\intdiv($offset, $limit) + 1), $key('size', 'size') => (string) $limit]
                 : [$key('size', 'size') => (string) $limit],
         };
+
+        return $kind === null ? $page : [...$page, 'kind' => (string) $kind];
     }
 
     /**
      * The rows of `$descriptor`'s type with the ids `$ids`, keyed by id: those this request
      * already read, then the rest by id, in chunks.
      *
-     * @param list<string> $ids
+     * A filtered read is always sent, since a kept resource may not pass the filter.
+     *
+     * @param list<string>          $ids
+     * @param array<string, string> $query a forwarded filter
      *
      * @return array<string, RemoteResourceObject>
      */
-    private function readByIds(RemoteTypeDescriptor $descriptor, array $ids, ?PushDown $pushDown, FederationContext $context, ?string $includePath): array
+    private function readByIds(RemoteTypeDescriptor $descriptor, array $ids, ?PushDown $pushDown, FederationContext $context, ?string $includePath, array $query = []): array
     {
         $type = $descriptor->type;
+        $need = isset($pushDown?->fields[$type]) ? self::fieldList($pushDown->fields[$type]) : null;
         $found = [];
         $missing = [];
         foreach (\array_unique($ids) as $id) {
-            if (isset($this->known[$type][$id])) {
-                $found[$id] = $this->known[$type][$id];
+            $known = $query === [] ? $this->knownWith($type, $id, $need) : null;
+            if ($known !== null) {
+                $found[$id] = $known;
             } else {
                 $missing[] = $id;
             }
@@ -427,7 +569,7 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
         }
 
         $requests = $descriptor->idFilter !== null
-            ? $this->chunked($missing, static fn(string ...$chunk): RemoteRequest => RemoteRequest::collection($descriptor, [(string) $descriptor->idFilter => \array_values($chunk)], $pushDown, $context, includePath: $includePath))
+            ? $this->chunked($missing, static fn(string ...$chunk): RemoteRequest => self::withQuery(RemoteRequest::collection($descriptor, [(string) $descriptor->idFilter => \array_values($chunk)], $pushDown, $context, includePath: $includePath), $query))
             : \array_map(static fn(string $id): RemoteRequest => RemoteRequest::one($descriptor, $id, $pushDown, $context, $includePath), $missing);
 
         $documents = $this->transport->send($requests);
@@ -485,6 +627,10 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
         return $answered;
     }
 
+    /**
+     * Keeps every remote resource `$document` carried, with the fieldset its read asked
+     * for. A resource already kept with every field the new one has stays.
+     */
     private function remember(RemoteDocument $document): void
     {
         $server = $this->types->currentServer() ?? ServerProvider::DEFAULT_SERVER;
@@ -494,14 +640,45 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
             if (!\is_string($type) || $this->types->descriptor($server, $type) === null) {
                 continue;
             }
+            $fields = $document->request->query['fields[' . $type . ']'] ?? null;
+            $fields = $fields === null ? null : self::fieldList($fields);
             $resource = new RemoteResourceObject($raw, $index);
-            $this->known[$type][$resource->id()] ??= $resource;
+            if ($this->knownWith($type, $resource->id(), $fields) === null) {
+                $this->known[$type][$resource->id()] = ['resource' => $resource, 'fields' => $fields];
+            }
         }
     }
 
     /**
-     * `$values` split into reads whose path and query stay within the URL limit, and that
-     * hold at most `$max` values each.
+     * The kept resource of `$type` and `$id` when it was read with every field of
+     * `$need`, all of them when `$need` is `null`; otherwise `null`, so it is read again.
+     *
+     * @param list<string>|null $need
+     */
+    private function knownWith(string $type, string $id, ?array $need): ?RemoteResourceObject
+    {
+        $known = $this->known[$type][$id] ?? null;
+        if ($known === null) {
+            return null;
+        }
+        if ($known['fields'] === null || ($need !== null && \array_diff($need, $known['fields']) === [])) {
+            return $known['resource'];
+        }
+
+        return null;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function fieldList(string $fields): array
+    {
+        return \array_values(\array_filter(\explode(',', $fields), static fn(string $field): bool => $field !== ''));
+    }
+
+    /**
+     * `$values` split into reads whose URL, the owner's base URI with the path and query,
+     * stays within the URL limit, and that hold at most `$max` values each.
      *
      * @param list<string>                         $values
      * @param \Closure(string...): RemoteRequest $build
@@ -521,7 +698,8 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
                 $chunk = [];
             }
             if ($chunk === []) {
-                $length = \strlen($build($value)->uri());
+                $first = $build($value);
+                $length = \strlen(\rtrim($this->ownerBaseUris[$first->owner] ?? '', '/')) + \strlen($first->uri());
                 $chunk[] = $value;
 
                 continue;
@@ -541,7 +719,7 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
      * its targets (an include through it, or its related endpoint), the first include
      * path ending at it, and the include paths that continue past it.
      *
-     * @return array{loads: bool, includePath: ?string, paths: list<string>}
+     * @return array{loads: bool, endpoint: bool, includePath: ?string, paths: list<string>}
      */
     private function hop(Server $server, JsonApiRequestInterface $request, string $parentType, RelationInterface $relation, ?object $parent): array
     {
@@ -549,8 +727,8 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
         $endpoint = $request->getAttribute('relationship');
         if (\is_string($endpoint) && $type === $parentType && $endpoint === $relation->name()) {
             return $request->getAttribute('_jsonapi_relationship_endpoint') === true
-                ? ['loads' => false, 'includePath' => null, 'paths' => []]
-                : ['loads' => true, 'includePath' => null, 'paths' => $request->getIncludePaths()];
+                ? ['loads' => false, 'endpoint' => false, 'includePath' => null, 'paths' => []]
+                : ['loads' => true, 'endpoint' => true, 'includePath' => null, 'paths' => $request->getIncludePaths()];
         }
 
         $root = \is_string($type) ? $type : null;
@@ -588,7 +766,7 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
             $loads = $resource instanceof AbstractResource && \in_array($relation->name(), $resource->getDefaultIncludedRelationships($parent), true);
         }
 
-        return ['loads' => $loads, 'includePath' => $includePath, 'paths' => $paths];
+        return ['loads' => $loads, 'endpoint' => false, 'includePath' => $includePath, 'paths' => $paths];
     }
 
     /**

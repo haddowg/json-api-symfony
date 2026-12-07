@@ -178,6 +178,7 @@ final class ServerFactory
         // The remote types each server registers; null when the application has none.
         private readonly ?RemoteTypeRegistry $remoteTypes = null,
         private readonly ?DataProviderRegistry $providers = null,
+        private readonly ?\haddowg\JsonApiBundle\Security\ReadableRows $readableRows = null,
     ) {}
 
     /**
@@ -314,7 +315,7 @@ final class ServerFactory
             $server = $server->withRemoteType($descriptor);
         }
         if ($remoteTypes !== [] && $this->providers !== null) {
-            $server = $server->withRemoteTargetLoader(new RemoteTargetLoader($this->providers, fn(): ?Server => $this->server));
+            $server = $server->withRemoteTargetLoader(new RemoteTargetLoader($this->providers, fn(): ?Server => $this->server, $this->readableRows));
         }
 
         // The serving bridge: one core `serving` handler that

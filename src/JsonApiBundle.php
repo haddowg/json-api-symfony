@@ -415,7 +415,7 @@ final class JsonApiBundle extends AbstractBundle
                     ->defaultNull()
                 ->end()
                 ->integerNode('max_url_length')
-                    ->info('The longest path and query, in characters, a read sends its owner. Longer id lists are split across reads. Default 6144.')
+                    ->info('The longest URL, in characters and the owner\'s base URI included, a read sends its owner. Longer id lists are split across reads. Default 6144.')
                     ->defaultValue(\haddowg\JsonApiBundle\DataProvider\RemoteDataProvider::DEFAULT_MAX_URL_LENGTH)
                     ->min(256)
                 ->end()
@@ -1761,7 +1761,8 @@ final class JsonApiBundle extends AbstractBundle
         foreach ($serverNames as $name) {
             $builder->getDefinition(self::serverFactoryId($name))
                 ->setArgument('$remoteTypes', new \Symfony\Component\DependencyInjection\Reference(\haddowg\JsonApiBundle\Federation\RemoteTypeRegistry::class))
-                ->setArgument('$providers', new \Symfony\Component\DependencyInjection\Reference(\haddowg\JsonApiBundle\DataProvider\DataProviderRegistry::class));
+                ->setArgument('$providers', new \Symfony\Component\DependencyInjection\Reference(\haddowg\JsonApiBundle\DataProvider\DataProviderRegistry::class))
+                ->setArgument('$readableRows', new \Symfony\Component\DependencyInjection\Reference(\haddowg\JsonApiBundle\Security\ReadableRows::class));
         }
 
         $builder->getDefinition(\haddowg\JsonApiBundle\Server\ServableResourceWarmer::class)
@@ -1794,6 +1795,7 @@ final class JsonApiBundle extends AbstractBundle
                 '$logger' => service('logger')->nullOnInvalid(),
                 '$maxUrlLength' => \is_int($federation['max_url_length'] ?? null) ? $federation['max_url_length'] : \haddowg\JsonApiBundle\DataProvider\RemoteDataProvider::DEFAULT_MAX_URL_LENGTH,
                 '$maxPartitions' => \is_int($federation['max_partitions'] ?? null) ? $federation['max_partitions'] : \haddowg\JsonApiBundle\DataProvider\RemoteDataProvider::DEFAULT_MAX_PARTITIONS,
+                '$ownerBaseUris' => self::ownerBaseUris($federation),
             ])
             // Ahead of every application provider: it claims only the request's server's
             // remote types, which a local provider may serve on another server.
@@ -1806,6 +1808,25 @@ final class JsonApiBundle extends AbstractBundle
                 service(\haddowg\JsonApiBundle\DataProvider\RemoteDataProvider::class),
             ])
             ->tag('kernel.event_listener', ['event' => 'kernel.request', 'method' => 'onKernelRequest', 'priority' => 64]);
+    }
+
+    /**
+     * Each HTTP owner's base URI, which the remote provider counts in the URL limit.
+     *
+     * @param array<string, mixed> $federation
+     *
+     * @return array<string, string>
+     */
+    private static function ownerBaseUris(array $federation): array
+    {
+        $uris = [];
+        foreach (\is_array($federation['owners'] ?? null) ? $federation['owners'] : [] as $name => $owner) {
+            if (\is_array($owner) && \is_string($owner['base_uri'] ?? null)) {
+                $uris[(string) $name] = $owner['base_uri'];
+            }
+        }
+
+        return $uris;
     }
 
     /**
