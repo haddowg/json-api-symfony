@@ -9,8 +9,9 @@ namespace haddowg\JsonApiBundle\DataProvider;
  * one relation and returns what the walk descends into next.
  *
  * A step that may read through a {@see DefersBatchesInterface} provider runs in a fiber, so
- * a {@see Deferred} it waits on pauses it. Every other step runs as a plain call.
- * {@see settle()} then settles every provider a paused step waits on, resumes the steps
+ * a {@see Deferred} it waits on pauses it. Every other step runs as a plain call. After each
+ * step, every provider a paused step waits on that {@see ProgressesDeferredInterface} moves
+ * its reads along. {@see settle()} then settles every provider a paused step waits on, resumes the steps
  * until they finish, and returns every step's result in the order the steps started, so the
  * walk descends into the whole level below at once.
  *
@@ -52,6 +53,7 @@ final class IncludeLevelRun
         $order = $this->started++;
         if (!$defers) {
             $this->finished[$order] = $step();
+            $this->progress();
 
             return;
         }
@@ -67,6 +69,7 @@ final class IncludeLevelRun
         } else {
             $this->waiting[$order] = ['fiber' => $fiber, 'waitsOn' => self::deferred($suspended)];
         }
+        $this->progress();
     }
 
     /**
@@ -113,6 +116,24 @@ final class IncludeLevelRun
         }
 
         return $next;
+    }
+
+    /**
+     * Moves along the reads the paused steps wait on, for each provider that can do so
+     * without waiting, so they progress while the next step runs.
+     */
+    private function progress(): void
+    {
+        $providers = [];
+        foreach ($this->waiting as $entry) {
+            $provider = $entry['waitsOn']->provider();
+            if ($provider instanceof ProgressesDeferredInterface && !$entry['waitsOn']->isSettled()) {
+                $providers[\spl_object_id($provider)] = $provider;
+            }
+        }
+        foreach ($providers as $provider) {
+            $provider->progressDeferred();
+        }
     }
 
     /**

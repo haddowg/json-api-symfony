@@ -24,4 +24,11 @@ final class Lead
     ) {
         $this->sourceCampaign = $campaign;
     }
+
+    public function getAgent(): ?Agent
+    {
+        SlowLocalWork::run();
+
+        return $this->agent;
+    }
 }

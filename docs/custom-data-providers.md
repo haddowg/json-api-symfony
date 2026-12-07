@@ -430,7 +430,13 @@ then descends into the level below with the other steps' targets. Anywhere else,
 deferred you queued, or `wait()` throws a `\LogicException`. A read that suspends its fiber
 any other way is refused with a `\LogicException`.
 
-The bundle's [remote provider](#remote-types) implements the interface. Steps over a type
+A provider whose queued work is already under way, such as requests it starts as it queues
+them, can also implement
+[`ProgressesDeferredInterface`](../src/DataProvider/ProgressesDeferredInterface.php). While a
+step waits on it, the batcher calls its `progressDeferred()` after every step of the level,
+so the work moves along during the level's other steps. It must return without waiting.
+
+The bundle's [remote provider](#remote-types) implements both interfaces. Steps over a type
 whose provider doesn't run as plain calls, never in a fiber.
 
 ### Batching a relation into a type you serve

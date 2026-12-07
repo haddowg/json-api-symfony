@@ -1873,7 +1873,8 @@ final class JsonApiBundle extends AbstractBundle
                 throw new \LogicException('json_api.federation.owners sends reads over HTTP, which needs symfony/http-client. Require symfony/http-client, or serve the owners in process with a handler.');
             }
             $services->set('haddowg.json_api.federation.http_transport', \haddowg\JsonApiBundle\Federation\HttpRemoteTransport::class)
-                ->args([$http, service('http_client')->nullOnInvalid()]);
+                ->args([$http, service('http_client')->nullOnInvalid()])
+                ->tag('kernel.reset', ['method' => 'reset']);
             foreach (\array_keys($http) as $name) {
                 $routes[$name] = service('haddowg.json_api.federation.http_transport');
             }

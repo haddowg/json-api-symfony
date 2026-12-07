@@ -21,7 +21,8 @@ use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
  * Serves local {@see LeadResource} leads from the in-memory provider. Each lead relates
  * to `campaigns`, which the `crm` owner serves, and to `invoices`, which the `billing`
  * owner serves, and to a local agent holding an invoice. Every read goes through the
- * {@see RecordingOwnersTransport}.
+ * {@see RecordingOwnersTransport}, or in the `http` environment over HTTP to the owners
+ * at `OWNER_CRM_URI` and `OWNER_BILLING_URI`.
  */
 final class FederatedLeadsTestKernel extends Kernel
 {
@@ -98,7 +99,12 @@ final class FederatedLeadsTestKernel extends Kernel
             'version' => '1.1',
             'federation' => [
                 'remote_types' => ['default' => [__DIR__ . '/remote']],
-                'transport' => RecordingOwnersTransport::class,
+                ...($this->environment === 'http'
+                    ? ['owners' => [
+                        'crm' => ['base_uri' => '%env(OWNER_CRM_URI)%'],
+                        'billing' => ['base_uri' => '%env(OWNER_BILLING_URI)%'],
+                    ]]
+                    : ['transport' => RecordingOwnersTransport::class]),
             ],
         ]);
 

@@ -116,6 +116,7 @@ decision, then 1–3 sentences of *why*).
 
 ```bash
 composer test       # PHPUnit (attributes only, no annotations)
+vendor/bin/phpunit --group sockets  # federation timings over real sockets, left out of composer test
 composer phpstan    # PHPStan level 9, then the hook fixtures at PHPStan's defaults
 composer cs-check   # PHP-CS-Fixer, PER-CS 2.0
 ```

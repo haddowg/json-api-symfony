@@ -29,6 +29,7 @@ use haddowg\JsonApi\Resource\Field\RelationInterface;
 use haddowg\JsonApi\Server\Server;
 use haddowg\JsonApiBundle\Federation\FederationContextHolder;
 use haddowg\JsonApiBundle\Federation\RemoteTypeRegistry;
+use haddowg\JsonApiBundle\Federation\StartsRemoteReadsInterface;
 use haddowg\JsonApiBundle\Server\ServerProvider;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\Service\ResetInterface;
@@ -62,9 +63,12 @@ use Symfony\Contracts\Service\ResetInterface;
  * read with, and answers a later lookup by id that needs no more fields, until
  * {@see reset()}.
  *
- * Every read is queued and goes out when the provider settles ({@see DefersBatchesInterface}).
- * Outside an include level that is at once. In a step of an include level it is once every
- * step has started, so the level's reads to every owner go to the transport in one call.
+ * Every read is queued and its answer taken when the provider settles
+ * ({@see DefersBatchesInterface}). Outside an include level that is at once. In a step of an
+ * include level it is once every step has started, so the level's reads to every owner go to
+ * the transport in one call. A transport that {@see StartsRemoteReadsInterface starts reads}
+ * starts each one as it is queued, and {@see progressDeferred()} moves them along between the
+ * level's steps, so they are in flight while the level's local reads run.
  *
  * One provider registry serves every server, so it claims a type only when the request's
  * server registers that type as remote. Outside a request it claims a type that is remote
@@ -72,7 +76,7 @@ use Symfony\Contracts\Service\ResetInterface;
  *
  * @extends AbstractDataProvider<RemoteResourceObject>
  */
-final class RemoteDataProvider extends AbstractDataProvider implements FetchesByIdsInterface, AdmitsIdsInterface, ReadsByForeignKeyInterface, DefersBatchesInterface, ResetInterface
+final class RemoteDataProvider extends AbstractDataProvider implements FetchesByIdsInterface, AdmitsIdsInterface, ReadsByForeignKeyInterface, ProgressesDeferredInterface, ResetInterface
 {
     public const int DEFAULT_MAX_URL_LENGTH = 6144;
 
@@ -159,6 +163,13 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
                 $answers[] = $document->request === $request ? $document : new RemoteDocument($request, $document->status, $document->body);
             }
             $entry['deferred']->resolve($answers);
+        }
+    }
+
+    public function progressDeferred(): void
+    {
+        if ($this->queued !== [] && $this->transport instanceof StartsRemoteReadsInterface) {
+            $this->transport->progress();
         }
     }
 
@@ -756,8 +767,9 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
     }
 
     /**
-     * The owners' answers to `$requests`, in order. The reads are queued, and go out when
-     * the provider settles: at once, or with the rest of an include level's reads.
+     * The owners' answers to `$requests`, in order. The reads are queued, started when the
+     * transport can start them, and answered when the provider settles: at once, or with
+     * the rest of an include level's reads.
      *
      * @param list<RemoteRequest> $requests
      *
@@ -768,6 +780,9 @@ final class RemoteDataProvider extends AbstractDataProvider implements FetchesBy
         /** @var Deferred<list<RemoteDocument>> $deferred */
         $deferred = new Deferred($this);
         $this->queued[] = ['requests' => $requests, 'deferred' => $deferred];
+        if ($this->transport instanceof StartsRemoteReadsInterface && $requests !== []) {
+            $this->transport->start($requests);
+        }
 
         return $deferred->wait();
     }
