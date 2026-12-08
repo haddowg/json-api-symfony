@@ -462,12 +462,16 @@ final class RelatedIncludeBatcher
             return null;
         }
 
+        // The window covers every parent whose linkage renders, so a parent it left out
+        // renders links only and needs nothing loaded.
         $targets = [];
+        $windowed = false;
         foreach ($entities as $entity) {
             $linkage = $this->windowed->linkageForRelationship($entity, $relation, $request);
             if ($linkage === null) {
-                return null;
+                continue;
             }
+            $windowed = true;
 
             if (\is_iterable($linkage->data)) {
                 foreach ($linkage->data as $member) {
@@ -476,6 +480,10 @@ final class RelatedIncludeBatcher
                     }
                 }
             }
+        }
+
+        if (!$windowed) {
+            return null;
         }
 
         $targets = $this->unique($targets);

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace haddowg\JsonApiBundle\Tests\Functional\App\ComputedLoad;
 
+use haddowg\JsonApi\Pagination\PagePaginator;
 use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\BelongsTo;
 use haddowg\JsonApi\Resource\Field\HasMany;
@@ -33,6 +34,10 @@ final class ClFolderResource extends AbstractResource
 
                     return $folder instanceof ClFolder ? $folder->imports : [];
                 })
+                ->readOnly(),
+            // A plain lazy association: its linkage renders once the collection is loaded.
+            HasMany::make('imports', 'cl-imports')
+                ->paginate(PagePaginator::make()->withDefaultPerPage(1))
                 ->readOnly(),
             BelongsTo::make('owner', 'cl-users')
                 ->extractUsing(function (mixed $folder): ?object {

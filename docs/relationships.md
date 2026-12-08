@@ -698,16 +698,16 @@ leaves nothing stored.
   reserved query family is safe.
 
 The window only fires for a relationship whose linkage **`data` actually renders** in
-this document: a relation that is `?include`d at the primary level
-(default-includes honoured) **or** one that renders data unconditionally (`withData()`).
-A **lazy, links-only, not-included** to-many (the default — it renders convention links
-without forcing a fetch, see [Load-state-aware linkage](#load-state-aware-linkage)) is
-**not windowed**: addressing it with a `relatedQuery` sort/filter does **not** apply the
-criteria and does **not** force a fetch — it renders links-only exactly as the lazy
-default intends. To window and filter such a relation, `?include` it (or declare it
-`withData()`). A computed (`extractUsing()`) to-many is windowed wherever its linkage
-`data` renders, since its value comes from its closure rather than storage: a lazy one
-whose data renders on the page is sorted, filtered and paged like an included one. An
+this document, decided per parent exactly as the include walk decides it: a relation
+that is `?include`d at the primary level (default-includes honoured), one that renders
+data unconditionally (`withData()`), or a lazy one whose value is already loaded, such as
+a Doctrine collection something initialised, any in-memory model, or a computed
+(`extractUsing()`) relation. A **lazy, links-only, not-included** to-many (the default:
+it renders convention links without forcing a fetch, see
+[Load-state-aware linkage](#load-state-aware-linkage)) is **not windowed**: addressing it
+with a `relatedQuery` sort/filter does **not** apply the criteria and does **not** force a
+fetch. It renders links-only exactly as the lazy default intends. To window and filter
+such a relation, `?include` it (or declare it `withData()`). An
 unknown sort/filter **key** still `400`s either way — addressing a
 relationship the request does not render is not a way to slip a typo through. The
 relationship **count** is unaffected: a `?withCount` of a not-included, filtered to-many

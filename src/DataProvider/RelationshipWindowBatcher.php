@@ -26,14 +26,13 @@ use haddowg\JsonApiBundle\Serializer\WindowedRelationshipResult;
 use haddowg\JsonApiBundle\Server\TypeMetadataResolver;
 
 /**
- * Windows every to-many relation whose linkage DATA renders for the request — a
- * relation included at the primary level (default-includes honoured) or one that
- * renders data unconditionally (`withData()`) — of a fetched page of parents to
+ * Windows every to-many relation whose linkage DATA renders for the request (a
+ * relation included at the primary level, default-includes honoured, or one whose
+ * linkage renders anyway, as the include walk decides) of a fetched page of parents to
  * PAGE 1 of the set the Relationship Queries profile's per-relationship sort/filter
- * orders, under the negotiated profile. A lazy, links-only,
- * not-included to-many is left untouched: windowing it would waste a fetch and leak
- * the filtered linkage the lazy default omits (see
- * {@see windowableRelations()}). It is the include/linkage twin of the
+ * orders, under the negotiated profile. A lazy to-many that renders links only is left
+ * untouched: windowing it would waste a fetch and leak the filtered linkage the lazy
+ * default omits (see {@see windowableRelations()}). It is the include/linkage twin of the
  * related-collection ENDPOINT: where the endpoint reads the request's plain
  * `?sort`/`?filter`, this reads the `relatedQuery[<path>][sort|filter]` the profile
  * carries from the primary request, addressing the relationship by its include path
@@ -158,7 +157,8 @@ final class RelationshipWindowBatcher
         // the storage load-state predicate to "loaded" so core's shouldDeferLinkage() stops
         // deferring and renders the filtered linkage the lazy default omits. Resolved off the
         // non-empty page's first parent as the representative, mirroring RelatedIncludeBatcher.
-        $relations = $this->windowableRelations($server, $type, $allRelations, $parents[0], $request);
+        $windowable = $this->windowableRelations($server, $type, $allRelations, $parents, $request);
+        $relations = \array_column($windowable, 'relation');
 
         // A to-many that is addressed by a relatedQuery sort/filter but NOT windowed (it
         // renders links-only this request) must STILL reject an unknown sort/filter KEY
@@ -194,8 +194,8 @@ final class RelationshipWindowBatcher
         // column write would leak, and on Doctrine flip the load-state to "loaded").
         $pages = [];
         $linkages = [];
-        foreach ($relations as $relation) {
-            foreach ($this->windowRelationOverPage($server, $type, $parents, $relation, $request, $snapshots) as $objectId => $window) {
+        foreach ($windowable as ['relation' => $relation, 'parents' => $rendering]) {
+            foreach ($this->windowRelationOverPage($server, $type, $rendering, $relation, $request, $snapshots) as $objectId => $window) {
                 if ($window['page'] !== null) {
                     $pages[$objectId][$relation->name()] = $window['page'];
                 }
@@ -559,35 +559,35 @@ final class RelationshipWindowBatcher
      * vocabulary) and a to-one are excluded; the related/relationship endpoints still
      * serve them directly.
      *
-     * A to-many's data renders for this request when it is INCLUDED at the primary
-     * level (`isIncludedRelationship('', name, defaults)` — honouring default-includes)
-     * OR it renders data UNCONDITIONALLY (`emitsDataOnlyWhenLoaded() === false`, the
-     * `withData()` opt-out). A lazy, links-only, not-included to-many is excluded: windowing it
-     * would write page 1 onto the parent property,
-     * flipping the storage load-state predicate to "loaded" — so core's
-     * {@see \haddowg\JsonApi\Resource\Field\AbstractRelationValue::shouldDeferLinkage()} stops
-     * deferring and the relationship leaks the filtered linkage the lazy default omits,
-     * for a relation the client never included; gating the window closes that leak (and
-     * the wasted fetch) while leaving links-only rendering intact. The COUNT path
-     * ({@see RelationCountBatcher}) is unaffected — a filtered `?withCount` on a
+     * A to-many's data renders for this request on every parent when it is INCLUDED at
+     * the primary level (`isIncludedRelationship('', name, defaults)`, honouring
+     * default-includes). Otherwise, when the sparse fieldset keeps it, it renders on the
+     * parents the include walk renders its linkage for
+     * ({@see RelatedReadRouter::rendersLinkageData()}): every parent for a `withData()`
+     * relation, and for a lazy one the parents whose value storage already holds (an
+     * initialised Doctrine collection, any in-memory model) or a computed one. Only those
+     * parents are windowed, so a links-only relationship stays links-only and loads nothing.
+     * The window and the include walk thereby agree on what renders. The COUNT path
+     * ({@see RelationCountBatcher}) is unaffected: a filtered `?withCount` on a
      * not-included to-many still counts the filtered set without loading.
      *
-     * Includes are resolved off `$representative` (the page's first parent), mirroring
+     * Includes are resolved off the page's first parent, mirroring
      * {@see RelatedIncludeBatcher}: `getDefaultIncludedRelationships()` is a type-level
-     * declaration, so the representative suffices for the per-type default cascade.
+     * declaration, so one parent suffices for the per-type default cascade.
      *
      * @param list<RelationInterface> $allRelations
+     * @param list<object>            $parents
      *
-     * @return list<RelationInterface>
+     * @return list<array{relation: RelationInterface, parents: list<object>}>
      */
     private function windowableRelations(
         Server $server,
         string $type,
         array $allRelations,
-        object $representative,
+        array $parents,
         JsonApiRequestInterface $request,
     ): array {
-        $defaults = \array_flip($server->serializerFor($type)->getDefaultIncludedRelationships($representative));
+        $defaults = \array_flip($server->serializerFor($type)->getDefaultIncludedRelationships($parents[0]));
 
         $relations = [];
         foreach ($allRelations as $relation) {
@@ -601,22 +601,26 @@ final class RelationshipWindowBatcher
                 continue;
             }
 
-            // Window only when this to-many's linkage data renders for the request: included at
-            // the primary level (default-includes honoured), or withData and kept by the sparse
-            // fieldset. An included relation is windowed whatever the fieldset, since its page
-            // decides the included members. A computed relation's value comes from its
-            // closure, not storage, so it is windowed wherever its data renders, as the
-            // include walk decides.
-            $rendersData = !$relation->emitsDataOnlyWhenLoaded()
-                || ($this->router->isComputed($relation) && $this->router->rendersLinkageData($server, $representative, $relation));
-            if (
-                !$request->isIncludedRelationship('', $relation->name(), $defaults)
-                && (!$rendersData || !self::inFieldset($request, $type, $relation))
-            ) {
+            // An included relation is windowed whatever the fieldset, since its page decides
+            // the included members.
+            if ($request->isIncludedRelationship('', $relation->name(), $defaults)) {
+                $relations[] = ['relation' => $relation, 'parents' => $parents];
+
                 continue;
             }
 
-            $relations[] = $relation;
+            if (!self::inFieldset($request, $type, $relation)) {
+                continue;
+            }
+
+            // Otherwise only the parents whose linkage data renders, as the include walk decides.
+            $rendering = \array_values(\array_filter(
+                $parents,
+                fn(object $parent): bool => $this->router->rendersLinkageData($server, $parent, $relation),
+            ));
+            if ($rendering !== []) {
+                $relations[] = ['relation' => $relation, 'parents' => $rendering];
+            }
         }
 
         return $relations;

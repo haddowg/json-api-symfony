@@ -7,6 +7,7 @@ namespace haddowg\JsonApiBundle\Tests\Functional;
 use haddowg\JsonApi\Schema\Profile\CountableProfile;
 use haddowg\JsonApi\Schema\Profile\RelationshipQueriesProfile;
 use haddowg\JsonApiBundle\Tests\Functional\App\ComputedLoad\ClCalls;
+use haddowg\JsonApiBundle\Tests\Functional\App\ComputedLoad\PreloadFolderImportsExtension;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
 
@@ -31,6 +32,48 @@ abstract class ComputedLoadConformanceTestCase extends JsonApiFunctionalTestCase
     {
         parent::tearDown();
         ClCalls::reset();
+    }
+
+    #[Test]
+    #[Group('spec:fetching-sorting')]
+    public function aRelationshipQueriesWindowSortsFiltersAndPagesALazyToManyWhoseLinkageRenders(): void
+    {
+        // The relation pages one member at a time, so each window is the first member of the
+        // sorted or filtered set.
+        self::assertSame(
+            ['1' => ['1'], '2' => ['2'], '3' => ['3']],
+            $this->folderImports('/cl-folders?fields[cl-folders]=imports'),
+        );
+        self::assertSame(
+            ['1' => ['4'], '2' => ['5'], '3' => ['6']],
+            $this->folderImports('/cl-folders?fields[cl-folders]=imports&relatedQuery[imports][sort]=-name'),
+        );
+        self::assertSame(
+            ['1' => ['4'], '2' => [], '3' => []],
+            $this->folderImports('/cl-folders?fields[cl-folders]=imports&relatedQuery[imports][filter][name]=Import%204'),
+        );
+    }
+
+    /**
+     * Each folder's `imports` linkage ids, with the collection loaded so its linkage renders.
+     *
+     * @return array<string, list<string>>
+     */
+    protected function folderImports(string $path): array
+    {
+        PreloadFolderImportsExtension::$enabled = true;
+        try {
+            $document = $this->document($path);
+        } finally {
+            PreloadFolderImportsExtension::$enabled = false;
+        }
+
+        $imports = [];
+        foreach ($this->dataOf($document) as $resource) {
+            $imports[$this->idOf($resource)] = $this->memberIds($this->at($resource, 'relationships', 'imports', 'data'));
+        }
+
+        return $imports;
     }
 
     #[Test]
@@ -301,7 +344,7 @@ abstract class ComputedLoadConformanceTestCase extends JsonApiFunctionalTestCase
         self::assertSame(6, ClCalls::of('badge'));
     }
 
-    private function idOf(mixed $resource): string
+    protected function idOf(mixed $resource): string
     {
         $id = $this->at($resource, 'id');
         self::assertIsString($id);

@@ -8,6 +8,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
 use haddowg\JsonApiBundle\Tests\Functional\App\ComputedLoad\ClDoctrineTestKernel;
 use haddowg\JsonApiBundle\Tests\Functional\App\ComputedLoad\ClFixtures;
+use haddowg\JsonApiBundle\Tests\Functional\App\ComputedLoad\PreloadFolderImportsExtension;
 use haddowg\JsonApiBundle\Tests\Functional\App\QueryCountingLogger;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
@@ -127,6 +128,48 @@ final class DoctrineComputedLoadTest extends ComputedLoadConformanceTestCase
         $this->assertQueries('/cl-imports?fields[cl-imports]=pagedReviewers&relatedQuery[pagedReviewers][page][size]=1', ['cl_import' => 1]);
         $this->assertQueries('/cl-imports?fields[cl-imports]=pagedReviewers&relatedQuery[pagedReviewers][sort]=-name', ['cl_import' => 1, 'cl_user' => 1]);
         $this->assertQueries('/cl-imports?include=pagedReviewers&fields[cl-imports]=pagedReviewers&relatedQuery[pagedReviewers][page][size]=1', ['cl_import' => 1, 'cl_user' => 1]);
+    }
+
+    #[Test]
+    #[Group('spec:resource-linkage')]
+    public function aLazyToManyThatRendersLinksOnlyIgnoresItsRelatedQuery(): void
+    {
+        // Nothing loaded the collections, so the linkage stays links only and loads nothing.
+        $statements = $this->assertQueries('/cl-folders?fields[cl-folders]=imports&relatedQuery[imports][sort]=-name', ['cl_folder' => 1]);
+        self::assertCount(1, $statements);
+
+        foreach ($this->dataOf($this->document('/cl-folders?fields[cl-folders]=imports&relatedQuery[imports][sort]=-name')) as $resource) {
+            $relationship = $this->at($resource, 'relationships', 'imports');
+            self::assertIsArray($relationship);
+            self::assertArrayNotHasKey('data', $relationship);
+        }
+    }
+
+    #[Test]
+    #[Group('spec:resource-linkage')]
+    public function windowingALoadedCollectionRunsNoMoreQueriesThanRenderingItsFirstPage(): void
+    {
+        $plain = $this->countQueries('/cl-folders?fields[cl-folders]=imports');
+
+        self::assertSame($plain, $this->countQueries('/cl-folders?fields[cl-folders]=imports&relatedQuery[imports][sort]=-name'));
+        self::assertSame($plain, $this->countQueries('/cl-folders?fields[cl-folders]=imports&relatedQuery[imports][filter][name]=Import%204'));
+    }
+
+    /**
+     * The queries `$path` runs with the folders' imports fetch-joined.
+     */
+    private function countQueries(string $path): int
+    {
+        $logger = $this->logger();
+        $logger->reset();
+        PreloadFolderImportsExtension::$enabled = true;
+        try {
+            $this->document($path);
+        } finally {
+            PreloadFolderImportsExtension::$enabled = false;
+        }
+
+        return $logger->queryCount();
     }
 
     #[Test]

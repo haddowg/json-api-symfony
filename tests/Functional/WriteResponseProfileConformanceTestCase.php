@@ -128,15 +128,14 @@ abstract class WriteResponseProfileConformanceTestCase extends JsonApiFunctional
     #[Group('spec:profiles')]
     #[Group('spec:fetching-filtering')]
     #[Group('spec:crud')]
-    public function aRelatedQueryFilterOnANotRenderedRelationshipDoesNotApplyToTheWriteResponse(): void
+    public function aRelatedQueryFilterOnALazyRelationshipAppliesToTheWriteResponseWhereItsLinkageRenders(): void
     {
         // `lazyComments` is a lazy, links-only-by-default to-many over the SEPARATE
-        // `featuredComments` column (article 1 features [1, 2]). It is NOT included and
-        // NOT `withData()`, so its data does not render this PATCH — the window must NOT
-        // fire, consistent with reads. A relatedQuery filter that
-        // would narrow it to comment 1 alone has NO effect: the relationship is never
-        // the filtered singleton, and no window pagination link mirroring the filter
-        // appears.
+        // `featuredComments` column (article 1 features [1, 2]), neither included nor
+        // `withData()`. The write response follows the read's rule: the window fires only
+        // where the linkage renders. On Doctrine it renders links only, so the filter has no
+        // effect. On the in-memory witness the linkage renders, so the filter narrows it to
+        // comment 1.
         $document = $this->profileWrite(
             '/articles/1?relatedQuery[lazyComments][filter][body]=' . \rawurlencode('First!'),
             'PATCH',
@@ -145,18 +144,10 @@ abstract class WriteResponseProfileConformanceTestCase extends JsonApiFunctional
 
         $relationshipObject = $this->relationshipObject($document['data'] ?? null, 'lazyComments');
 
-        // The window never fired: no relatedQuery-mirroring pagination link.
-        self::assertWindowDidNotFire($relationshipObject, 'body=First');
-
-        // The linkage is never the filtered singleton: either links-only (no data member
-        // at all, the Doctrine lazy default) or the full unfiltered membership (the
-        // in-memory witness) — but NOT [1] alone.
         if (\array_key_exists('data', $relationshipObject)) {
-            self::assertNotSame(
-                ['1'],
-                $this->linkageIds($document, 'lazyComments'),
-                'a not-rendered lazy to-many must not be windowed on a write response (no leak)',
-            );
+            self::assertSame(['1'], $this->linkageIds($document, 'lazyComments'));
+        } else {
+            self::assertWindowDidNotFire($relationshipObject, 'body=First');
         }
     }
 

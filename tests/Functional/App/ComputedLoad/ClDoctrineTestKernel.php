@@ -67,6 +67,7 @@ final class ClDoctrineTestKernel extends AbstractClKernel
 
         $services->set(ClLookup::class, DoctrineClLookup::class);
         $services->set(HiddenTeamsExtension::class);
+        $services->set(PreloadFolderImportsExtension::class);
 
         $services->set(QueryCountingLogger::class)->public();
         $services->set(DbalLoggingMiddleware::class)

@@ -11,6 +11,7 @@ use haddowg\JsonApi\Resource\Field\HasMany;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\MorphTo;
 use haddowg\JsonApi\Resource\Field\Str;
+use haddowg\JsonApi\Resource\Filter\Where;
 use haddowg\JsonApiBundle\Attribute\AsJsonApiResource;
 
 /**
@@ -29,13 +30,18 @@ final class ClImportResource extends AbstractResource
 
     public function __construct(private readonly ClLookup $lookup) {}
 
+    public function filters(): array
+    {
+        return [Where::make('name')];
+    }
+
     public function fields(): array
     {
         $name = static fn(mixed $import, mixed $related): array => ['name' => $related instanceof ClUser || $related instanceof ClTeam ? $related->name : null];
 
         return [
             Id::make(),
-            Str::make('name'),
+            Str::make('name')->sortable(),
             BelongsTo::make('creator', 'cl-users')
                 ->extractUsing(static function (mixed $import): ?object {
                     ClCalls::count('creator');
