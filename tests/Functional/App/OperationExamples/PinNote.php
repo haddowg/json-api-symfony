@@ -14,7 +14,7 @@ use haddowg\JsonApiBundle\Attribute\AsJsonApiAction;
  * Answers with the note, so its generated example is a `notes` document; the attribute
  * replaces it.
  */
-#[AsJsonApiAction(type: 'notes', path: 'pin', example: new OperationExample(responses: [200 => NoteExamples::PIN_RESPONSE]))]
+#[AsJsonApiAction(type: 'notes', path: 'pin', description: 'Pins a note, 100%%.', example: new OperationExample(responses: [200 => NoteExamples::PIN_RESPONSE]))]
 final class PinNote implements ActionHandlerInterface
 {
     public function handle(ActionContext $context): DataResponse

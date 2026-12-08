@@ -126,8 +126,8 @@ final class ResourceSecurityPass implements CompilerPassInterface
             unset($byServer[ServerProvider::DEFAULT_SERVER]);
 
             $container->getDefinition(ResourceSecurityRegistry::class)
-                ->setArgument('$expressions', $expressions)
-                ->setArgument('$servers', $byServer);
+                ->setArgument('$expressions', LiteralArguments::escape($container->getParameterBag(), $expressions))
+                ->setArgument('$servers', LiteralArguments::escape($container->getParameterBag(), $byServer));
         }
 
         if ($container->hasDefinition(ServableResourceWarmer::class)) {

@@ -640,6 +640,11 @@ JSON, so an empty array always renders as `[]`. `json_api.openapi.examples: fals
 generation off for every server, and a named server's own `openapi_examples` overrides
 it.
 
+Text in an attribute is used as written. A `%` needs no escaping, so an example link
+such as `?page%5Bnumber%5D=2` or a description saying `100%` comes out exactly as declared.
+The same holds for every string an `#[AsJsonApiResource]`, `#[AsJsonApiSerializer]` or
+`#[AsJsonApiAction]` declares, and for array keys.
+
 ### Describing types, operations & relationships
 
 Every documentable element has a **generated default description**, and every one of
