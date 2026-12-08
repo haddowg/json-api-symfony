@@ -332,7 +332,7 @@ for the vocabulary; this table documents only the Symfony mapping.
 | `UrlFormat` | `Url` | protocols default `['http','https']`; `requireTld: true` where the option exists (validator ≥ 7.1) |
 | `UuidFormat` | `Uuid` | restricted to the declared version (1–8); otherwise any version |
 | `IpFormat` | `Ip` | `version` → `Ip::V4` / `V6` / `ALL` |
-| `Pattern` / `SlugFormat` | `Regex` | wrapped in `~…~` delimiters, the `~` escaped |
+| `Pattern` / `SlugFormat` | `Regex` | wrapped as `~…~Du`, the `~` escaped, so `$` refuses a trailing newline and `.` counts characters, as ECMA-262 does |
 | `Each` | `All` | inner constraints translated recursively |
 | `Sequentially` | `Sequentially` | composition; inner constraints translated |
 | `AtLeastOneOf` | `AtLeastOneOf` | each alternative is one (possibly `Sequentially`-wrapped) constraint |

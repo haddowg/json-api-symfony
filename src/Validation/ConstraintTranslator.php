@@ -455,10 +455,15 @@ final class ConstraintTranslator
     /**
      * Wraps a core regex (an ECMA-262 source with no delimiters) as a PCRE
      * pattern, escaping the delimiter where it appears literally.
+     *
+     * `D` keeps `$` from matching before a trailing newline and `u` counts
+     * characters rather than bytes, as ECMA-262 with the `u` flag does. A value
+     * that isn't valid UTF-8 makes `preg_match()` return false, which the `Regex`
+     * validator reports as a violation.
      */
     private function delimit(string $regex): string
     {
-        return '~' . \str_replace('~', '\\~', $regex) . '~';
+        return '~' . \str_replace('~', '\\~', $regex) . '~Du';
     }
 
     /**

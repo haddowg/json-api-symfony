@@ -27,6 +27,7 @@ use haddowg\JsonApi\Resource\Constraint\MultipleOf;
 use haddowg\JsonApi\Resource\Constraint\NotIn;
 use haddowg\JsonApi\Resource\Constraint\Pattern;
 use haddowg\JsonApi\Resource\Constraint\Sequentially;
+use haddowg\JsonApi\Resource\Constraint\SlugFormat;
 use haddowg\JsonApi\Resource\Constraint\UlidFormat;
 use haddowg\JsonApi\Resource\Constraint\UniqueItems;
 use haddowg\JsonApi\Resource\Constraint\UrlFormat;
@@ -97,7 +98,7 @@ final class ConstraintTranslatorTest extends TestCase
         yield 'UuidFormat (v4) → Uuid v4' => [new UuidFormat(4), [new Uuid(versions: [4])]];
         yield 'IpFormat (any) → Ip all' => [new IpFormat(), [new Ip(version: Ip::ALL)]];
         yield 'IpFormat (v4) → Ip v4' => [new IpFormat(4), [new Ip(version: Ip::V4)]];
-        yield 'Pattern → delimited Regex' => [new Pattern('[a-z]+'), [new Regex(pattern: '~[a-z]+~')]];
+        yield 'Pattern → delimited Regex' => [new Pattern('[a-z]+'), [new Regex(pattern: '~[a-z]+~Du')]];
         yield 'Each → All of translated inner' => [new Each([new MinLength(2)]), [new All(constraints: [new Length(min: 2)])]];
     }
 
@@ -280,6 +281,30 @@ final class ConstraintTranslatorTest extends TestCase
         self::assertSame(0, $this->violations($sequentially, 'abcd')); // passes both
         self::assertSame(1, $this->violations($sequentially, 'ab'));   // fails minLength (stops there)
         self::assertSame(1, $this->violations($sequentially, 'ABCD')); // passes length, fails pattern
+    }
+
+    #[Test]
+    public function aPatternAnchorRefusesATrailingNewline(): void
+    {
+        // ECMA-262's `$` matches only at the end of input; PCRE's also matches before a
+        // final newline unless the pattern carries `D`.
+        self::assertSame(0, $this->violations(new Pattern('^[a-z]+$'), 'abc'));
+        self::assertSame(1, $this->violations(new Pattern('^[a-z]+$'), "abc\n"));
+        self::assertSame(1, $this->violations(new SlugFormat(), "my-slug\n"));
+        self::assertSame(1, $this->violations(new Pattern('^-?[0-9]+$'), "2024\n"));
+    }
+
+    #[Test]
+    public function aPatternCountsCharactersNotBytes(): void
+    {
+        self::assertSame(0, $this->violations(new Pattern('^.{3}$'), 'été'));
+        self::assertSame(1, $this->violations(new Pattern('^.{3}$'), 'étés'));
+    }
+
+    #[Test]
+    public function aValueThatIsNotValidUtf8FailsAPattern(): void
+    {
+        self::assertSame(1, $this->violations(new Pattern('^.+$'), "\xFF"));
     }
 
     #[Test]

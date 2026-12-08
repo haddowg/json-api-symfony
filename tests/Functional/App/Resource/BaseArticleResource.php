@@ -104,7 +104,7 @@ abstract class BaseArticleResource extends AbstractResource
             // hooks, so the children don't spread across separate columns.
             Map::make('address')->nullable()->fields(
                 Str::make('street')->required()->minLength(3),
-                Str::make('postcode')->required()->pattern('[0-9]{5}'),
+                Str::make('postcode')->required()->pattern('^[0-9]{5}$'),
             )->serializeUsing(static function (mixed $model): mixed {
                 // `?? null` also tolerates an uninitialised typed property on a freshly
                 // instantiated entity (no PHP "accessed before initialization" error).

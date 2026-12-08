@@ -225,6 +225,23 @@ abstract class ValidationConformanceTestCase extends JsonApiFunctionalTestCase
 
     #[Test]
     #[Group('spec:crud')]
+    public function aTrailingNewlineDoesNotSatisfyAnAnchoredAttributePattern(): void
+    {
+        // postcode's pattern is `^[0-9]{5}$`; under ECMA-262 `$` matches only at the
+        // end of the value, so "12345\n" is refused.
+        $response = $this->handle('/articles', 'POST', [
+            'data' => ['type' => 'articles', 'attributes' => [
+                'title' => 'A fine title', 'category' => 'news',
+                'address' => ['street' => '1 High Street', 'postcode' => "12345\n"],
+            ]],
+        ]);
+
+        self::assertSame(422, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame(['/data/attributes/address/postcode'], $this->pointers($response));
+    }
+
+    #[Test]
+    #[Group('spec:crud')]
     public function creatingWithATooShortNestedChildReturns422AtTheNestedPointer(): void
     {
         // The `street` child carries a minLength(3); a too-short value fails at its

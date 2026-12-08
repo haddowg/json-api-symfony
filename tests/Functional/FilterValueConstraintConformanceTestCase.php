@@ -120,6 +120,51 @@ abstract class FilterValueConstraintConformanceTestCase extends JsonApiFunctiona
 
     #[Test]
     #[Group('spec:fetching-filtering')]
+    #[Group('spec:errors')]
+    public function aTrailingNewlineDoesNotSatisfyAnAnchoredPattern(): void
+    {
+        // The documented pattern is ECMA-262, where `$` matches only at the end of
+        // the value, so a value followed by a newline is refused.
+        foreach (['byCategory' => 'news%0A', 'numericId' => '3%0A'] as $key => $value) {
+            $response = $this->handle('/articles?filter[' . $key . ']=' . $value);
+
+            self::assertSame(400, $response->getStatusCode(), (string) $response->getContent());
+
+            $error = $this->firstError($this->decode($response));
+            self::assertSame('FILTER_VALUE_INVALID', $error['code'] ?? null);
+            self::assertSame(['parameter' => 'filter[' . $key . ']'], $error['source'] ?? null);
+        }
+    }
+
+    #[Test]
+    #[Group('spec:fetching-filtering')]
+    public function aPatternCountsAMultibyteValueByCharacters(): void
+    {
+        // shortTitle allows one to three characters; "été" is three characters but
+        // five bytes. It matches no title, so the answer is an empty collection.
+        $document = $this->fetchDocument('/articles?filter[shortTitle]=%C3%A9t%C3%A9');
+
+        self::assertSame([], $this->ids($document));
+
+        $response = $this->handle('/articles?filter[shortTitle]=%C3%A9t%C3%A9s');
+        self::assertSame(400, $response->getStatusCode(), (string) $response->getContent());
+    }
+
+    #[Test]
+    #[Group('spec:fetching-filtering')]
+    #[Group('spec:errors')]
+    public function aValueThatIsNotValidUtf8FailsAPatternConstrainedFilter(): void
+    {
+        $response = $this->handle('/articles?filter[shortTitle]=%FF');
+
+        self::assertSame(400, $response->getStatusCode(), (string) $response->getContent());
+
+        $error = $this->firstError($this->decode($response));
+        self::assertSame('FILTER_VALUE_INVALID', $error['code'] ?? null);
+    }
+
+    #[Test]
+    #[Group('spec:fetching-filtering')]
     public function anUnconstrainedFilterIsUnaffected(): void
     {
         // titleContains carries no constraints: any value passes, exactly as today.
