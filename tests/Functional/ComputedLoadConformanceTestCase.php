@@ -34,6 +34,39 @@ abstract class ComputedLoadConformanceTestCase extends JsonApiFunctionalTestCase
     }
 
     #[Test]
+    #[Group('spec:fetching-sorting')]
+    public function theRelatedEndpointSortsAndFiltersAComputedRelation(): void
+    {
+        self::assertSame(['3', '2'], $this->memberIds($this->at($this->document('/cl-imports/1/reviewers?sort=-name'), 'data')));
+        self::assertSame(['2', '3'], $this->memberIds($this->at($this->document('/cl-imports/1/reviewers?sort=name'), 'data')));
+        self::assertSame(['3'], $this->memberIds($this->at($this->document('/cl-imports/1/reviewers?filter[name]=User%203'), 'data')));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-sorting')]
+    public function aRelationshipQueriesWindowSortsAndFiltersAComputedRelation(): void
+    {
+        $sorted = $this->document('/cl-imports?fields[cl-imports]=reviewers&relatedQuery[reviewers][sort]=-name');
+        self::assertSame(
+            ['1' => ['3', '2'], '2' => ['4', '3'], '3' => ['5'], '4' => [], '5' => ['1'], '6' => ['6', '2']],
+            \array_map($this->memberIds(...), $this->linkageOf($sorted, 'reviewers')),
+        );
+
+        $filtered = $this->document('/cl-imports?fields[cl-imports]=reviewers&relatedQuery[reviewers][filter][name]=User%203');
+        self::assertSame(
+            ['1' => ['3'], '2' => ['3'], '3' => [], '4' => [], '5' => [], '6' => []],
+            \array_map($this->memberIds(...), $this->linkageOf($filtered, 'reviewers')),
+        );
+
+        // A paginated relation sorts before its first page is cut.
+        $paged = $this->document('/cl-imports?fields[cl-imports]=pagedReviewers&relatedQuery[pagedReviewers][sort]=-name');
+        self::assertSame(
+            ['1' => ['3'], '2' => ['4'], '3' => ['5'], '4' => [], '5' => ['1'], '6' => ['6']],
+            \array_map($this->memberIds(...), $this->linkageOf($paged, 'pagedReviewers')),
+        );
+    }
+
+    #[Test]
     #[Group('spec:resource-linkage')]
     public function aComputedToOneRendersTheIdentifierMetaOfEachTarget(): void
     {

@@ -604,10 +604,14 @@ final class RelationshipWindowBatcher
             // Window only when this to-many's linkage data renders for the request: included at
             // the primary level (default-includes honoured), or withData and kept by the sparse
             // fieldset. An included relation is windowed whatever the fieldset, since its page
-            // decides the included members.
+            // decides the included members. A computed relation's value comes from its
+            // closure, not storage, so it is windowed wherever its data renders, as the
+            // include walk decides.
+            $rendersData = !$relation->emitsDataOnlyWhenLoaded()
+                || ($this->router->isComputed($relation) && $this->router->rendersLinkageData($server, $representative, $relation));
             if (
                 !$request->isIncludedRelationship('', $relation->name(), $defaults)
-                && ($relation->emitsDataOnlyWhenLoaded() || !self::inFieldset($request, $type, $relation))
+                && (!$rendersData || !self::inFieldset($request, $type, $relation))
             ) {
                 continue;
             }

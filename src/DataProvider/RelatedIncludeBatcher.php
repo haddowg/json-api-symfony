@@ -23,7 +23,6 @@ use haddowg\JsonApi\Serializer\IncludeControlsInterface;
 use haddowg\JsonApi\Serializer\RelationshipLinkageInterface;
 use haddowg\JsonApi\Serializer\SerializerInterface;
 use haddowg\JsonApi\Server\Server;
-use haddowg\JsonApiBundle\Serializer\ProviderReadLoadState;
 use haddowg\JsonApiBundle\Serializer\WindowedRelationshipLinkage;
 use haddowg\JsonApiBundle\Serializer\WindowedRelationshipPagination;
 use haddowg\JsonApiBundle\Server\ServerProvider;
@@ -1197,16 +1196,7 @@ final class RelatedIncludeBatcher
      */
     private function rendersLinkageData(Server $server, object $entity, RelationInterface $relation): bool
     {
-        if (!$relation->emitsDataOnlyWhenLoaded() || !$relation->includesLinks()) {
-            return true;
-        }
-
-        // No endpoint to link to leaves the relationship nothing to render but data.
-        if (!$relation->exposesRelatedEndpoint() && !$relation->exposesRelationshipEndpoint()) {
-            return true;
-        }
-
-        return $this->isLoadedOnModel($server, $entity, $relation);
+        return $this->router->rendersLinkageData($server, $entity, $relation);
     }
 
     /**
@@ -1225,19 +1215,7 @@ final class RelatedIncludeBatcher
      */
     private function isLoadedOnModel(Server $server, object $entity, RelationInterface $relation): bool
     {
-        $loadState = $server->relationshipLoadState();
-
-        // The model never holds a relation read through a foreign key, so it renders lazily
-        // wherever a load state reports what storage loaded.
-        if ($loadState !== null && $this->router->readsByForeignKey($relation)) {
-            return false;
-        }
-
-        if ($loadState instanceof ProviderReadLoadState) {
-            return $loadState->isLoadedOnModel($entity, $relation);
-        }
-
-        return $loadState === null || $loadState->isRelationshipLoaded($entity, $relation);
+        return $this->router->isLoadedOnModel($server, $entity, $relation);
     }
 
     private function isScoped(RelationInterface $relation): bool

@@ -29,6 +29,7 @@ use haddowg\JsonApi\Resource\Sort\RelationSorts;
 use haddowg\JsonApi\Schema\Relationship\IdentifiedMember;
 use haddowg\JsonApi\Serializer\SerializerInterface;
 use haddowg\JsonApi\Server\Server;
+use haddowg\JsonApiBundle\Serializer\ProviderReadLoadState;
 use Symfony\Contracts\Service\ResetInterface;
 
 /**
@@ -1753,6 +1754,47 @@ final class RelatedReadRouter implements ResetInterface
         }
 
         return false;
+    }
+
+    /**
+     * Whether core renders `data` for `$relation` on `$entity` when it is not included.
+     * Mirrors core's deferral: only a lazy relation with links to render, whose
+     * load-state predicate reports it unloaded, renders links only.
+     */
+    public function rendersLinkageData(Server $server, object $entity, RelationInterface $relation): bool
+    {
+        if (!$relation->emitsDataOnlyWhenLoaded() || !$relation->includesLinks()) {
+            return true;
+        }
+
+        // No endpoint to link to leaves the relationship nothing to render but data.
+        if (!$relation->exposesRelatedEndpoint() && !$relation->exposesRelationshipEndpoint()) {
+            return true;
+        }
+
+        return $this->isLoadedOnModel($server, $entity, $relation);
+    }
+
+    /**
+     * Whether the model already holds `$relation`'s value on `$entity`, as storage
+     * reports it. With no load state wired every relation counts as loaded, so a store
+     * whose models hold their relations in memory is never batched for linkage.
+     */
+    public function isLoadedOnModel(Server $server, object $entity, RelationInterface $relation): bool
+    {
+        $loadState = $server->relationshipLoadState();
+
+        // The model never holds a relation read through a foreign key, so it renders lazily
+        // wherever a load state reports what storage loaded.
+        if ($loadState !== null && $this->readsByForeignKey($relation)) {
+            return false;
+        }
+
+        if ($loadState instanceof ProviderReadLoadState) {
+            return $loadState->isLoadedOnModel($entity, $relation);
+        }
+
+        return $loadState === null || $loadState->isRelationshipLoaded($entity, $relation);
     }
 
     /**

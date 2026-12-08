@@ -122,8 +122,10 @@ final class DoctrineComputedLoadTest extends ComputedLoadConformanceTestCase
     #[Group('spec:resource-linkage')]
     public function aRelationshipQueriesWindowLoadsOnlyWhenTheDocumentReadsPastTheId(): void
     {
-        // The window's linkage alone loads nothing; included, its page loads in one query.
+        // The window's linkage alone loads nothing; a sort reads the names, and so does an
+        // include, each loading the members in one query.
         $this->assertQueries('/cl-imports?fields[cl-imports]=pagedReviewers&relatedQuery[pagedReviewers][page][size]=1', ['cl_import' => 1]);
+        $this->assertQueries('/cl-imports?fields[cl-imports]=pagedReviewers&relatedQuery[pagedReviewers][sort]=-name', ['cl_import' => 1, 'cl_user' => 1]);
         $this->assertQueries('/cl-imports?include=pagedReviewers&fields[cl-imports]=pagedReviewers&relatedQuery[pagedReviewers][page][size]=1', ['cl_import' => 1, 'cl_user' => 1]);
     }
 

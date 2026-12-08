@@ -705,7 +705,10 @@ without forcing a fetch, see [Load-state-aware linkage](#load-state-aware-linkag
 **not windowed**: addressing it with a `relatedQuery` sort/filter does **not** apply the
 criteria and does **not** force a fetch — it renders links-only exactly as the lazy
 default intends. To window and filter such a relation, `?include` it (or declare it
-`withData()`). An unknown sort/filter **key** still `400`s either way — addressing a
+`withData()`). A computed (`extractUsing()`) to-many is windowed wherever its linkage
+`data` renders, since its value comes from its closure rather than storage: a lazy one
+whose data renders on the page is sorted, filtered and paged like an included one. An
+unknown sort/filter **key** still `400`s either way — addressing a
 relationship the request does not render is not a way to slip a typo through. The
 relationship **count** is unaffected: a `?withCount` of a not-included, filtered to-many
 still reports the **filtered** total (the count loads nothing and is independent of the
