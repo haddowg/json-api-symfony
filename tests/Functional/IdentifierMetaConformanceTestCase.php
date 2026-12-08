@@ -112,7 +112,7 @@ abstract class IdentifierMetaConformanceTestCase extends JsonApiFunctionalTestCa
 
         $info = $document['info'] ?? null;
         self::assertIsArray($info);
-        self::assertSame(['contract' => \max(GeneratorContract::BASELINE, GeneratorContract::IDENTIFIER_META, $this->linkageTier())], $info['x-generator'] ?? null);
+        self::assertSame(['contract' => \max(GeneratorContract::BASELINE, GeneratorContract::IDENTIFIER_META, GeneratorContract::REQUIRED_IDENTIFIER_META, $this->linkageTier())], $info['x-generator'] ?? null);
 
         $components = $document['components'] ?? null;
         self::assertIsArray($components);
@@ -138,7 +138,8 @@ abstract class IdentifierMetaConformanceTestCase extends JsonApiFunctionalTestCa
         self::assertSame(
             ['allOf' => [
                 ['$ref' => '#/components/schemas/CommentsResourceIdentifier'],
-                ['type' => 'object', 'properties' => ['meta' => ['$ref' => '#/components/schemas/ArticlesCommentsIdentifierMeta']]],
+                // The declared meta has required members, so every identifier carries it.
+                ['type' => 'object', 'properties' => ['meta' => ['$ref' => '#/components/schemas/ArticlesCommentsIdentifierMeta']], 'required' => ['meta']],
             ]],
             $data['items'] ?? null,
         );
