@@ -1762,7 +1762,8 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
         if (\is_string($value)) {
             $separator = $delimiter !== null && $delimiter !== '' ? $delimiter : ',';
 
-            return \array_values(\array_map('\trim', \explode($separator, $value)));
+            // Only spaces and tabs pad a member; a newline stays part of it.
+            return \array_values(\array_map(static fn(string $member): string => \trim($member, " \t"), \explode($separator, $value)));
         }
 
         return [$value];
