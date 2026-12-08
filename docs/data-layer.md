@@ -245,8 +245,7 @@ relationship overrides it.
 
 #### Optional persister capabilities
 
-Two optional interfaces extend a persister. The Doctrine persister implements both,
-the in-memory one only the first:
+Optional interfaces extend a persister:
 
 - [`TransactionalDataPersisterInterface`](../src/DataPersister/TransactionalDataPersisterInterface.php)
   (`beginTransaction()`, `commit()`, `rollback()`) gives every write through the
@@ -295,6 +294,33 @@ the in-memory one only the first:
   another parent, so the handler can dispatch a `BeforeMemberMoveEvent` and the
   security subscriber can check it (see
   [doctrine → moving a child between parents](doctrine.md#moving-a-child-between-parents)).
+- [`DeclaresWriteRefusalsInterface`](../src/DataPersister/DeclaresWriteRefusalsInterface.php)
+  (`canRefuseDetachment()`, `canMissLinkage()`) tells the OpenAPI document which
+  relationship write refusals the persister can raise. `canRefuseDetachment()` answers
+  whether a write to a relation can be refused for leaving a member without a parent it
+  needs, which adds `403` `FULL_REPLACEMENT_PROHIBITED` and `REMOVAL_PROHIBITED`.
+  `canMissLinkage()` answers whether the persister can answer `404` for linkage naming a
+  related resource; linkage to a related type a provider serves is checked against that
+  provider first, so the `404` stays there whatever it returns. A persister without the
+  interface gets every one of these codes in its document, since the bundle can't see what
+  it does. Both shipped persisters implement it: the Doctrine one answers from the mapping
+  and the in-memory one returns `false` for both. A persister that never refuses either
+  write says so:
+
+  ```php
+  public function canRefuseDetachment(string $type, RelationInterface $relation): bool
+  {
+      return false; // clearing or replacing a relation always succeeds
+  }
+
+  public function canMissLinkage(string $type, RelationInterface $relation): bool
+  {
+      return false; // every related type it links to is served by a provider
+  }
+  ```
+
+  A relation declared with a foreign key asks the related type's persister instead,
+  through `WritesForeignKeysInterface::requiresForeignKey()`.
 
 A resource can also take instantiation and deletion away from the persister by
 implementing `InstantiatesEntityInterface` or `DeletesEntityInterface` (see

@@ -76,6 +76,17 @@ final class DoctrineFillUsingTest extends FillUsingConformanceTestCase
         self::assertTrue($persister->canMissLinkage($slots, 'fill-shelves'));
     }
 
+    #[Test]
+    public function thePersisterDeclaresItsLinkageMissesWithTheTypeFirst(): void
+    {
+        $persister = static::getContainer()->get(DoctrineDataPersister::class);
+        self::assertInstanceOf(DoctrineDataPersister::class, $persister);
+        $slots = HasMany::make('slots', 'fill-slots')->build();
+
+        self::assertTrue($persister->canMissLinkage('fill-shelves', $slots));
+        self::assertFalse($persister->canMissLinkage('fill-files', $slots));
+    }
+
     private function file(int $id): ?FillFile
     {
         $this->entityManager()->clear();

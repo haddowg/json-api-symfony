@@ -34,6 +34,7 @@ use haddowg\JsonApi\Resource\Field\Union;
 use haddowg\JsonApi\Schema\ResourceIdentifier;
 use haddowg\JsonApiBundle\DataPersister\BuildsPivotRowsInterface;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterInterface;
+use haddowg\JsonApiBundle\DataPersister\DeclaresWriteRefusalsInterface;
 use haddowg\JsonApiBundle\DataPersister\MovedMember;
 use haddowg\JsonApiBundle\DataPersister\PositionTargets;
 use haddowg\JsonApiBundle\DataPersister\ReportsMovedMembersInterface;
@@ -89,7 +90,7 @@ use Symfony\Contracts\Service\ResetInterface;
  * (`404`), rather than passing the raw wire string to `getReference` (which would
  * build a proxy that errors on initialization, surfacing as a `500`).
  */
-final class DoctrineDataPersister implements DataPersisterInterface, BuildsPivotRowsInterface, TransactionalDataPersisterInterface, ReportsMovedMembersInterface, StoresDateTimesInterface, StoresDecimalsInterface, WritesLinkRowsInterface, WritesPositionsInterface, WritesPolymorphicForeignKeysInterface, ResetInterface
+final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWriteRefusalsInterface, BuildsPivotRowsInterface, TransactionalDataPersisterInterface, ReportsMovedMembersInterface, StoresDateTimesInterface, StoresDecimalsInterface, WritesLinkRowsInterface, WritesPositionsInterface, WritesPolymorphicForeignKeysInterface, ResetInterface
 {
     private readonly DoctrineIdentifiers $ids;
 
@@ -528,10 +529,31 @@ final class DoctrineDataPersister implements DataPersisterInterface, BuildsPivot
      * Whether linkage naming a related resource can be refused with a `404`: by
      * {@see decodeLinkageId()}, for a related type whose ids pass an encoder or whose
      * identifier is not a plain string column, since it can be sent an id that is not one
-     * of its own; and, given the parent's `$type`, for an inverse to-many, whose members
-     * are loaded to set their owner.
+     * of its own; and, for an inverse to-many of `$type`, whose members are loaded to set
+     * their owner.
+     *
+     * The relation-first form, `canMissLinkage($relation, $type)` or
+     * `canMissLinkage($relation)`, still works: it is deprecated since 2.28 and removed in
+     * the next major. Without a type it skips the inverse to-many check.
      */
-    public function canMissLinkage(RelationInterface $relation, ?string $type = null): bool
+    public function canMissLinkage(string|RelationInterface $type, RelationInterface|string|null $relation = null): bool
+    {
+        if ($type instanceof RelationInterface) {
+            if ($relation instanceof RelationInterface) {
+                throw new \InvalidArgumentException(\sprintf('%s() takes one relation, after the type.', __METHOD__));
+            }
+
+            return $this->linkageCanMiss($type, $relation);
+        }
+
+        if (!$relation instanceof RelationInterface) {
+            throw new \InvalidArgumentException(\sprintf('%s() takes the relation after the type "%s".', __METHOD__, $type));
+        }
+
+        return $this->linkageCanMiss($relation, $type);
+    }
+
+    private function linkageCanMiss(RelationInterface $relation, ?string $type): bool
     {
         if ($type !== null && $relation->isToMany() && isset($this->entityClassByType[$type])
             && !($this->pivotAssociations?->isPivotRelation($relation) ?? false)) {

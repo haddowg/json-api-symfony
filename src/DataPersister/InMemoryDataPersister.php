@@ -47,7 +47,7 @@ use haddowg\JsonApiBundle\Validation\RelationshipTypeUnacceptable;
  *
  * @template-covariant TModel of object = object
  */
-final class InMemoryDataPersister implements DataPersisterInterface, TransactionalDataPersisterInterface, WritesLinkRowsInterface, WritesPositionsInterface, WritesPolymorphicForeignKeysInterface
+final class InMemoryDataPersister implements DataPersisterInterface, DeclaresWriteRefusalsInterface, TransactionalDataPersisterInterface, WritesLinkRowsInterface, WritesPositionsInterface, WritesPolymorphicForeignKeysInterface
 {
     /**
      * @param InMemoryStore<TModel>                    $store           the store shared with the read provider
@@ -65,6 +65,22 @@ final class InMemoryDataPersister implements DataPersisterInterface, Transaction
     public function supports(string $type): bool
     {
         return $type === $this->type;
+    }
+
+    /**
+     * The store never refuses to detach a member.
+     */
+    public function canRefuseDetachment(string $type, RelationInterface $relation): bool
+    {
+        return false;
+    }
+
+    /**
+     * The persister itself never answers `404` for linkage.
+     */
+    public function canMissLinkage(string $type, RelationInterface $relation): bool
+    {
+        return false;
     }
 
     /**

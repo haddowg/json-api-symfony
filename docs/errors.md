@@ -429,7 +429,10 @@ tells core what decides that from its own runtime:
   codes appear nowhere.
 
 A persister of your own, or a route the bundle can't find, offers the codes it might
-raise, since the bundle can't see what it does.
+raise, since the bundle can't see what it does. A persister that implements
+[`DeclaresWriteRefusalsInterface`](data-layer.md#optional-persister-capabilities) answers for
+itself, so the detachment codes and the linkage `404` appear only where it says it can raise
+them.
 
 An error that wants a place in the catalogue implements core's
 `DescribedErrorInterface`, which reads the code, status and title off the class —

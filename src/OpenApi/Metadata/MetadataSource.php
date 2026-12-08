@@ -25,8 +25,7 @@ use haddowg\JsonApiBundle\Action\ActionDescriptor;
 use haddowg\JsonApiBundle\Action\ActionRegistry;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterInterface;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterRegistry;
-use haddowg\JsonApiBundle\DataPersister\Doctrine\DoctrineDataPersister;
-use haddowg\JsonApiBundle\DataPersister\InMemoryDataPersister;
+use haddowg\JsonApiBundle\DataPersister\DeclaresWriteRefusalsInterface;
 use haddowg\JsonApiBundle\DataPersister\WritesForeignKeysInterface;
 use haddowg\JsonApiBundle\DataProvider\Polymorphism;
 use haddowg\JsonApiBundle\DataProvider\RelatedReadRouter;
@@ -662,23 +661,22 @@ final class MetadataSource
     }
 
     /**
-     * The Doctrine persister reads its mapping, the in-memory one never refuses, and a
-     * persister of the application's own may.
+     * A persister that declares its write refusals answers for itself, and one that
+     * doesn't may refuse.
      */
     private static function canRefuseDetachment(?DataPersisterInterface $persister, string $type, RelationInterface $relation): bool
     {
-        return match (true) {
-            $persister === null, $persister instanceof InMemoryDataPersister => false,
-            $persister instanceof DoctrineDataPersister => $persister->canRefuseDetachment($type, $relation),
-            default => true,
-        };
+        if ($persister === null) {
+            return false;
+        }
+
+        return !$persister instanceof DeclaresWriteRefusalsInterface || $persister->canRefuseDetachment($type, $relation);
     }
 
     /**
      * Linkage to a related type a provider serves is checked against it before the
-     * write, and the Doctrine persister refuses an id it cannot convert or a member it
-     * cannot load. The in-memory persister finds nothing to refuse, and a persister of
-     * the application's own may.
+     * write. Otherwise a persister that declares its write refusals answers for itself,
+     * and one that doesn't may refuse.
      */
     private function canMissLinkage(?DataPersisterInterface $persister, string $type, RelationInterface $relation): bool
     {
@@ -689,11 +687,11 @@ final class MetadataSource
             }
         }
 
-        return match (true) {
-            $persister === null, $persister instanceof InMemoryDataPersister => false,
-            $persister instanceof DoctrineDataPersister => $persister->canMissLinkage($relation, $type),
-            default => true,
-        };
+        if ($persister === null) {
+            return false;
+        }
+
+        return !$persister instanceof DeclaresWriteRefusalsInterface || $persister->canMissLinkage($type, $relation);
     }
 
     /**
