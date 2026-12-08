@@ -1,5 +1,24 @@
 # Changelog
 
+## [2.28.0](https://github.com/haddowg/json-api-symfony/compare/v2.27.0...v2.28.0) (2026-12-08)
+
+
+### Features
+
+* batch-load the objects a computed relation returns; when a document reads past a computed relation's ids (an include, an eager load, identifierMeta() or a non-identifier id), the unloaded Doctrine objects its extractUsing() closures return now load in one query per class, and a reference to a row that no longer exists renders null on a to-one and is dropped from a to-many, on its endpoints too, instead of raising an error ([042fa0c](https://github.com/haddowg/json-api-symfony/commit/042fa0cce957207ffa4cbadedbc2530d37cb9b50))
+* let a custom persister declare which write refusals it can raise ([#476](https://github.com/haddowg/json-api-symfony/issues/476)) ([9703254](https://github.com/haddowg/json-api-symfony/commit/97032546a73db9b54613dccfed5e5b071f9ae0af)), closes [#471](https://github.com/haddowg/json-api-symfony/issues/471)
+* run each computed closure once per parent per request on every read path, and skip it for a relation the caller may not read ([042fa0c](https://github.com/haddowg/json-api-symfony/commit/042fa0cce957207ffa4cbadedbc2530d37cb9b50))
+
+
+### Bug Fixes
+
+* apply a relatedQuery sort or filter to a computed relation's linkage ([042fa0c](https://github.com/haddowg/json-api-symfony/commit/042fa0cce957207ffa4cbadedbc2530d37cb9b50))
+* apply a relatedQuery to any to-many whose linkage renders; a relatedQuery on a lazy to-many whose linkage renders now sorts, filters and pages it instead of being ignored ([042fa0c](https://github.com/haddowg/json-api-symfony/commit/042fa0cce957207ffa4cbadedbc2530d37cb9b50))
+* keep % literal in attribute-declared OpenAPI text; descriptions, examples, extensions and scopes declared in attributes now keep % as written, so an application that wrote %% to work around this gets %% in its document and should change it back to % ([4aece30](https://github.com/haddowg/json-api-symfony/commit/4aece30d13e9623556bf8835c34b808ed442b0f8))
+* pass the suite on haddowg/json-api 2.32 ([#481](https://github.com/haddowg/json-api-symfony/issues/481)) ([3a96028](https://github.com/haddowg/json-api-symfony/commit/3a960289d85431e816f1a530af9290f156315f7c))
+* refuse a trailing newline in pattern-constrained values; a value with a trailing newline that used to pass a pattern() or a pattern-checked filter is now refused (422 or 400), patterns count characters rather than bytes, and a value that isn't valid UTF-8 fails the pattern ([4ea4f48](https://github.com/haddowg/json-api-symfony/commit/4ea4f4867b4786eb4cc4419a4b9cd398f73ae013))
+* trim only spaces and tabs from set filter members; a set filter member with a newline is now refused rather than trimmed ([d14bdd6](https://github.com/haddowg/json-api-symfony/commit/d14bdd6c0701a641ae3d3f2785b8e332ea3f57ae))
+
 ## [2.27.0](https://github.com/haddowg/json-api-symfony/compare/v2.26.0...v2.27.0) (2026-12-02)
 
 
