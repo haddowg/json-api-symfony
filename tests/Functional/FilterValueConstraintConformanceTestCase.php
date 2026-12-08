@@ -138,6 +138,36 @@ abstract class FilterValueConstraintConformanceTestCase extends JsonApiFunctiona
 
     #[Test]
     #[Group('spec:fetching-filtering')]
+    #[Group('spec:errors')]
+    public function aSetMemberWithANewlineIsRefused(): void
+    {
+        // Only spaces and tabs pad a member of a delimited set, so a newline before or
+        // after a member stays part of it and fails the member's integer() check.
+        foreach (['1,3%0A', '%0A1,3', '1,%0A3'] as $value) {
+            $response = $this->handle('/articles?filter[id]=' . $value);
+
+            self::assertSame(400, $response->getStatusCode(), $value . ': ' . $response->getContent());
+
+            $error = $this->firstError($this->decode($response));
+            self::assertSame('FILTER_VALUE_INVALID', $error['code'] ?? null);
+            self::assertSame(['parameter' => 'filter[id]'], $error['source'] ?? null);
+        }
+    }
+
+    #[Test]
+    #[Group('spec:fetching-filtering')]
+    public function aSetMemberMayBePaddedWithSpacesAndTabs(): void
+    {
+        foreach (['1,%203', '1,%093%20'] as $value) {
+            $ids = $this->ids($this->fetchDocument('/articles?filter[id]=' . $value));
+            \sort($ids);
+
+            self::assertSame(['1', '3'], $ids, $value);
+        }
+    }
+
+    #[Test]
+    #[Group('spec:fetching-filtering')]
     public function aPatternCountsAMultibyteValueByCharacters(): void
     {
         // shortTitle allows one to three characters; "été" is three characters but
