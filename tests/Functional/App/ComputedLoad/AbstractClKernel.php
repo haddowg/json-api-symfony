@@ -9,6 +9,7 @@ use haddowg\JsonApiBundle\Routing\JsonApiRouteLoader;
 use haddowg\JsonApiBundle\Tests\Functional\App\PinnedConfigDefaults;
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
+use Symfony\Bundle\SecurityBundle\SecurityBundle;
 use Symfony\Component\Config\Loader\LoaderInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
@@ -18,7 +19,7 @@ use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 
 /**
  * Serves the imports whose computed relations the batch load covers. `cl-teams` is
- * scoped: team 2 is hidden.
+ * scoped: team 2 is hidden. A firewall lets a relation declare a read expression.
  */
 abstract class AbstractClKernel extends Kernel
 {
@@ -30,6 +31,7 @@ abstract class AbstractClKernel extends Kernel
     public function registerBundles(): iterable
     {
         yield new FrameworkBundle();
+        yield new SecurityBundle();
         yield from $this->dataBundles();
         yield new JsonApiBundle();
     }
@@ -82,6 +84,12 @@ abstract class AbstractClKernel extends Kernel
         ]);
         PinnedConfigDefaults::apply($container, $builder);
 
+        // An anonymous firewall: `secret`'s read expression reads only the parent.
+        $container->extension('security', [
+            'providers' => ['none' => ['memory' => ['users' => []]]],
+            'firewalls' => ['main' => ['pattern' => '^/', 'stateless' => true, 'provider' => 'none']],
+        ]);
+
         $container->extension('json_api', [
             'base_uri' => 'https://example.test',
             'version' => '1.1',
@@ -92,7 +100,7 @@ abstract class AbstractClKernel extends Kernel
             ->autowire()
             ->autoconfigure();
 
-        foreach ([ClUserResource::class, ClTeamResource::class, ClFolderResource::class, ClImportResource::class] as $resource) {
+        foreach ([ClUserResource::class, ClTeamResource::class, ClFolderResource::class, ClImportResource::class, ClBadgeResource::class] as $resource) {
             $definition = $services->set($resource);
             $entity = $this->entities()[$resource] ?? null;
             if ($entity !== null) {

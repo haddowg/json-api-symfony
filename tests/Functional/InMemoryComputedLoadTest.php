@@ -16,13 +16,4 @@ final class InMemoryComputedLoadTest extends ComputedLoadConformanceTestCase
     {
         return ClInMemoryTestKernel::class;
     }
-
-    /**
-     * The provider checks every relation the read can render holds objects, not raw ids,
-     * before the walk, so it runs each closure once more.
-     */
-    protected function runsPerParent(): int
-    {
-        return 2;
-    }
 }

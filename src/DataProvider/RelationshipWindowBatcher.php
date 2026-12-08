@@ -215,6 +215,24 @@ final class RelationshipWindowBatcher
     }
 
     /**
+     * Whether the primary resources' `$relation` renders in `included`, by the request's
+     * `include` or the resource's default includes.
+     *
+     * @param list<object> $parents
+     */
+    private function includedAtRoot(Server $server, string $type, array $parents, RelationInterface $relation, JsonApiRequestInterface $request): bool
+    {
+        if ($parents === []) {
+            return false;
+        }
+
+        $resource = $this->types->resourceFor($server, $type);
+        $defaults = $resource === null ? [] : \array_flip($resource->getDefaultIncludedRelationships($parents[0]));
+
+        return $request->isIncludedRelationship('', $relation->name(), $defaults);
+    }
+
+    /**
      * Checks the request's `relatedQuery` against the relations of `$type` without reading
      * anything: each path must be addressable, and each addressed relation must accept
      * its sort and filter keys and values. A write runs this before it stores anything,
@@ -281,9 +299,12 @@ final class RelationshipWindowBatcher
         $column = $relation->column() ?? $relation->name();
 
         $windows = [];
-        // A computed relation's window is cut in memory and may render included, so the
-        // objects its closure returns load first, together.
-        foreach ($this->firstPages($server, $type, $parents, $relation, $request, $request->getRelatedQuery($relation->name()), root: true, loadComputed: $this->router->isComputed($relation)) ?? [] as $objectId => $window) {
+        // A computed relation's window loads what its closure returns first, together,
+        // when the document reads it past its id. A relatedQuery sort or filter does, and
+        // the router loads for that itself.
+        $loadComputed = $this->router->isComputed($relation)
+            && $this->router->readsComputedTargets($server, $relation, $this->includedAtRoot($server, $type, $parents, $relation, $request));
+        foreach ($this->firstPages($server, $type, $parents, $relation, $request, $request->getRelatedQuery($relation->name()), root: true, loadComputed: $loadComputed) ?? [] as $objectId => $window) {
             // Wrapped to the column's container so the serializer reads the same shape it
             // would off the property.
             $windows[$objectId] = [

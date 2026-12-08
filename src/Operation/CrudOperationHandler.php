@@ -326,6 +326,8 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         $this->preloaded = [];
         $this->includeProfiles = [];
         $this->readRouter?->forgetPivotMaps();
+        // A computed relation's closure runs again for each operation.
+        $this->readRouter?->forgetComputedValues();
         // Related rows are judged against their own read gate afresh per operation.
         $serverName = $this->contextServerName($operation->context());
         $this->relationshipLinkage?->bind($server instanceof Server ? $server : null, $serverName);
@@ -1117,8 +1119,9 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             } else {
                 $result = match (true) {
                     $this->readRouter?->readsByForeignKey($relation) === true => $this->readRouter->foreignKeyPage($server, $type, $parent, $relation, $criteria, $request),
-                    $this->readRouter?->isComputed($relation) === true => $this->readRouter->fetchComputed($server, $parent, $relation, $criteria, $request),
-                    $this->readRouter?->readsOffModel($type, $relation) === true => $this->readRouter->fetchComputed($server, $parent, $relation, $criteria, $request),
+                    // The members render as resources, so what the closure returned loads first.
+                    $this->readRouter?->isComputed($relation) === true => $this->readRouter->fetchComputed($server, $parent, $relation, $criteria, $request, load: true),
+                    $this->readRouter?->readsOffModel($type, $relation) === true => $this->readRouter->fetchComputed($server, $parent, $relation, $criteria, $request, load: true),
                     // A to-many over several types reaching a scoped type serves its members
                     // narrowed per member type.
                     \count($relatedTypes) > 1 && $this->readRouter?->isScoped($relation) === true => $this->readRouter->fetchPolymorphic($server, $parent, $relation, $criteria, $request),
@@ -1664,7 +1667,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
 
             $result = match (true) {
                 $this->readRouter?->readsByForeignKey($relation) === true => $this->readRouter->foreignKeyPage($server, $type, $parent, $relation, $criteria, $request),
-                $this->readRouter?->isComputed($relation) === true => $this->readRouter->fetchComputed($server, $parent, $relation, $criteria, $request),
+                $this->readRouter?->isComputed($relation) === true => $this->readRouter->fetchComputed($server, $parent, $relation, $criteria, $request, load: $this->readRouter->readsComputedTargets($server, $relation, false)),
                 $this->readRouter?->readsOffModel($type, $relation) === true => $this->readRouter->fetchComputed($server, $parent, $relation, $criteria, $request),
                 default => $relatedProvider->fetchRelatedCollection($relatedType, $parent, $relation, $criteria, $request),
             };
@@ -2136,7 +2139,16 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
 
         $provider = $this->providers->forType($type);
         if ($provider instanceof InMemoryDataProvider) {
-            $provider->assertRelatedObjects($entities, $relations ?? $this->types->readableRelationsFor($server, $type, $request), $request);
+            $router = $this->readRouter;
+            $provider->assertRelatedObjects(
+                $entities,
+                $relations ?? $this->types->readableRelationsFor($server, $type, $request),
+                $request,
+                // A computed value is read once and shared with the include walk, and a
+                // relation the authorizer withholds renders nothing to check.
+                $router === null ? null : static fn(object $entity, RelationInterface $relation): mixed => $router->relationValue($entity, $relation, $request),
+                static fn(object $entity, RelationInterface $relation): bool => RelatedReadRouter::readableParents($server, [$entity], $relation, $request) !== [],
+            );
         }
     }
 

@@ -14,6 +14,11 @@ final class ClTeamResource extends AbstractResource
 {
     public static string $type = 'cl-teams';
 
+    public function getType(mixed $object): string
+    {
+        return $object instanceof ClTeam ? static::$type : '';
+    }
+
     public function fields(): array
     {
         return [

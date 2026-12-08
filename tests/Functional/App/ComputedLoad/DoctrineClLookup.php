@@ -19,4 +19,9 @@ final class DoctrineClLookup implements ClLookup
     {
         return $this->entityManager->getReference(ClTeam::class, $id);
     }
+
+    public function badge(int $userId, string $code): ?object
+    {
+        return $this->entityManager->getReference(ClBadge::class, ['userId' => $userId, 'code' => $code]);
+    }
 }

@@ -34,7 +34,7 @@ final class ClInMemoryTestKernel extends AbstractClKernel
         $services->set(ClFixtures::class);
         $services->alias(ClLookup::class, ClFixtures::class);
 
-        foreach (['cl-users', 'cl-teams', 'cl-folders', 'cl-imports'] as $type) {
+        foreach (['cl-users', 'cl-teams', 'cl-folders', 'cl-imports', 'cl-badges'] as $type) {
             $provider = $services->set('test.cl_provider.' . $type, InMemoryDataProvider::class)
                 ->factory([service(ClFixtures::class), 'provider'])
                 ->args([$type]);

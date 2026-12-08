@@ -14,11 +14,16 @@ final class ClUserResource extends AbstractResource
 {
     public static string $type = 'cl-users';
 
+    public function getType(mixed $object): string
+    {
+        return $object instanceof ClUser ? static::$type : '';
+    }
+
     public function fields(): array
     {
         return [
             Id::make(),
-            Str::make('name'),
+            Str::make('name')->sortable(),
         ];
     }
 }

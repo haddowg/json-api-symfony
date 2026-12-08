@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace haddowg\JsonApiBundle\Tests\Functional;
 
+use haddowg\JsonApi\Schema\Profile\CountableProfile;
+use haddowg\JsonApi\Schema\Profile\RelationshipQueriesProfile;
 use haddowg\JsonApiBundle\Tests\Functional\App\ComputedLoad\ClCalls;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
@@ -19,15 +21,6 @@ use PHPUnit\Framework\Attributes\Test;
  */
 abstract class ComputedLoadConformanceTestCase extends JsonApiFunctionalTestCase
 {
-    /**
-     * How many times a read runs each parent's closure: once, plus once more where the
-     * provider reads every relation first ({@see InMemoryComputedLoadTest}).
-     */
-    protected function runsPerParent(): int
-    {
-        return 1;
-    }
-
     protected function setUp(): void
     {
         ClCalls::reset();
@@ -51,7 +44,7 @@ abstract class ComputedLoadConformanceTestCase extends JsonApiFunctionalTestCase
             $expected[(string) $id] = ['type' => 'cl-users', 'id' => (string) $id, 'meta' => ['name' => 'User ' . $id]];
         }
         self::assertSame($expected, $this->linkageOf($document, 'creator'));
-        self::assertSame(6 * $this->runsPerParent(), ClCalls::of('creator'));
+        self::assertSame(6, ClCalls::of('creator'));
     }
 
     #[Test]
@@ -78,7 +71,7 @@ abstract class ComputedLoadConformanceTestCase extends JsonApiFunctionalTestCase
 
         self::assertNull($this->at($document, 'data', 'relationships', 'author', 'data'));
         self::assertSame([], $this->included($document));
-        self::assertSame($this->runsPerParent(), ClCalls::of('author'));
+        self::assertSame(1, ClCalls::of('author'));
     }
 
     #[Test]
@@ -92,7 +85,7 @@ abstract class ComputedLoadConformanceTestCase extends JsonApiFunctionalTestCase
             $expected[(string) $id] = ['type' => 'cl-users', 'id' => (string) $id];
         }
         self::assertSame($expected, $this->linkageOf($document, 'watcher'));
-        self::assertSame(6 * $this->runsPerParent(), ClCalls::of('watcher'));
+        self::assertSame(6, ClCalls::of('watcher'));
     }
 
     #[Test]
@@ -111,7 +104,7 @@ abstract class ComputedLoadConformanceTestCase extends JsonApiFunctionalTestCase
         ], \array_map($this->memberIds(...), $this->linkageOf($document, 'reviewers')));
         self::assertSame(['cl-users:1', 'cl-users:2', 'cl-users:3', 'cl-users:4', 'cl-users:5', 'cl-users:6'], $this->included($document));
         self::assertSame('User 5', $this->includedAttribute($document, 'cl-users', '5', 'name'));
-        self::assertSame(6 * $this->runsPerParent(), ClCalls::of('reviewers'));
+        self::assertSame(6, ClCalls::of('reviewers'));
     }
 
     #[Test]
@@ -129,14 +122,14 @@ abstract class ComputedLoadConformanceTestCase extends JsonApiFunctionalTestCase
             '6' => ['6'],
         ], \array_map($this->memberIds(...), $this->linkageOf($document, 'pagedReviewers')));
         self::assertSame(['cl-users:1', 'cl-users:2', 'cl-users:3', 'cl-users:5', 'cl-users:6'], $this->included($document));
-        self::assertSame(6 * $this->runsPerParent(), ClCalls::of('pagedReviewers'));
+        self::assertSame(6, ClCalls::of('pagedReviewers'));
     }
 
     #[Test]
     #[Group('spec:fetching-includes')]
     public function aNestedComputedRelationRendersItsTargets(): void
     {
-        $document = $this->document('/cl-imports?include=folder.owner&fields[cl-imports]=folder');
+        $document = $this->document('/cl-imports?include=folder.owner&fields[cl-imports]=folder&fields[cl-folders]=owner');
 
         self::assertSame(['cl-folders:1', 'cl-folders:2', 'cl-folders:3', 'cl-users:1', 'cl-users:2', 'cl-users:3'], $this->included($document));
         foreach (['1', '2', '3'] as $id) {
@@ -160,19 +153,142 @@ abstract class ComputedLoadConformanceTestCase extends JsonApiFunctionalTestCase
             '5' => ['type' => 'cl-teams', 'id' => '3', 'meta' => ['name' => 'Team 3']],
             '6' => null,
         ], $this->linkageOf($document, 'team'));
-        self::assertSame(6 * $this->runsPerParent(), ClCalls::of('team'));
+        self::assertSame(6, ClCalls::of('team'));
     }
 
     #[Test]
     #[Group('spec:fetching-includes')]
     public function eachClosureRunsOncePerParent(): void
     {
-        $this->document('/cl-imports?include=creator,author,watcher,reviewers,team,folder.owner');
+        $this->document('/cl-imports?include=creator,author,watcher,reviewers,team,subject,badge,folder.owner&withCount=reviewers');
 
-        foreach (['creator', 'author', 'watcher', 'reviewers', 'team'] as $relation) {
-            self::assertSame(6 * $this->runsPerParent(), ClCalls::of($relation), $relation);
+        foreach (['creator', 'author', 'watcher', 'reviewers', 'team', 'subject', 'badge'] as $relation) {
+            self::assertSame(6, ClCalls::of($relation), $relation);
         }
         self::assertSame(3, ClCalls::of('owner'));
+    }
+
+    #[Test]
+    #[Group('spec:resource-linkage')]
+    public function aPolymorphicToOneThatIsEmptyOrOfAnUndeclaredTypeRendersNull(): void
+    {
+        $expected = [
+            '1' => ['type' => 'cl-users', 'id' => '1'],
+            '2' => null,
+            '3' => null,
+            '4' => ['type' => 'cl-users', 'id' => '4'],
+            '5' => null,
+            '6' => null,
+        ];
+
+        self::assertSame($expected, $this->linkageOf($this->document('/cl-imports?fields[cl-imports]=subject'), 'subject'));
+        self::assertSame(6, ClCalls::of('subject'));
+
+        $included = $this->document('/cl-imports?include=subject&fields[cl-imports]=subject');
+        self::assertSame($expected, $this->linkageOf($included, 'subject'));
+        self::assertSame(['cl-users:1', 'cl-users:4'], $this->included($included));
+        self::assertSame(12, ClCalls::of('subject'));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-relationships')]
+    public function withCountCountsTheValuesTheDocumentRead(): void
+    {
+        $document = $this->document('/cl-imports?withCount=reviewers&fields[cl-imports]=reviewers');
+
+        $totals = [];
+        foreach ($this->dataOf($document) as $resource) {
+            $totals[$this->idOf($resource)] = $this->at($resource, 'relationships', 'reviewers', 'meta', 'total');
+        }
+        self::assertSame(['1' => 2, '2' => 2, '3' => 1, '4' => 0, '5' => 1, '6' => 2], $totals);
+        self::assertSame(6, ClCalls::of('reviewers'));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-relationships')]
+    public function theEndpointsOfAComputedRelationRenderAMissingRowAsNone(): void
+    {
+        self::assertNull($this->at($this->document('/cl-imports/3/author'), 'data'));
+        self::assertSame('User 1', $this->at($this->document('/cl-imports/1/author'), 'data', 'attributes', 'name'));
+        self::assertNull($this->at($this->document('/cl-imports/3/relationships/author'), 'data'));
+        self::assertNull($this->at($this->document('/cl-imports/3/badge'), 'data'));
+        self::assertNull($this->at($this->document('/cl-imports/3/relationships/badge'), 'data'));
+
+        self::assertSame(['5'], $this->memberIds($this->at($this->document('/cl-imports/3/reviewers'), 'data')));
+        self::assertSame(['5'], $this->memberIds($this->at($this->document('/cl-imports/3/relationships/reviewers'), 'data')));
+        self::assertSame(['type' => 'cl-users', 'id' => '5', 'meta' => ['name' => 'User 5']], $this->at($this->document('/cl-imports/3/relationships/reviewers'), 'data', 0));
+    }
+
+    #[Test]
+    #[Group('spec:resource-linkage')]
+    public function aWithheldRelationRunsNoClosure(): void
+    {
+        $document = $this->document('/cl-imports?include=secret&fields[cl-imports]=secret');
+
+        foreach ($this->dataOf($document) as $resource) {
+            $relationship = $this->at($resource, 'relationships', 'secret');
+            self::assertIsArray($relationship);
+            if ($this->at($resource, 'id') === '2') {
+                self::assertArrayNotHasKey('data', $relationship);
+            } else {
+                self::assertSame('cl-users', $this->at($relationship, 'data', 'type'));
+            }
+        }
+        self::assertSame(['cl-users:1', 'cl-users:3', 'cl-users:4', 'cl-users:5', 'cl-users:6'], $this->included($document));
+        self::assertSame(5, ClCalls::of('secret'));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function aCollectionReturnedWholeRendersItsMembers(): void
+    {
+        $document = $this->document('/cl-folders?include=contents&fields[cl-folders]=contents&fields[cl-imports]=name');
+
+        $contents = [];
+        foreach ($this->dataOf($document) as $resource) {
+            $contents[$this->idOf($resource)] = $this->memberIds($this->at($resource, 'relationships', 'contents', 'data'));
+        }
+        self::assertSame(['1' => ['1', '4'], '2' => ['2', '5'], '3' => ['3', '6']], $contents);
+        self::assertCount(6, $this->included($document));
+        self::assertSame(3, ClCalls::of('contents'));
+    }
+
+    #[Test]
+    #[Group('spec:resource-linkage')]
+    public function aComputedIdRendersAndAMissingCompositeRowIsNull(): void
+    {
+        self::assertSame([
+            '1' => ['type' => 'cl-badges', 'id' => '1-gold'],
+            '2' => ['type' => 'cl-badges', 'id' => '2-gold'],
+            '3' => null,
+            '4' => ['type' => 'cl-badges', 'id' => '4-gold'],
+            '5' => ['type' => 'cl-badges', 'id' => '5-gold'],
+            '6' => ['type' => 'cl-badges', 'id' => '6-gold'],
+        ], $this->linkageOf($this->document('/cl-imports?fields[cl-imports]=badge'), 'badge'));
+        self::assertSame(6, ClCalls::of('badge'));
+    }
+
+    private function idOf(mixed $resource): string
+    {
+        $id = $this->at($resource, 'id');
+        self::assertIsString($id);
+
+        return $id;
+    }
+
+    /**
+     * The resources of a document's primary data.
+     *
+     * @param array<string, mixed> $document
+     *
+     * @return list<mixed>
+     */
+    protected function dataOf(array $document): array
+    {
+        $data = $document['data'] ?? null;
+        self::assertIsList($data);
+
+        return $data;
     }
 
     /**
@@ -284,7 +400,13 @@ abstract class ComputedLoadConformanceTestCase extends JsonApiFunctionalTestCase
      */
     protected function document(string $path): array
     {
-        $response = $this->handle($path);
+        // `?withCount` and the Relationship Queries window need their profiles negotiated.
+        $accept = match (true) {
+            \str_contains($path, 'withCount=') => 'application/vnd.api+json;profile="' . CountableProfile::URI . '"',
+            \str_contains($path, 'relatedQuery') => 'application/vnd.api+json;profile="' . RelationshipQueriesProfile::URI . '"',
+            default => 'application/vnd.api+json',
+        };
+        $response = $this->handle($path, 'GET', null, ['HTTP_ACCEPT' => $accept]);
         self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
 
         return $this->decode($response);

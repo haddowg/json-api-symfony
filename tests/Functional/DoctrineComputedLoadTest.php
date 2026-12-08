@@ -77,7 +77,7 @@ final class DoctrineComputedLoadTest extends ComputedLoadConformanceTestCase
     #[Group('spec:fetching-includes')]
     public function aNestedComputedRelationLoadsItsTargetsInOneQuery(): void
     {
-        $this->assertQueries('/cl-imports?include=folder.owner&fields[cl-imports]=folder', ['cl_import' => 1, 'cl_folder' => 1, 'cl_user' => 1]);
+        $this->assertQueries('/cl-imports?include=folder.owner&fields[cl-imports]=folder&fields[cl-folders]=owner', ['cl_import' => 1, 'cl_folder' => 1, 'cl_user' => 1]);
     }
 
     #[Test]
@@ -90,6 +90,57 @@ final class DoctrineComputedLoadTest extends ComputedLoadConformanceTestCase
         $teams = \array_values(\array_filter($statements, static fn(string $sql): bool => \str_contains($sql, 'cl_team')));
         self::assertStringContainsString('hidden', $teams[0]);
         self::assertStringNotContainsString('hidden', \explode(' FROM ', $teams[1])[1] ?? '');
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function lazyCollectionsReturnedWholeLoadInOneQueryPerAssociation(): void
+    {
+        // The folders, then one fetch-joined query fills every folder's imports.
+        $this->assertQueries('/cl-folders?include=contents&fields[cl-folders]=contents&fields[cl-imports]=name', ['cl_folder' => 2]);
+        $this->assertQueries('/cl-folders?fields[cl-folders]=contents', ['cl_folder' => 2]);
+    }
+
+    #[Test]
+    #[Group('spec:resource-linkage')]
+    public function compositeKeyReferencesWhoseIdIsComputedLoadInOneQuery(): void
+    {
+        $statements = $this->assertQueries('/cl-imports?fields[cl-imports]=badge', ['cl_import' => 1, 'cl_badge' => 1]);
+
+        self::assertStringContainsString(' OR ', $statements[1]);
+    }
+
+    #[Test]
+    #[Group('spec:fetching-relationships')]
+    public function theRelatedEndpointLoadsTheMembersInOneQuery(): void
+    {
+        $this->assertQueries('/cl-imports/3/reviewers', ['cl_import' => 1, 'cl_user' => 1]);
+        $this->assertQueries('/cl-imports/3/author', ['cl_import' => 1, 'cl_user' => 1]);
+    }
+
+    #[Test]
+    #[Group('spec:resource-linkage')]
+    public function aRelationshipQueriesWindowLoadsOnlyWhenTheDocumentReadsPastTheId(): void
+    {
+        // The window's linkage alone loads nothing; included, its page loads in one query.
+        $this->assertQueries('/cl-imports?fields[cl-imports]=pagedReviewers&relatedQuery[pagedReviewers][page][size]=1', ['cl_import' => 1]);
+        $this->assertQueries('/cl-imports?include=pagedReviewers&fields[cl-imports]=pagedReviewers&relatedQuery[pagedReviewers][page][size]=1', ['cl_import' => 1, 'cl_user' => 1]);
+    }
+
+    #[Test]
+    #[Group('spec:fetching-relationships')]
+    public function withCountReusesTheValuesTheIncludeRead(): void
+    {
+        $this->assertQueries('/cl-imports?withCount=reviewers&fields[cl-imports]=reviewers', ['cl_import' => 1, 'cl_user' => 1]);
+    }
+
+    #[Test]
+    #[Group('spec:resource-linkage')]
+    public function aWithheldRelationLoadsOnlyTheReadableTargets(): void
+    {
+        $statements = $this->assertQueries('/cl-imports?include=secret&fields[cl-imports]=secret', ['cl_import' => 1, 'cl_user' => 1]);
+
+        self::assertSame(5, \substr_count($statements[1], '?'));
     }
 
     /**

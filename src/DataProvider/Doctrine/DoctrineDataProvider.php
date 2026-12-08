@@ -6,6 +6,7 @@ namespace haddowg\JsonApiBundle\DataProvider\Doctrine;
 
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Mapping\ClassMetadata;
+use Doctrine\ORM\PersistentCollection;
 use Doctrine\ORM\Query\QueryException;
 use Doctrine\ORM\QueryBuilder;
 use haddowg\JsonApi\Collection\CollectionResult;
@@ -2962,53 +2963,162 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
     }
 
     /**
-     * One `WHERE id IN (…)` query per entity class for the proxies this entity manager
-     * holds uninitialised. Hydrating a row initialises the proxy the identity map holds
-     * for it, so each row keeps its object, and a proxy still uninitialised afterwards has
-     * no row. The load applies no query extension: a scoped type's rows arrive here
-     * already admitted. A proxy with a composite id stays lazy.
+     * One query per entity class for the proxies this entity manager holds uninitialised:
+     * `WHERE id IN (…)` for a single id, and one OR'd condition per row for a composite
+     * one. Hydrating a row initialises the proxy the identity map holds for it, so each
+     * row keeps its object, and a proxy still uninitialised afterwards has no row. The
+     * load applies no query extension: a scoped type's rows arrive here already admitted.
      */
     public function loadRows(array $rows): array
     {
         $unitOfWork = $this->entityManager->getUnitOfWork();
 
-        /** @var array<class-string, array{metadata: ClassMetadata<object>, ids: array<string, mixed>}> $pending */
+        /** @var array<class-string, array{metadata: ClassMetadata<object>, rows: array<int, object>}> $pending */
         $pending = [];
-        $queried = [];
         foreach ($rows as $row) {
             if (!$unitOfWork->isInIdentityMap($row) || !$unitOfWork->isUninitializedObject($row)) {
                 continue;
             }
 
             $metadata = $this->entityManager->getClassMetadata($row::class);
-            if ($metadata->isIdentifierComposite) {
-                continue;
-            }
-
-            $value = $this->ids->valueOf($metadata, $row);
-            $key = $this->ids->key($metadata, $value);
-            if ($key === null) {
-                continue;
-            }
-
-            $pending[$metadata->name] ??= ['metadata' => $metadata, 'ids' => []];
-            $pending[$metadata->name]['ids'][$key] = $value;
-            $queried[\spl_object_id($row)] = true;
+            $pending[$metadata->name] ??= ['metadata' => $metadata, 'rows' => []];
+            $pending[$metadata->name]['rows'][\spl_object_id($row)] = $row;
         }
 
-        foreach ($pending as $class => ['metadata' => $metadata, 'ids' => $ids]) {
+        $queried = [];
+        foreach ($pending as $class => ['metadata' => $metadata, 'rows' => $held]) {
             $builder = $this->entityManager->createQueryBuilder()
                 ->select(self::ROOT_ALIAS)
-                ->from($class, self::ROOT_ALIAS)
-                ->where(DoctrineIdentifiers::path($metadata, self::ROOT_ALIAS) . ' IN (:jsonapi_load_ids)');
-            $this->ids->bindList($builder, 'jsonapi_load_ids', $metadata, \array_values($ids));
-            $builder->getQuery()->getResult();
+                ->from($class, self::ROOT_ALIAS);
+            if ($this->whereRowsAre($builder, $metadata, \array_values($held))) {
+                $builder->getQuery()->getResult();
+                $queried += $held;
+            }
         }
 
         return \array_values(\array_filter(
             $rows,
             static fn(object $row): bool => !isset($queried[\spl_object_id($row)]) || !$unitOfWork->isUninitializedObject($row),
         ));
+    }
+
+    /**
+     * One fetch-joined query per association for the uninitialised collections this
+     * entity manager holds: the owners are selected again with the association joined,
+     * and hydration fills each owner's collection in place, empty ones included.
+     */
+    public function loadCollections(array $collections): void
+    {
+        $unitOfWork = $this->entityManager->getUnitOfWork();
+
+        /** @var array<string, array{metadata: ClassMetadata<object>, field: string, owners: array<int, object>}> $pending */
+        $pending = [];
+        foreach ($collections as $collection) {
+            if (!$collection instanceof PersistentCollection || $collection->isInitialized()) {
+                continue;
+            }
+
+            $owner = $collection->getOwner();
+            if ($owner === null || !$unitOfWork->isInIdentityMap($owner)) {
+                continue;
+            }
+
+            // The association whose property holds this very collection: hydration fills
+            // the owner's own, so a copy elsewhere would stay unloaded. The mapping is an
+            // array on ORM 2 and an object on ORM 3, so the field is found by its value.
+            $metadata = $this->entityManager->getClassMetadata($owner::class);
+            $field = null;
+            foreach ($metadata->getAssociationNames() as $association) {
+                $property = $metadata->isCollectionValuedAssociation($association) ? $metadata->getReflectionProperty($association) : null;
+                if ($property !== null && $property->isInitialized($owner) && $property->getValue($owner) === $collection) {
+                    $field = $association;
+
+                    break;
+                }
+            }
+            if ($field === null) {
+                continue;
+            }
+
+            $key = $metadata->name . "\0" . $field;
+            $pending[$key] ??= ['metadata' => $metadata, 'field' => $field, 'owners' => []];
+            $pending[$key]['owners'][\spl_object_id($owner)] = $owner;
+        }
+
+        foreach ($pending as ['metadata' => $metadata, 'field' => $field, 'owners' => $owners]) {
+            $builder = $this->entityManager->createQueryBuilder()
+                ->select(self::ROOT_ALIAS, 'jsonapi_member')
+                ->from($metadata->name, self::ROOT_ALIAS)
+                ->leftJoin(self::ROOT_ALIAS . '.' . $field, 'jsonapi_member');
+            if ($this->whereRowsAre($builder, $metadata, \array_values($owners))) {
+                $builder->getQuery()->getResult();
+            }
+        }
+    }
+
+    public function identifies(string $type, string $property): bool
+    {
+        $class = $this->entityClassByType[$type] ?? null;
+        if ($class === null) {
+            return true;
+        }
+
+        return \in_array($property, $this->entityManager->getClassMetadata($class)->getIdentifierFieldNames(), true);
+    }
+
+    /**
+     * Narrows `$builder`'s root to `$rows`: `IN (…)` over a single id, and one AND'd
+     * condition per row, OR'd together, over a composite one. False when no row has an
+     * id to match.
+     *
+     * @param ClassMetadata<object> $metadata
+     * @param list<object>          $rows
+     */
+    private function whereRowsAre(QueryBuilder $builder, ClassMetadata $metadata, array $rows): bool
+    {
+        if (!$metadata->isIdentifierComposite) {
+            $ids = [];
+            foreach ($rows as $row) {
+                $value = $this->ids->valueOf($metadata, $row);
+                $key = $this->ids->key($metadata, $value);
+                if ($key !== null) {
+                    $ids[$key] = $value;
+                }
+            }
+            if ($ids === []) {
+                return false;
+            }
+
+            $builder->where(DoctrineIdentifiers::path($metadata, self::ROOT_ALIAS) . ' IN (:jsonapi_load_ids)');
+            $this->ids->bindList($builder, 'jsonapi_load_ids', $metadata, \array_values($ids));
+
+            return true;
+        }
+
+        $unitOfWork = $this->entityManager->getUnitOfWork();
+        $conditions = [];
+        foreach ($rows as $index => $row) {
+            $parts = [];
+            foreach ($unitOfWork->getEntityIdentifier($row) as $field => $value) {
+                $name = \sprintf('jsonapi_load_%d_%s', $index, $field);
+                $parts[] = \sprintf('%s.%s = :%s', self::ROOT_ALIAS, $field, $name);
+                if ($metadata->hasField($field)) {
+                    $builder->setParameter($name, $value, $metadata->getTypeOfField($field));
+                } else {
+                    $builder->setParameter($name, $value);
+                }
+            }
+            if ($parts !== []) {
+                $conditions[] = '(' . \implode(' AND ', $parts) . ')';
+            }
+        }
+        if ($conditions === []) {
+            return false;
+        }
+
+        $builder->where(\implode(' OR ', $conditions));
+
+        return true;
     }
 
     /**

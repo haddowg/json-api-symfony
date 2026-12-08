@@ -13,4 +13,6 @@ interface ClLookup
     public function user(int $id): ?object;
 
     public function team(int $id): ?object;
+
+    public function badge(int $userId, string $code): ?object;
 }

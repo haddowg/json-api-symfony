@@ -1801,10 +1801,11 @@ with its extensions applied; a custom provider can do the same by implementing
 `AdmitsRowsInterface`, and is otherwise asked through `fetchOne()` one row at a time.
 When the related type isn't scoped, linkage and `included` render the closure's value
 as it is, and both endpoints and `?withCount` page and count that value in memory. A
-document runs each parent's closure once. When it reads the targets past their id, by
-including them or through `identifierMeta()`, the Doctrine provider loads the proxies
-the closures returned in one query per entity class, and a target whose row no longer
-exists renders as none (see
+request runs each parent's closure once, and never for a parent whose relation the
+caller may not read. When the document reads the targets past their id, by including
+them or through `identifierMeta()`, the Doctrine provider loads the proxies the closures
+returned in one query per entity class, and a target whose row no longer exists renders
+as none (see
 [Doctrine → computed relations](doctrine.md#computed-relations-load-their-targets-together)). The provider is never asked to query the relation, so a computed
 polymorphic to-many works on the Doctrine provider without a custom one. A pivot
 `belongsToMany` always loads through the provider's pivot query.

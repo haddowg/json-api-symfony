@@ -323,47 +323,61 @@ witness is [`IncludePreloadTest`](../examples/music-catalog-symfony/tests/Includ
 
 A relation declared with `extractUsing()` gets its value from the closure, and the
 closure often returns objects nothing has loaded yet: a lazy association
-(`fn(Import $import) => $import->getCreatedBy()`) or a reference
-(`$entityManager->getReference(User::class, $id)`). Rendering such a target's
-identifier reads only its id, but anything past the id initialises the proxy, one query
-per target.
+(`fn(Import $import) => $import->getCreatedBy()`), a reference
+(`$entityManager->getReference(User::class, $id)`), or a lazy collection returned whole
+(`fn(Folder $folder) => $folder->getImports()`). Rendering a proxy's identifier reads
+only its id, but anything past the id initialises the proxy, one query per target, and
+iterating a lazy collection initialises it, one query per parent.
 
-The batcher handles this per document level, with nothing for you to declare. For each
-computed relation that renders, it runs each parent's closure once and hands the result
-to the renderer out of band, so the closure doesn't run again. When the document reads
-the targets past their id, it then loads every uninitialised proxy the closures returned
-with one `WHERE id IN (...)` query per entity class, to-one targets and to-many members
-alike. Hydrating a row initialises the proxy the unit of work already holds, so the
-objects the closures returned are the ones that load. A document reads the targets past
-their id when:
+The bundle handles this per document level, with nothing for you to declare. For each
+computed relation that renders, each parent's closure runs once in the request and every
+path shares its value: the include walk, the renderer, `?withCount`, and the related and
+relationship endpoints. A closure never runs for a parent whose relation the
+[relation authorizer](authorization.md#per-relation-security) withholds from the caller, since that relation
+renders no data.
+
+The values then load together:
+
+- Lazy collections returned whole load with one fetch-joined query per association, the
+  owners selected again with the association joined. This runs whenever the relation
+  renders, because rendering iterates the collection anyway.
+- Proxies load when the document reads them past their id, with one query per entity
+  class: `WHERE id IN (...)` for a single id, or one condition per row, OR'd together,
+  for a composite id. Hydrating a row initialises the proxy the unit of work already
+  holds, so the objects the closures returned are the ones that load.
+
+A document reads the targets past their id when:
 
 - the relation is included, at any depth, or eager-loaded for an `on()` attribute;
 - it declares [`identifierMeta()`](relationships.md#parent-aware-identifier-meta),
   whose resolver receives each target;
-- its members are sorted or filtered in memory: a default read order or a filter
-  default.
+- the related resource's `Id` reads something other than the entity's identifier: a
+  `storedAs()` column that isn't the identifier, or an `extractUsing()` hook;
+- the members are sorted or filtered in memory, by a default read order, a filter
+  default, or a `relatedQuery` sort or filter. Sorting needs each member's values, so
+  such a relation loads its targets even when only its linkage renders;
+- the related endpoint renders them as resources.
 
-A computed relation rendered for its linkage alone, with no `identifierMeta()`, runs no
-query: its identifiers come off the proxies.
+A computed relation rendered for its linkage alone, with none of these, runs no query:
+its identifiers come off the proxies. That holds under the Relationship Queries profile
+too.
 
 A target whose row no longer exists, such as a reference to a deleted row, renders as
 `null` for a to-one and is left out of a to-many, instead of throwing Doctrine's
-`EntityNotFoundException`. Into a [scoped](#related-collection-scoping) type the scope
-runs first, as an id-only query, and only the rows it admits load.
+`EntityNotFoundException`. That holds on the related and relationship endpoints as well,
+and `?withCount` leaves the row out of its total. A target the document only links to
+renders its stored id, since nothing reads the row. Into a
+[scoped](#related-collection-scoping) type the scope runs first, as an id-only query,
+and only the rows it admits load.
 
-Some values stay as they are:
+A polymorphic to-one whose closure returns `null`, or an object of a type the relation
+doesn't declare, renders `data: null`.
 
-- A lazy collection the closure returns whole (an uninitialised `PersistentCollection`,
-  such as `fn(Team $team) => $team->getMembers()`) isn't initialised by the batch. It
-  loads when it renders, one query per parent.
-- A proxy with a composite id stays lazy and loads on its own when it is read.
-- A resource whose `Id` reads a property other than the entity's identifier initialises
-  each proxy to render even its linkage, one query per target, unless the batch loaded
-  it first.
-
-The load goes through [`LoadsRowsInterface`](custom-data-providers.md#loading-the-rows-a-closure-returns),
-which the Doctrine provider implements. The query applies no extension: a scoped type's
-rows arrive already admitted, and Doctrine SQL filters still apply.
+The loading goes through [`LoadsRowsInterface`](custom-data-providers.md#loading-the-rows-a-closure-returns),
+which the Doctrine provider implements. Its queries apply no extension: a scoped type's
+rows arrive already admitted, and Doctrine SQL filters still apply. A collection that
+isn't the owner's own `PersistentCollection`, such as the result of `matching()`, loads
+as it always has.
 
 ### Eager-loaded flattened (`on()`) attributes
 

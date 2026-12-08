@@ -14,7 +14,8 @@ use haddowg\JsonApiBundle\DataProvider\InMemoryDataProvider;
  *    import 3's author, user 99, which doesn't exist;
  *  - reviewers: 1 → [2, 3], 2 → [3, 4], 3 → [5, 99], 4 → [], 5 → [1], 6 → [6, 2];
  *  - teams: 1 → 1, 2 → 2, 3 → 3, 4 → 1, 5 → 3, 6 → 2;
- *  - folders: 1 → 1, 2 → 2, 3 → 3, 4 → 1, 5 → 2, 6 → 3.
+ *  - folders: 1 → 1, 2 → 2, 3 → 3, 4 → 1, 5 → 2, 6 → 3;
+ *  - badges: import N's is user N's gold badge, and user 3 has none.
  *
  * The in-memory kernel builds its stores from it once per container, and its lookup
  * answers `null` for a row that doesn't exist, as a closure checking first would.
@@ -27,7 +28,7 @@ final class ClFixtures implements ClLookup
     private ?array $providers = null;
 
     /**
-     * @return array{cl-users: list<ClUser>, cl-teams: list<ClTeam>, cl-folders: list<ClFolder>, cl-imports: list<ClImport>}
+     * @return array{cl-users: list<ClUser>, cl-teams: list<ClTeam>, cl-folders: list<ClFolder>, cl-imports: list<ClImport>, cl-badges: list<ClBadge>}
      */
     public static function graph(): array
     {
@@ -47,7 +48,7 @@ final class ClFixtures implements ClLookup
 
         $imports = [];
         foreach (\range(1, 6) as $id) {
-            $imports[] = new ClImport(
+            $imports[] = $import = new ClImport(
                 $id,
                 'Import ' . $id,
                 $users[$id],
@@ -57,6 +58,13 @@ final class ClFixtures implements ClLookup
                 $teams[$id],
                 $folders[$importFolders[$id]],
             );
+            $folders[$importFolders[$id]]->imports->add($import);
+        }
+
+        // Every import's creator has a gold badge, but for user 3.
+        $badges = [];
+        foreach ([1, 2, 4, 5, 6] as $userId) {
+            $badges[] = new ClBadge($userId, 'gold', 'Gold ' . $userId);
         }
 
         return [
@@ -64,6 +72,7 @@ final class ClFixtures implements ClLookup
             'cl-teams' => [new ClTeam(1, 'Team 1'), new ClTeam(2, 'Team 2', hidden: true), new ClTeam(3, 'Team 3')],
             'cl-folders' => \array_values($folders),
             'cl-imports' => $imports,
+            'cl-badges' => $badges,
         ];
     }
 
@@ -77,6 +86,11 @@ final class ClFixtures implements ClLookup
         return $this->provider('cl-teams')->store()->find((string) $id);
     }
 
+    public function badge(int $userId, string $code): ?object
+    {
+        return $this->provider('cl-badges')->store()->find($userId . '-' . $code);
+    }
+
     public function provider(string $type): InMemoryDataProvider
     {
         if ($this->providers === null) {
@@ -84,7 +98,7 @@ final class ClFixtures implements ClLookup
             foreach (self::graph() as $name => $items) {
                 $byId = [];
                 foreach ($items as $item) {
-                    $byId[(string) $item->id] = $item;
+                    $byId[$item instanceof ClBadge ? $item->slug : (string) $item->id] = $item;
                 }
                 $this->providers[$name] = new InMemoryDataProvider($name, $byId);
             }

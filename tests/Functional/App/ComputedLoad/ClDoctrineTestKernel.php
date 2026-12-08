@@ -35,6 +35,7 @@ final class ClDoctrineTestKernel extends AbstractClKernel
             ClTeamResource::class => ClTeam::class,
             ClFolderResource::class => ClFolder::class,
             ClImportResource::class => ClImport::class,
+            ClBadgeResource::class => ClBadge::class,
         ];
     }
 
