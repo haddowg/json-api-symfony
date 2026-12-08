@@ -34,6 +34,10 @@ use haddowg\JsonApi\Server\Server;
 use haddowg\JsonApiBundle\Action\ActionInput;
 use haddowg\JsonApiBundle\Action\ActionRegistry;
 use haddowg\JsonApiBundle\Action\ActionScope as BundleActionScope;
+use haddowg\JsonApiBundle\DataPersister\DataPersisterInterface;
+use haddowg\JsonApiBundle\DataPersister\DataPersisterRegistry;
+use haddowg\JsonApiBundle\DataProvider\DataProviderRegistry;
+use haddowg\JsonApiBundle\DataProvider\RelatedReadRouter;
 use haddowg\JsonApiBundle\OpenApi\Metadata\IncludePathResolver;
 use haddowg\JsonApiBundle\OpenApi\Metadata\MetadataSource;
 use haddowg\JsonApiBundle\OpenApi\Metadata\ResourceDescriptionRegistry;
@@ -267,6 +271,42 @@ final class MetadataSourceTest extends TestCase
         $commentsPage = $byName['comments']->pageSchema();
         self::assertNotNull($commentsPage);
         self::assertSame(['number', 'size'], \array_keys((array) $commentsPage->get('properties')));
+    }
+
+    #[Test]
+    public function aPersisterDeclaringNoWriteRefusalsKeepsTheirCodesOutOfTheDocument(): void
+    {
+        $document = (new OpenApiProjector())->project($this->source(persister: new DeclaringArticlePersister(false))->forServer())->toArray();
+
+        foreach ([['/articles/{id}', 'patch'], ['/articles/{id}/relationships/author', 'patch'], ['/articles/{id}/relationships/comments', 'delete']] as [$path, $method]) {
+            self::assertNotContains('FULL_REPLACEMENT_PROHIBITED', $this->errorCodes($document, $path, $method, '403'), $path);
+            self::assertNotContains('REMOVAL_PROHIBITED', $this->errorCodes($document, $path, $method, '403'), $path);
+        }
+        self::assertNotContains('RESOURCE_NOT_FOUND', $this->errorCodes($document, '/articles', 'post', '404'));
+    }
+
+    #[Test]
+    public function aPersisterDeclaringWriteRefusalsKeepsTheirCodesInTheDocument(): void
+    {
+        $document = (new OpenApiProjector())->project($this->source(persister: new DeclaringArticlePersister(true))->forServer())->toArray();
+
+        foreach ([['/articles/{id}', 'patch'], ['/articles/{id}/relationships/author', 'patch']] as [$path, $method]) {
+            self::assertContains('FULL_REPLACEMENT_PROHIBITED', $this->errorCodes($document, $path, $method, '403'), $path);
+            self::assertContains('REMOVAL_PROHIBITED', $this->errorCodes($document, $path, $method, '403'), $path);
+        }
+        self::assertContains('REMOVAL_PROHIBITED', $this->errorCodes($document, '/articles/{id}/relationships/comments', 'delete', '403'));
+        self::assertContains('RESOURCE_NOT_FOUND', $this->errorCodes($document, '/articles', 'post', '404'));
+    }
+
+    #[Test]
+    public function aPersisterThatDeclaresNothingOffersEveryWriteRefusal(): void
+    {
+        $projector = new OpenApiProjector();
+
+        self::assertSame(
+            $projector->project($this->source(persister: new DeclaringArticlePersister(true))->forServer())->toArray(),
+            $projector->project($this->source(persister: new UndeclaringArticlePersister())->forServer())->toArray(),
+        );
     }
 
     #[Test]
@@ -652,7 +692,7 @@ final class MetadataSourceTest extends TestCase
      * @param list<class-string<\haddowg\JsonApi\Schema\Profile\ProfileInterface>>|null $profiles         the profiles the server registers; null uses the ServerFactory default
      * @param array<string, bool>                                                       $exampleGeneration whether each server generates operation examples, by server name
      */
-    private function source(?ResourceSecurityRegistry $security = null, ?ServerDocumentConfig $config = null, bool $atomicEnabled = false, string $atomicPath = '/operations', ?ResourceDescriptionRegistry $descriptions = null, bool $describedArticle = false, array $articleResponses = [], ?array $profiles = null, array $exampleGeneration = []): MetadataSource
+    private function source(?ResourceSecurityRegistry $security = null, ?ServerDocumentConfig $config = null, bool $atomicEnabled = false, string $atomicPath = '/operations', ?ResourceDescriptionRegistry $descriptions = null, bool $describedArticle = false, array $articleResponses = [], ?array $profiles = null, array $exampleGeneration = [], ?DataPersisterInterface $persister = null): MetadataSource
     {
         $article = $describedArticle ? new DescribedArticleResource() : new ArticleResource();
         $person = new PersonResource();
@@ -705,7 +745,34 @@ final class MetadataSourceTest extends TestCase
             $atomicEnabled,
             $atomicPath,
             exampleGeneration: $exampleGeneration,
+            // No provider serves a related type, so the persister alone answers whether
+            // linkage can miss.
+            persisters: $persister !== null ? new DataPersisterRegistry([$persister]) : null,
+            relatedReads: $persister !== null ? new RelatedReadRouter(new DataProviderRegistry([])) : null,
         );
+    }
+
+    /**
+     * The error codes the `$status` response of an operation gives examples for, through
+     * its shared response component or inline.
+     *
+     * @param array<string, mixed> $document
+     *
+     * @return list<string>
+     */
+    private function errorCodes(array $document, string $path, string $method, string $status): array
+    {
+        $response = $this->at($document, 'paths', $path, $method, 'responses', $status);
+        $ref = $response['$ref'] ?? null;
+        if (\is_string($ref)) {
+            $response = $this->at($document, 'components', 'responses', \substr($ref, \strlen('#/components/responses/')));
+        }
+
+        $content = $this->at($response, 'content', 'application/vnd.api+json');
+        $examples = $content['examples'] ?? [];
+        self::assertIsArray($examples);
+
+        return \array_map(strval(...), \array_keys($examples));
     }
 
     /**
@@ -1029,5 +1096,52 @@ final class SnippetSerializer implements \haddowg\JsonApi\Serializer\SerializerI
     public function getDefaultIncludedRelationships(mixed $object): array
     {
         return [];
+    }
+}
+
+/**
+ * A persister of the application's own for `articles` that says nothing about the write
+ * refusals it can raise.
+ */
+class UndeclaringArticlePersister extends \haddowg\JsonApiBundle\DataPersister\AbstractDataPersister
+{
+    public function supports(string $type): bool
+    {
+        return $type === 'articles';
+    }
+
+    public function instantiate(string $type): object
+    {
+        return new \stdClass();
+    }
+
+    public function create(string $type, object $entity): object
+    {
+        return $entity;
+    }
+
+    public function update(string $type, object $entity): object
+    {
+        return $entity;
+    }
+
+    public function delete(string $type, object $entity): void {}
+}
+
+/**
+ * The same persister, declaring one answer for both write refusals.
+ */
+final class DeclaringArticlePersister extends UndeclaringArticlePersister implements \haddowg\JsonApiBundle\DataPersister\DeclaresWriteRefusalsInterface
+{
+    public function __construct(private readonly bool $refuses) {}
+
+    public function canRefuseDetachment(string $type, \haddowg\JsonApi\Resource\Field\RelationInterface $relation): bool
+    {
+        return $this->refuses;
+    }
+
+    public function canMissLinkage(string $type, \haddowg\JsonApi\Resource\Field\RelationInterface $relation): bool
+    {
+        return $this->refuses;
     }
 }
