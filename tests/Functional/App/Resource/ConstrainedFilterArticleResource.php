@@ -94,6 +94,8 @@ class ConstrainedFilterArticleResource extends BaseArticleResource
             Where::make('numericId', 'id')->integer(),
             // A non-numeric constraint: the value must be one of the known categories.
             Where::make('byCategory', 'category')->pattern('^(?:guide|news|opinion)$'),
+            // A pattern that counts characters, so a multibyte value is measured by length.
+            Where::make('shortTitle', 'title')->pattern('^.{1,3}$'),
 
             // --- WhereThrough traversal filters ---
             // A correlated EXISTS-ANY semi-join over a dotted relationship path,
