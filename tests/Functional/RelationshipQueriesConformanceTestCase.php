@@ -414,38 +414,24 @@ abstract class RelationshipQueriesConformanceTestCase extends JsonApiFunctionalT
     #[Test]
     #[Group('spec:profiles')]
     #[Group('spec:fetching-filtering')]
-    public function aRelatedQueryFilterOnANotIncludedLazyToManyDoesNotApply(): void
+    public function aRelatedQueryFilterOnANotIncludedLazyToManyAppliesWhereItsLinkageRenders(): void
     {
         // `lazyComments` is a lazy (links-only-by-default) to-many backed by
-        // `featuredComments` — article 1 features comments [1,2]. It is NOT included
-        // and NOT `withData()`, so its linkage does not render data this request: the
-        // window must NOT fire. A relatedQuery filter that would
-        // narrow it to comment 1 alone has NO effect on the rendered relationship —
-        // proving the filtered page was never windowed onto the parent.
-        //
-        // The wire is provider-shaped: on Doctrine the lazy default omits `data`
-        // entirely (links-only — the load-state predicate stays "not loaded" because
-        // no page was written onto the property), on the in-memory witness (no
-        // load-state predicate) the FULL unfiltered set [1,2] renders. Either way the
-        // filtered singleton [1] never leaks, and no window pagination link appears.
+        // `featuredComments`: article 1 features comments [1,2]. It is neither included nor
+        // `withData()`, so the window follows the include walk's rendering rule. On Doctrine
+        // the collection isn't loaded, so the linkage renders links only and the window
+        // doesn't fire. On the in-memory witness (no load-state predicate) its linkage
+        // renders, so the relatedQuery filter narrows it to comment 1.
         $document = $this->profileDocument(
             '/articles/1?relatedQuery[lazyComments][filter][body]=' . \rawurlencode('First!'),
         );
 
         $relationshipObject = $this->relationshipObject($document['data'] ?? null, 'lazyComments');
 
-        // The window never fired, so the relationship carries no relatedQuery-mirroring
-        // pagination link (a windowed relation would emit a `first` carrying the filter).
-        self::assertWindowDidNotFire($relationshipObject, 'body=First');
-
-        // And the linkage is never the filtered singleton: either links-only (no data
-        // member at all) or the full unfiltered membership — but NOT [1] alone.
         if (\array_key_exists('data', $relationshipObject)) {
-            self::assertNotSame(
-                ['1'],
-                $this->linkageIds($document, 'lazyComments'),
-                'a not-windowed lazy to-many must not render the filtered subset (no leak)',
-            );
+            self::assertSame(['1'], $this->linkageIds($document, 'lazyComments'));
+        } else {
+            self::assertWindowDidNotFire($relationshipObject, 'body=First');
         }
     }
 

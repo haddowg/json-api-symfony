@@ -585,12 +585,17 @@ final class InMemoryDataProvider implements DataProviderInterface, PivotAwarePro
      * objects, so a model that stores raw ids fails loudly instead of rendering
      * identifiers with an empty `id`. A hidden relation renders nothing and is skipped.
      *
-     * @param list<object>                $entities
-     * @param iterable<RelationInterface> $relations
+     * `$read` reads a relation's value, `readValue()` when omitted, and a relation
+     * `$readable` refuses for a parent is skipped there, since it renders nothing.
+     *
+     * @param list<object>                                         $entities
+     * @param iterable<RelationInterface>                          $relations
+     * @param (\Closure(object, RelationInterface): mixed)|null    $read
+     * @param (\Closure(object, RelationInterface): bool)|null     $readable
      *
      * @throws \LogicException when a relation member is not an object
      */
-    public function assertRelatedObjects(array $entities, iterable $relations, JsonApiRequestInterface $request): void
+    public function assertRelatedObjects(array $entities, iterable $relations, JsonApiRequestInterface $request, ?\Closure $read = null, ?\Closure $readable = null): void
     {
         foreach ($relations as $relation) {
             // Its target is identified by a stored pair, not held on the model.
@@ -599,10 +604,10 @@ final class InMemoryDataProvider implements DataProviderInterface, PivotAwarePro
             }
 
             foreach ($entities as $entity) {
-                if ($relation->isHiddenFor($request, $entity)) {
+                if ($relation->isHiddenFor($request, $entity) || ($readable !== null && !$readable($entity, $relation))) {
                     continue;
                 }
-                $this->relatedMembers($entity, $relation, $relation->readValue($entity, $request));
+                $this->relatedMembers($entity, $relation, $read !== null ? $read($entity, $relation) : $relation->readValue($entity, $request));
             }
         }
     }

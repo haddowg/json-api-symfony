@@ -23,7 +23,6 @@ use haddowg\JsonApi\Serializer\IncludeControlsInterface;
 use haddowg\JsonApi\Serializer\RelationshipLinkageInterface;
 use haddowg\JsonApi\Serializer\SerializerInterface;
 use haddowg\JsonApi\Server\Server;
-use haddowg\JsonApiBundle\Serializer\ProviderReadLoadState;
 use haddowg\JsonApiBundle\Serializer\WindowedRelationshipLinkage;
 use haddowg\JsonApiBundle\Serializer\WindowedRelationshipPagination;
 use haddowg\JsonApiBundle\Server\ServerProvider;
@@ -60,7 +59,10 @@ use haddowg\JsonApiBundle\Server\TypeMetadataResolver;
  *
  * Loaded relations reach core out of band through the relationship-linkage seams
  * ({@see preload()} returns the map): a to-many's members, and a scoped to-one's target
- * or none. Nothing is written onto the model.
+ * or none. Nothing is written onto the model. A computed (`extractUsing()`) relation's
+ * value is supplied the same way, so its closure runs once per parent, and the objects it
+ * returns load together when the document reads them past their id
+ * ({@see LoadsRowsInterface}).
  *
  * Each relation loads through the provider that serves its related endpoint, routed by
  * {@see RelatedReadRouter}. A to-many loads in its default read order, the relation's
@@ -408,6 +410,13 @@ final class RelatedIncludeBatcher
             $name = $relation->name();
             $childPath = $basePath === '' ? $name : $basePath . '.' . $name;
 
+            // A relation the authorizer withholds renders no data, so it is neither loaded
+            // nor computed for those parents.
+            $readable = RelatedReadRouter::readableParents($server, $entities, $relation, $request);
+            if ($readable === []) {
+                continue;
+            }
+
             $windowedTargets = $basePath === '' ? $this->windowedTargets($entities, $relation, $request) : null;
             if ($windowedTargets !== null) {
                 $loaded[$name] = $windowedTargets;
@@ -415,7 +424,7 @@ final class RelatedIncludeBatcher
 
             if ($this->isIncluded($relation, $request, $entities[0], $basePath, $childPath, $defaults, $maxDepth, $allowedPaths)) {
                 $targets = $loaded[$name]
-                    ?? $this->loadRelation($server, $type, $entities, $relation, $request, true, true, $linkages, firstPage: true, root: $basePath === '');
+                    ?? $this->loadRelation($server, $type, $readable, $relation, $request, true, true, $linkages, firstPage: true, root: $basePath === '');
                 $loaded[$name] = $targets;
 
                 $this->descend($server, $relation, $targets, $request, $childPath, $maxDepth, $allowedPaths, $linkages);
@@ -430,7 +439,7 @@ final class RelatedIncludeBatcher
             // Linkage only: load the parents whose relationship data renders anyway, and
             // leave the deferred ones (links only) untouched so the document keeps its shape.
             $rendering = \array_values(\array_filter(
-                $entities,
+                $readable,
                 fn(object $entity): bool => $this->rendersLinkageData($server, $entity, $relation),
             ));
             if ($rendering !== []) {
@@ -453,12 +462,16 @@ final class RelatedIncludeBatcher
             return null;
         }
 
+        // The window covers every parent whose linkage renders, so a parent it left out
+        // renders links only and needs nothing loaded.
         $targets = [];
+        $windowed = false;
         foreach ($entities as $entity) {
             $linkage = $this->windowed->linkageForRelationship($entity, $relation, $request);
             if ($linkage === null) {
-                return null;
+                continue;
             }
+            $windowed = true;
 
             if (\is_iterable($linkage->data)) {
                 foreach ($linkage->data as $member) {
@@ -467,6 +480,10 @@ final class RelatedIncludeBatcher
                     }
                 }
             }
+        }
+
+        if (!$windowed) {
+            return null;
         }
 
         $targets = $this->unique($targets);
@@ -509,7 +526,9 @@ final class RelatedIncludeBatcher
         // A paginated to-many a document renders holds its first page, read the way its
         // related endpoint reads it.
         if ($firstPage && $relation->isToMany() && !RelatedReadRouter::identifiesMembers($relation)) {
-            $targets = $this->loadFirstPages($server, $type, $entities, $relation, $request, $root, $linkages);
+            $loadComputed = $this->router->isComputed($relation)
+                && ($this->router->readsComputedTargets($server, $relation, $included || $descends) || $this->readsThroughProvider($server, $relation));
+            $targets = $this->loadFirstPages($server, $type, $entities, $relation, $request, $root, $linkages, $loadComputed);
             if ($targets !== null) {
                 return $targets;
             }
@@ -547,11 +566,7 @@ final class RelatedIncludeBatcher
         // otherwise they render as the closure returns them. A pivot
         // belongsToMany is not computed: the provider's pivot query is what it serves.
         if ($this->router->isComputed($relation)) {
-            if (!$this->isScoped($relation) && !$this->readsThroughProvider($server, $relation)) {
-                return $descends ? $this->readTargets($entities, $relation, $request) : [];
-            }
-
-            return $this->supply($server, $type, $entities, $relation, true, [], $request, $linkages);
+            return $this->loadComputed($server, $type, $entities, $relation, $request, $this->router->readsComputedTargets($server, $relation, $included || $descends), $descends, $linkages);
         }
 
         $relatedTypes = $relation->relatedTypes();
@@ -668,14 +683,14 @@ final class RelatedIncludeBatcher
      *
      * @return list<object>|null
      */
-    private function loadFirstPages(Server $server, string $type, array $entities, RelationInterface $relation, JsonApiRequestInterface $request, bool $root, array &$linkages): ?array
+    private function loadFirstPages(Server $server, string $type, array $entities, RelationInterface $relation, JsonApiRequestInterface $request, bool $root, array &$linkages, bool $loadComputed = false): ?array
     {
         $relatedTypes = $relation->relatedTypes();
         if ($relatedTypes === [] || (\count($relatedTypes) === 1 && !$server->hasSerializerFor($relatedTypes[0]))) {
             return null;
         }
 
-        $pages = $this->windows->firstPages($server, $type, $entities, $relation, $request, root: $root);
+        $pages = $this->windows->firstPages($server, $type, $entities, $relation, $request, root: $root, loadComputed: $loadComputed);
         if ($pages === null) {
             return null;
         }
@@ -725,19 +740,135 @@ final class RelatedIncludeBatcher
     }
 
     /**
-     * Loads `$relation` for `$entities` through the router and supplies what it loaded.
+     * Supplies a computed (`extractUsing()`) relation for `$entities`: each closure's value
+     * is read once per operation ({@see RelatedReadRouter::computedValue()}) and core
+     * renders it without running the closure again.
+     *
+     * A relation into a scoped type, or with a default read order or a filter default, is
+     * read through the router: its members are narrowed to the rows the scope admits and
+     * read in that order. Lazy collections a closure returns whole load together, since
+     * rendering iterates them. With `$reads` the objects the closures returned are then
+     * loaded together too ({@see RelatedReadRouter::loadRows()}), and one whose row no
+     * longer exists renders as none: `null` for a to-one, left out of a to-many.
      *
      * @param list<object>                                   $entities
-     * @param list<object>                                   $targets
      * @param array<int, array<string, RelationshipLinkage>> $linkages
      *
      * @return list<object>
      */
-    private function supply(Server $server, string $type, array $entities, RelationInterface $relation, bool $scoped, array $targets, JsonApiRequestInterface $request, array &$linkages): array
+    private function loadComputed(Server $server, string $type, array $entities, RelationInterface $relation, JsonApiRequestInterface $request, bool $reads, bool $descends, array &$linkages): array
     {
-        $batch = $this->router->batch($server, $type, $entities, $relation, $this->includeCriteria($server, $relation, $request), $request);
+        $ordered = $this->readsThroughProvider($server, $relation);
+        if ($this->isScoped($relation) || $ordered) {
+            // Ordering or filtering the members in memory reads them past their id.
+            $batch = $this->router->batch($server, $type, $entities, $relation, $this->includeCriteria($server, $relation, $request), $request, $reads || $ordered);
 
-        return $this->fill($server, $type, $entities, $relation, $scoped, $targets, $batch, $linkages);
+            return $this->fill($server, $type, $entities, $relation, true, [], $batch, $linkages);
+        }
+
+        $values = [];
+        foreach ($entities as $index => $entity) {
+            $values[$index] = $this->router->computedValue($entity, $relation, $request);
+        }
+
+        // Rendering a lazy collection iterates it, so the collections load together first.
+        $this->router->loadCollections($server, $relation, \array_values($values));
+
+        $rows = [];
+        foreach ($values as $value) {
+            foreach (self::computedRows($value) as $row) {
+                $rows[\spl_object_id($row)] = $row;
+            }
+        }
+
+        $missing = [];
+        if ($reads && $rows !== []) {
+            $missing = $rows;
+            foreach ($this->router->loadRows($server, $relation, \array_values($rows)) as $row) {
+                unset($missing[\spl_object_id($row)]);
+            }
+        }
+
+        $targets = [];
+        $polymorphic = \count($relation->relatedTypes()) !== 1;
+        foreach ($entities as $index => $entity) {
+            $value = $values[$index];
+            $objectId = \spl_object_id($entity);
+
+            if (!$relation->isToMany()) {
+                if (\is_object($value) && isset($missing[\spl_object_id($value)])) {
+                    $this->toOne[$objectId][$relation->name()] = ToOneRelationshipLinkage::none();
+
+                    continue;
+                }
+
+                // A polymorphic target of no declared type renders `data: null`, as an empty one
+                // does, so it is supplied as none.
+                $this->toOne[$objectId][$relation->name()] = $polymorphic && (!\is_object($value) || $relation->resolveSerializer($value, $server) === null)
+                    ? ToOneRelationshipLinkage::none()
+                    : ToOneRelationshipLinkage::to($value);
+                if (\is_object($value) && !\is_iterable($value)) {
+                    $targets[] = $value;
+                }
+
+                continue;
+            }
+
+            if ($missing !== [] && \is_iterable($value) && !RelatedReadRouter::isLazyCollection($value)) {
+                $kept = [];
+                foreach ($value as $member) {
+                    if (!\is_object($member) || !isset($missing[\spl_object_id($member)])) {
+                        $kept[] = $member;
+                    }
+                }
+                $value = $kept;
+            }
+            $linkages[$objectId][$relation->name()] = new RelationshipLinkage($value);
+
+            if ($descends && \is_iterable($value)) {
+                foreach ($value as $member) {
+                    if (\is_object($member)) {
+                        $targets[] = $member;
+                    }
+                }
+            }
+        }
+
+        if (!$descends) {
+            return [];
+        }
+
+        $targets = $this->unique($targets);
+        $this->remember($targets);
+
+        return $targets;
+    }
+
+    /**
+     * The objects a computed relation's value holds: the value itself for a to-one, or the
+     * members of a to-many. A lazy collection returned whole yields none, so it isn't
+     * initialised here.
+     *
+     * @return list<object>
+     */
+    private static function computedRows(mixed $value): array
+    {
+        if (!\is_iterable($value)) {
+            return \is_object($value) ? [$value] : [];
+        }
+
+        if (RelatedReadRouter::isLazyCollection($value)) {
+            return [];
+        }
+
+        $rows = [];
+        foreach ($value as $member) {
+            if (\is_object($member)) {
+                $rows[] = $member;
+            }
+        }
+
+        return $rows;
     }
 
     /**
@@ -1073,16 +1204,7 @@ final class RelatedIncludeBatcher
      */
     private function rendersLinkageData(Server $server, object $entity, RelationInterface $relation): bool
     {
-        if (!$relation->emitsDataOnlyWhenLoaded() || !$relation->includesLinks()) {
-            return true;
-        }
-
-        // No endpoint to link to leaves the relationship nothing to render but data.
-        if (!$relation->exposesRelatedEndpoint() && !$relation->exposesRelationshipEndpoint()) {
-            return true;
-        }
-
-        return $this->isLoadedOnModel($server, $entity, $relation);
+        return $this->router->rendersLinkageData($server, $entity, $relation);
     }
 
     /**
@@ -1101,19 +1223,7 @@ final class RelatedIncludeBatcher
      */
     private function isLoadedOnModel(Server $server, object $entity, RelationInterface $relation): bool
     {
-        $loadState = $server->relationshipLoadState();
-
-        // The model never holds a relation read through a foreign key, so it renders lazily
-        // wherever a load state reports what storage loaded.
-        if ($loadState !== null && $this->router->readsByForeignKey($relation)) {
-            return false;
-        }
-
-        if ($loadState instanceof ProviderReadLoadState) {
-            return $loadState->isLoadedOnModel($entity, $relation);
-        }
-
-        return $loadState === null || $loadState->isRelationshipLoaded($entity, $relation);
+        return $this->router->isLoadedOnModel($server, $entity, $relation);
     }
 
     private function isScoped(RelationInterface $relation): bool

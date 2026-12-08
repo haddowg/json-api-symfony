@@ -16,17 +16,20 @@ use haddowg\JsonApi\Request\JsonApiRequestInterface;
 use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\AbstractFieldValue;
 use haddowg\JsonApi\Resource\Field\ForeignKey;
+use haddowg\JsonApi\Resource\Field\HookedRelationInterface;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\IdEncoderInterface;
 use haddowg\JsonApi\Resource\Field\MorphTo;
 use haddowg\JsonApi\Resource\Field\MorphToMany;
 use haddowg\JsonApi\Resource\Field\RelationInterface;
 use haddowg\JsonApi\Resource\Field\StoredIdForms;
+use haddowg\JsonApi\Resource\Filter\HasDefaultValue;
 use haddowg\JsonApi\Resource\SerializerResolverInterface;
 use haddowg\JsonApi\Resource\Sort\RelationSorts;
 use haddowg\JsonApi\Schema\Relationship\IdentifiedMember;
 use haddowg\JsonApi\Serializer\SerializerInterface;
 use haddowg\JsonApi\Server\Server;
+use haddowg\JsonApiBundle\Serializer\ProviderReadLoadState;
 use Symfony\Contracts\Service\ResetInterface;
 
 /**
@@ -79,6 +82,22 @@ final class RelatedReadRouter implements ResetInterface
      */
     private \WeakMap $loadedPivots;
 
+    /**
+     * Each computed relation's value per parent, read once in an operation and shared by
+     * every path that reads it, keyed by parent then relation object id.
+     *
+     * @var \WeakMap<object, array<int, mixed>>
+     */
+    private \WeakMap $computedValues;
+
+    /**
+     * The rows {@see loadRows()} found no longer exist, so a count leaves out what the
+     * linkage left out.
+     *
+     * @var \WeakMap<object, true>
+     */
+    private \WeakMap $missingRows;
+
     public function __construct(
         private readonly DataProviderRegistry $providers,
         ?IdentifiedTargetGuard $guard = null,
@@ -86,6 +105,8 @@ final class RelatedReadRouter implements ResetInterface
         $this->guard = $guard ?? new IdentifiedTargetGuard($providers);
         $this->relatedBatches = new \WeakMap();
         $this->loadedPivots = new \WeakMap();
+        $this->computedValues = new \WeakMap();
+        $this->missingRows = new \WeakMap();
     }
 
     /**
@@ -104,6 +125,61 @@ final class RelatedReadRouter implements ResetInterface
     {
         $this->relatedBatches = new \WeakMap();
         $this->forgetPivotMaps();
+        $this->forgetComputedValues();
+    }
+
+    /**
+     * Drops the computed values read so far, so the next read runs the closures again.
+     */
+    public function forgetComputedValues(): void
+    {
+        $this->computedValues = new \WeakMap();
+        $this->missingRows = new \WeakMap();
+    }
+
+    /**
+     * `$relation`'s computed value on `$parent`: its closure runs on the first read in an
+     * operation and later reads share the value. A generator is read into a list, since it
+     * can be read only once.
+     */
+    public function computedValue(object $parent, RelationInterface $relation, JsonApiRequestInterface $request): mixed
+    {
+        $values = $this->computedValues[$parent] ?? [];
+        $key = \spl_object_id($relation);
+        if (!\array_key_exists($key, $values)) {
+            $value = $relation->readValue($parent, $request);
+            $values[$key] = $value instanceof \Iterator ? \iterator_to_array($value, false) : $value;
+            $this->computedValues[$parent] = $values;
+        }
+
+        return $values[$key];
+    }
+
+    /**
+     * `$relation`'s value on `$parent`, shared through {@see computedValue()} when the
+     * relation is computed.
+     */
+    public function relationValue(object $parent, RelationInterface $relation, JsonApiRequestInterface $request): mixed
+    {
+        return $this->isComputed($relation) ? $this->computedValue($parent, $relation, $request) : $relation->readValue($parent, $request);
+    }
+
+    /**
+     * The parents whose `$relation` the caller may read: the ones the server's relation
+     * authorizer doesn't withhold. A withheld relation renders no data, so nothing reads it.
+     *
+     * @param list<object> $parents
+     *
+     * @return list<object>
+     */
+    public static function readableParents(Server $server, array $parents, RelationInterface $relation, JsonApiRequestInterface $request): array
+    {
+        $authorizer = $server->relationAuthorizer();
+        if ($authorizer === null) {
+            return $parents;
+        }
+
+        return \array_values(\array_filter($parents, static fn(object $parent): bool => $authorizer->canReadRelationship($parent, $relation, $request)));
     }
 
     /**
@@ -728,13 +804,14 @@ final class RelatedReadRouter implements ResetInterface
     /**
      * Loads `$relation` for every parent per `$criteria`, keyed by parent wire id. A
      * pivot relation's pages keep the pivot values they were read with for
-     * {@see loadedPivotMap()}.
+     * {@see loadedPivotMap()}. With `$loadComputed`, the members a computed relation's
+     * closure returns are loaded ({@see loadRows()}) before `$criteria` runs over them.
      *
      * @param list<object> $parents
      */
-    public function batch(Server $server, string $type, array $parents, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request): RelatedBatch
+    public function batch(Server $server, string $type, array $parents, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request, bool $loadComputed = false): RelatedBatch
     {
-        $batch = $this->load($server, $type, $parents, $relation, $criteria, $request);
+        $batch = $this->load($server, $type, $parents, $relation, $criteria, $request, $loadComputed);
         if ($batch->isSupported() && $this->isPivot($relation)) {
             $this->rememberPivotMaps($server, $type, $parents, $relation, $batch);
         }
@@ -770,7 +847,7 @@ final class RelatedReadRouter implements ResetInterface
     /**
      * @param list<object> $parents
      */
-    private function load(Server $server, string $type, array $parents, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request): RelatedBatch
+    private function load(Server $server, string $type, array $parents, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request, bool $loadComputed): RelatedBatch
     {
         if ($this->readsByForeignKey($relation)) {
             return $this->foreignKeyBatch($server, $type, $parents, $relation, $criteria, $request);
@@ -778,8 +855,14 @@ final class RelatedReadRouter implements ResetInterface
 
         if ($this->isComputed($relation)) {
             $serializer = $server->serializerFor($type);
+            $admitted = $this->admitMembers($server, $parents, $relation, $request, cached: true);
+            // Filtering or sorting the members in memory reads them past their id too.
+            if ($loadComputed || self::readsMembers($criteria)) {
+                $admitted = $this->loadMemberLists($server, $relation, $admitted);
+            }
+
             $results = [];
-            foreach ($this->admitComputed($server, $parents, $relation, $request) as $index => $members) {
+            foreach ($admitted as $index => $members) {
                 $results[$serializer->getId($parents[$index])] = $this->queryMembers($relation, $members, $criteria);
             }
 
@@ -1123,7 +1206,11 @@ final class RelatedReadRouter implements ResetInterface
         if ($this->isComputed($relation)) {
             $serializer = $server->serializerFor($type);
             $counts = [];
-            foreach ($this->admitComputed($server, $parents, $relation, $request) as $index => $members) {
+            // A withheld relation renders no count, so its closure doesn't run for it.
+            $parents = self::readableParents($server, $parents, $relation, $request);
+            foreach ($this->admitMembers($server, $parents, $relation, $request, cached: true) as $index => $members) {
+                // A row the document's load found missing isn't rendered, so it isn't counted.
+                $members = \array_values(\array_filter($members, fn(object $member): bool => !isset($this->missingRows[$member])));
                 $items = $this->queryMembers($relation, $members, $criteria)->items;
                 $counts[$serializer->getId($parents[$index])] = \is_array($items) ? \count($items) : \iterator_count($items);
             }
@@ -1246,20 +1333,11 @@ final class RelatedReadRouter implements ResetInterface
     }
 
     /**
-     * Whether `$relation` declares an `extractUsing()` closure. Core keeps the closure on
-     * the field's protected state, so this reads it by reflection.
+     * Whether `$relation` declares an `extractUsing()` closure.
      */
     public static function extractsValue(RelationInterface $relation): bool
     {
-        if (!$relation instanceof AbstractFieldValue) {
-            return false;
-        }
-
-        static $state = null;
-        $state ??= new \ReflectionProperty(AbstractFieldValue::class, 'state');
-        $fieldState = $state->getValue($relation);
-
-        return \is_object($fieldState) && \property_exists($fieldState, 'extractUsing') && $fieldState->extractUsing !== null;
+        return $relation instanceof HookedRelationInterface && $relation->extractsValue();
     }
 
     /**
@@ -1268,9 +1346,33 @@ final class RelatedReadRouter implements ResetInterface
      *
      * @return CollectionResult<object>
      */
-    public function fetchComputed(Server $server, object $parent, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request): CollectionResult
+    public function fetchComputed(Server $server, object $parent, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request, bool $load = false): CollectionResult
     {
-        return $this->queryMembers($relation, $this->admitComputed($server, [$parent], $relation, $request)[0], $criteria);
+        $members = $this->admitComputed($server, [$parent], $relation, $request);
+        if ($load || self::readsMembers($criteria)) {
+            $members = $this->loadMemberLists($server, $relation, $members);
+        }
+
+        return $this->queryMembers($relation, $members[0], $criteria);
+    }
+
+    /**
+     * Whether running `$criteria` over members in memory reads them past their id: it
+     * filters them, by a request or a filter default, or sorts them.
+     */
+    public static function readsMembers(CollectionCriteria $criteria): bool
+    {
+        if ($criteria->queryParameters->filter !== [] || $criteria->queryParameters->sort !== [] || $criteria->defaultSort !== []) {
+            return true;
+        }
+
+        foreach ($criteria->filters as $filter) {
+            if ($filter instanceof HasDefaultValue && $filter->hasDefault()) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1303,11 +1405,16 @@ final class RelatedReadRouter implements ResetInterface
      *
      * @return list<list<object>>
      */
-    public function admitMembers(Server $server, array $parents, RelationInterface $relation, JsonApiRequestInterface $request): array
+    public function admitMembers(Server $server, array $parents, RelationInterface $relation, JsonApiRequestInterface $request, bool $cached = false): array
     {
-        $candidates = [];
+        $values = [];
         foreach ($parents as $parent) {
-            $value = $relation->readValue($parent, $request);
+            $values[] = $cached ? $this->computedValue($parent, $relation, $request) : $relation->readValue($parent, $request);
+        }
+        $this->loadCollections($server, $relation, $values);
+
+        $candidates = [];
+        foreach ($values as $value) {
             $candidates[] = \is_iterable($value) ? $this->objects($value) : (\is_object($value) ? [$value] : []);
         }
 
@@ -1505,17 +1612,238 @@ final class RelatedReadRouter implements ResetInterface
      *
      * @return list<CollectionResult<object>>
      */
-    public function memberPages(Server $server, array $parents, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request): array
+    public function memberPages(Server $server, array $parents, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request, bool $load = false): array
     {
-        $candidates = [];
+        $values = [];
         foreach ($parents as $parent) {
-            $value = $relation->readValue($parent, $request);
+            $values[] = $this->relationValue($parent, $relation, $request);
+        }
+        $this->loadCollections($server, $relation, $values);
+
+        $candidates = [];
+        foreach ($values as $value) {
             $candidates[] = \is_iterable($value) ? $this->objects($value) : [];
         }
 
         $members = $this->isScoped($relation) ? $this->narrow($server, $candidates, $relation, $request) : $candidates;
+        if ($load) {
+            $members = $this->loadMemberLists($server, $relation, $members);
+        }
 
         return \array_map(fn(array $narrowed): CollectionResult => $this->queryMembers($relation, $narrowed, $criteria), $members);
+    }
+
+    /**
+     * `$rows`, members of `$relation`, in their given order with each one its type's
+     * provider holds unloaded now loaded ({@see LoadsRowsInterface}), one call per
+     * provider. A row whose row no longer exists is left out. A row of a type no provider
+     * serves, or whose provider can't load rows, is kept as it is.
+     *
+     * @param list<object> $rows
+     *
+     * @return list<object>
+     */
+    public function loadRows(Server $server, RelationInterface $relation, array $rows): array
+    {
+        $types = $relation->relatedTypes();
+        $providers = [];
+        $byProvider = [];
+        foreach ($rows as $row) {
+            $type = \count($types) === 1 ? $types[0] : $relation->resolveSerializer($row, $server)?->getType($row);
+            if ($type === null || !$this->providers->supportsType($type)) {
+                continue;
+            }
+
+            $provider = $this->providers->forType($type);
+            if (!$provider instanceof LoadsRowsInterface) {
+                continue;
+            }
+
+            $providers[\spl_object_id($provider)] = $provider;
+            $byProvider[\spl_object_id($provider)][\spl_object_id($row)] = $row;
+        }
+
+        $dropped = [];
+        foreach ($byProvider as $providerId => $held) {
+            $present = [];
+            foreach ($providers[$providerId]->loadRows(\array_values($held)) as $row) {
+                $present[\spl_object_id($row)] = true;
+            }
+            foreach ($held as $rowId => $row) {
+                if (!isset($present[$rowId])) {
+                    $dropped[$rowId] = true;
+                    $this->missingRows[$row] = true;
+                }
+            }
+        }
+
+        return $dropped === []
+            ? $rows
+            : \array_values(\array_filter($rows, static fn(object $row): bool => !isset($dropped[\spl_object_id($row)])));
+    }
+
+    /**
+     * Loads the members of every lazy collection among `$values` that a provider of
+     * `$relation`'s related types holds unloaded, together, before anything iterates them.
+     *
+     * @param list<mixed> $values
+     */
+    public function loadCollections(Server $server, RelationInterface $relation, array $values): void
+    {
+        $collections = [];
+        foreach ($values as $value) {
+            if (\is_object($value) && self::isLazyCollection($value)) {
+                $collections[] = $value;
+            }
+        }
+        if ($collections === []) {
+            return;
+        }
+
+        $providers = [];
+        foreach ($relation->relatedTypes() as $type) {
+            if ($this->providers->supportsType($type)) {
+                $provider = $this->providers->forType($type);
+                if ($provider instanceof LoadsRowsInterface) {
+                    $providers[\spl_object_id($provider)] = $provider;
+                }
+            }
+        }
+
+        foreach ($providers as $provider) {
+            $provider->loadCollections($collections);
+        }
+    }
+
+    /**
+     * Whether `$value` is a Doctrine collection that has not loaded its members yet.
+     */
+    public static function isLazyCollection(mixed $value): bool
+    {
+        return $value instanceof \Doctrine\Common\Collections\AbstractLazyCollection && !$value->isInitialized();
+    }
+
+    /**
+     * Whether rendering the id of a `$relation` target reads more than its storage
+     * identifier, so even its linkage loads the row: the related resource's `Id` is
+     * computed by a hook, or reads a property its provider says isn't the identifier. A
+     * serializer that isn't a resource can't say, and counts as reading the identifier.
+     */
+    public function readsPastIdentifier(Server $server, RelationInterface $relation): bool
+    {
+        foreach ($relation->relatedTypes() as $type) {
+            if (!$server->hasSerializerFor($type) || !$this->providers->supportsType($type)) {
+                continue;
+            }
+
+            $serializer = $server->serializerFor($type);
+            $provider = $this->providers->forType($type);
+            if (!$serializer instanceof AbstractResource || !$provider instanceof LoadsRowsInterface) {
+                continue;
+            }
+
+            foreach ($serializer->allFields() as $field) {
+                if ($field instanceof Id) {
+                    if ($field->rendersThroughHook() || !$provider->identifies($type, $field->column() ?? $field->name())) {
+                        return true;
+                    }
+
+                    break;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether core renders `data` for `$relation` on `$entity` when it is not included.
+     * Mirrors core's deferral: only a lazy relation with links to render, whose
+     * load-state predicate reports it unloaded, renders links only.
+     */
+    public function rendersLinkageData(Server $server, object $entity, RelationInterface $relation): bool
+    {
+        if (!$relation->emitsDataOnlyWhenLoaded() || !$relation->includesLinks()) {
+            return true;
+        }
+
+        // No endpoint to link to leaves the relationship nothing to render but data.
+        if (!$relation->exposesRelatedEndpoint() && !$relation->exposesRelationshipEndpoint()) {
+            return true;
+        }
+
+        return $this->isLoadedOnModel($server, $entity, $relation);
+    }
+
+    /**
+     * Whether the model already holds `$relation`'s value on `$entity`, as storage
+     * reports it. With no load state wired every relation counts as loaded, so a store
+     * whose models hold their relations in memory is never batched for linkage.
+     */
+    public function isLoadedOnModel(Server $server, object $entity, RelationInterface $relation): bool
+    {
+        $loadState = $server->relationshipLoadState();
+
+        // The model never holds a relation read through a foreign key, so it renders lazily
+        // wherever a load state reports what storage loaded.
+        if ($loadState !== null && $this->readsByForeignKey($relation)) {
+            return false;
+        }
+
+        if ($loadState instanceof ProviderReadLoadState) {
+            return $loadState->isLoadedOnModel($entity, $relation);
+        }
+
+        return $loadState === null || $loadState->isRelationshipLoaded($entity, $relation);
+    }
+
+    /**
+     * Whether a document reads a computed relation's targets past their id: they render
+     * or are descended into, an `identifierMeta()` resolver reads each one, or the related
+     * type's id reads more than the storage identifier.
+     */
+    public function readsComputedTargets(Server $server, RelationInterface $relation, bool $rendersTargets): bool
+    {
+        return $rendersTargets || self::readsIdentifierMeta($relation) || $this->readsPastIdentifier($server, $relation);
+    }
+
+    /**
+     * Whether `$relation` declares an `identifierMeta()` resolver, which reads each
+     * target it renders.
+     */
+    public static function readsIdentifierMeta(RelationInterface $relation): bool
+    {
+        return $relation instanceof HookedRelationInterface && $relation->resolvesIdentifierMeta();
+    }
+
+    /**
+     * Each parent's members with every one {@see loadRows()} loads, all parents' at once.
+     *
+     * @param list<list<object>> $members
+     *
+     * @return list<list<object>>
+     */
+    private function loadMemberLists(Server $server, RelationInterface $relation, array $members): array
+    {
+        $rows = [];
+        foreach ($members as $list) {
+            foreach ($list as $member) {
+                $rows[\spl_object_id($member)] = $member;
+            }
+        }
+        if ($rows === []) {
+            return $members;
+        }
+
+        $present = [];
+        foreach ($this->loadRows($server, $relation, \array_values($rows)) as $row) {
+            $present[\spl_object_id($row)] = true;
+        }
+
+        return \array_map(
+            static fn(array $list): array => \array_values(\array_filter($list, static fn(object $member): bool => isset($present[\spl_object_id($member)]))),
+            $members,
+        );
     }
 
     /**

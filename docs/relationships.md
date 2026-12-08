@@ -698,14 +698,17 @@ leaves nothing stored.
   reserved query family is safe.
 
 The window only fires for a relationship whose linkage **`data` actually renders** in
-this document: a relation that is `?include`d at the primary level
-(default-includes honoured) **or** one that renders data unconditionally (`withData()`).
-A **lazy, links-only, not-included** to-many (the default — it renders convention links
-without forcing a fetch, see [Load-state-aware linkage](#load-state-aware-linkage)) is
-**not windowed**: addressing it with a `relatedQuery` sort/filter does **not** apply the
-criteria and does **not** force a fetch — it renders links-only exactly as the lazy
-default intends. To window and filter such a relation, `?include` it (or declare it
-`withData()`). An unknown sort/filter **key** still `400`s either way — addressing a
+this document, decided per parent exactly as the include walk decides it: a relation
+that is `?include`d at the primary level (default-includes honoured), one that renders
+data unconditionally (`withData()`), or a lazy one whose value is already loaded, such as
+a Doctrine collection something initialised, any in-memory model, or a computed
+(`extractUsing()`) relation. A **lazy, links-only, not-included** to-many (the default:
+it renders convention links without forcing a fetch, see
+[Load-state-aware linkage](#load-state-aware-linkage)) is **not windowed**: addressing it
+with a `relatedQuery` sort/filter does **not** apply the criteria and does **not** force a
+fetch. It renders links-only exactly as the lazy default intends. To window and filter
+such a relation, `?include` it (or declare it `withData()`). An
+unknown sort/filter **key** still `400`s either way — addressing a
 relationship the request does not render is not a way to slip a typo through. The
 relationship **count** is unaffected: a `?withCount` of a not-included, filtered to-many
 still reports the **filtered** total (the count loads nothing and is independent of the
@@ -1385,7 +1388,10 @@ GET /teams/1/relationships/members
 
 The resolver runs identically on the in-memory and Doctrine providers — it reads the
 related objects the provider already loaded for the linkage, so it needs no data-layer
-support. It composes with `meta.pivot` (both ride the identifier's `meta`, the resolver
+support. On an `extractUsing()` relation the resolver reads targets the closure
+returned, so the bundle loads them for the whole level first, in one query per entity
+class on Doctrine (see
+[computed relations](doctrine.md#computed-relations-load-their-targets-together)). It composes with `meta.pivot` (both ride the identifier's `meta`, the resolver
 winning on a key collision) and is linkage-only — the resource expanded into `included`
 is untouched. The hook itself is core; see
 [core `relations.md`](https://github.com/haddowg/json-api/blob/main/docs/relations.md)
@@ -1797,8 +1803,13 @@ Doctrine provider admits rows with one `WHERE id IN (…)` query per relation pe
 with its extensions applied; a custom provider can do the same by implementing
 `AdmitsRowsInterface`, and is otherwise asked through `fetchOne()` one row at a time.
 When the related type isn't scoped, linkage and `included` render the closure's value
-as it is, at no extra cost, and both endpoints and `?withCount` page and count that
-value in memory. The provider is never asked to query the relation, so a computed
+as it is, and both endpoints and `?withCount` page and count that value in memory. A
+request runs each parent's closure once, and never for a parent whose relation the
+caller may not read. When the document reads the targets past their id, by including
+them or through `identifierMeta()`, the Doctrine provider loads the proxies the closures
+returned in one query per entity class, and a target whose row no longer exists renders
+as none (see
+[Doctrine → computed relations](doctrine.md#computed-relations-load-their-targets-together)). The provider is never asked to query the relation, so a computed
 polymorphic to-many works on the Doctrine provider without a custom one. A pivot
 `belongsToMany` always loads through the provider's pivot query.
 
