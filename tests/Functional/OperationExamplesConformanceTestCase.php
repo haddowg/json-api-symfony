@@ -87,6 +87,21 @@ abstract class OperationExamplesConformanceTestCase extends JsonApiFunctionalTes
     }
 
     #[Test]
+    public function declaredTextKeepsItsPercentSignsInTheExport(): void
+    {
+        $tester = $this->export(['--server' => 'default']);
+        self::assertSame(Command::SUCCESS, $tester->getStatusCode());
+        $document = $this->json($tester->getDisplay());
+
+        self::assertSame(NoteExamples::FETCH_ONE, $this->responseExample($document, '/notes/{id}', 'get', '200'));
+        self::assertSame(NoteExamples::PIN_RESPONSE, $this->responseExample($document, '/notes/{id}/-actions/pin', 'post', '200'));
+        self::assertSame('Lists notes, page by ?page%5Bnumber%5D=2.', $this->member($document, 'paths', '/notes', 'get', 'description'));
+        self::assertSame('Pins a note, 100%%.', $this->member($document, 'paths', '/notes/{id}/-actions/pin', 'post', 'description'));
+        self::assertStringContainsString('A note, 100%% handwritten.', $tester->getDisplay());
+        self::assertStringContainsString('"x-note": "%5Bnumber%"', $tester->getDisplay());
+    }
+
+    #[Test]
     public function aServerWithExamplesOffCarriesNone(): void
     {
         self::assertNotSame([], $this->examplesIn($this->document()));

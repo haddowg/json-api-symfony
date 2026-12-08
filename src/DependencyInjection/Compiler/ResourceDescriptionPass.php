@@ -132,12 +132,13 @@ final class ResourceDescriptionPass implements CompilerPassInterface
         $default = $byServer[ServerProvider::DEFAULT_SERVER] ?? ['descriptions' => [], 'extensions' => [], 'examples' => [], 'scopes' => []];
         unset($byServer[ServerProvider::DEFAULT_SERVER]);
 
+        $parameters = $container->getParameterBag();
         $container->getDefinition(ResourceDescriptionRegistry::class)
-            ->setArgument('$descriptions', $default['descriptions'])
-            ->setArgument('$extensions', $default['extensions'])
-            ->setArgument('$servers', $byServer)
-            ->setArgument('$examples', $default['examples'])
-            ->setArgument('$scopes', $default['scopes']);
+            ->setArgument('$descriptions', LiteralArguments::escape($parameters, $default['descriptions']))
+            ->setArgument('$extensions', LiteralArguments::escape($parameters, $default['extensions']))
+            ->setArgument('$servers', LiteralArguments::escape($parameters, $byServer))
+            ->setArgument('$examples', LiteralArguments::escape($parameters, $default['examples']))
+            ->setArgument('$scopes', LiteralArguments::escape($parameters, $default['scopes']));
     }
 
     /**

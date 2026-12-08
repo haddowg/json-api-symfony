@@ -10,6 +10,9 @@ use haddowg\JsonApiBundle\Attribute\AsJsonApiResource;
 #[AsJsonApiResource(
     entity: Note::class,
     server: ['default', 'plain'],
+    description: 'A note, 100%% handwritten.',
+    operationDescriptions: ['FetchCollection' => 'Lists notes, page by ?page%5Bnumber%5D=2.'],
+    extensions: ['x-note' => '%5Bnumber%'],
     operationExamples: [
         'fetchOne' => new OperationExample(responses: [200 => NoteExamples::FETCH_ONE]),
         'create' => new OperationExample(request: NoteExamples::CREATE_REQUEST),

@@ -392,14 +392,14 @@ final class ResourceLocatorPass implements CompilerPassInterface
         $this->collectActions($container, $declaredServers, $descriptorsByServer);
 
         if ($container->hasDefinition(JsonApiRouteLoader::class)) {
-            $container->getDefinition(JsonApiRouteLoader::class)->setArgument('$routeDescriptorsByServer', $descriptorsByServer);
+            $container->getDefinition(JsonApiRouteLoader::class)->setArgument('$routeDescriptorsByServer', LiteralArguments::escape($container->getParameterBag(), $descriptorsByServer));
         }
 
         // Surface the same per-server descriptor map as a service so the OpenAPI
         // MetadataSource can enumerate a server's types + read uriType/operations/
         // tags at runtime, independent of the route loader.
         if ($container->hasDefinition(RouteDescriptorRegistry::class)) {
-            $container->getDefinition(RouteDescriptorRegistry::class)->setArgument('$descriptorsByServer', $descriptorsByServer);
+            $container->getDefinition(RouteDescriptorRegistry::class)->setArgument('$descriptorsByServer', LiteralArguments::escape($container->getParameterBag(), $descriptorsByServer));
         }
     }
 
@@ -696,11 +696,11 @@ final class ResourceLocatorPass implements CompilerPassInterface
         $handlerLocator = ServiceLocatorTagPass::register($container, $handlerReferences);
         $registry = $container->getDefinition(ActionRegistry::class);
         $registry->setArgument('$handlers', $handlerLocator);
-        $registry->setArgument('$descriptors', $actionDescriptors);
+        $registry->setArgument('$descriptors', LiteralArguments::escape($container->getParameterBag(), $actionDescriptors));
 
         if ($container->hasDefinition(JsonApiRouteLoader::class)) {
             $container->getDefinition(JsonApiRouteLoader::class)
-                ->setArgument('$actionRouteDescriptorsByServer', $routeDescriptorsByServer);
+                ->setArgument('$actionRouteDescriptorsByServer', LiteralArguments::escape($container->getParameterBag(), $routeDescriptorsByServer));
         }
 
         // Hand the resource-scope actions to the ActionLinkContributor so it can render each
@@ -708,7 +708,7 @@ final class ResourceLocatorPass implements CompilerPassInterface
         // mount type's resources. A no-op when no resource-scope action is declared.
         if ($container->hasDefinition(ActionLinkContributor::class)) {
             $container->getDefinition(ActionLinkContributor::class)
-                ->setArgument('$actionsByServerType', $actionsByServerType);
+                ->setArgument('$actionsByServerType', LiteralArguments::escape($container->getParameterBag(), $actionsByServerType));
         }
     }
 

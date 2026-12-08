@@ -111,8 +111,8 @@ final class ResponseHeadersPass implements CompilerPassInterface
         unset($byServer[ServerProvider::DEFAULT_SERVER]);
 
         $container->getDefinition(ResponseHeadersRegistry::class)
-            ->setArgument('$byType', $byType)
-            ->setArgument('$servers', $byServer);
+            ->setArgument('$byType', LiteralArguments::escape($container->getParameterBag(), $byType))
+            ->setArgument('$servers', LiteralArguments::escape($container->getParameterBag(), $byServer));
     }
 
     /**
