@@ -15,13 +15,10 @@ use haddowg\JsonApiBundle\DataProvider\InMemorySnapshotCoordinator;
  */
 final class Fixtures
 {
+    /** @var array{companies: InMemoryDataProvider, users: InMemoryDataProvider, teams: InMemoryDataProvider}|null */
+    private ?array $stores = null;
+
     private readonly InMemorySnapshotCoordinator $coordinator;
-
-    private ?InMemoryDataProvider $companies = null;
-
-    private ?InMemoryDataProvider $users = null;
-
-    private ?InMemoryDataProvider $teams = null;
 
     public function __construct()
     {
@@ -49,26 +46,17 @@ final class Fixtures
 
     public function companies(): InMemoryDataProvider
     {
-        $this->seed();
-        \assert($this->companies !== null);
-
-        return $this->companies;
+        return $this->stores()['companies'];
     }
 
     public function users(): InMemoryDataProvider
     {
-        $this->seed();
-        \assert($this->users !== null);
-
-        return $this->users;
+        return $this->stores()['users'];
     }
 
     public function teams(): InMemoryDataProvider
     {
-        $this->seed();
-        \assert($this->teams !== null);
-
-        return $this->teams;
+        return $this->stores()['teams'];
     }
 
     public function companiesPersister(): InMemoryDataPersister
@@ -93,10 +81,13 @@ final class Fixtures
         return static fn(string $type, string $id): ?object => $type === 'companies' ? $companies->store()->find($id) : null;
     }
 
-    private function seed(): void
+    /**
+     * @return array{companies: InMemoryDataProvider, users: InMemoryDataProvider, teams: InMemoryDataProvider}
+     */
+    private function stores(): array
     {
-        if ($this->companies !== null) {
-            return;
+        if ($this->stores !== null) {
+            return $this->stores;
         }
 
         $graph = self::graph();
@@ -112,9 +103,11 @@ final class Fixtures
             $teams[$id] = $team;
         }
 
-        $this->companies = $this->provider('companies', $graph['companies']);
-        $this->users = $this->provider('integration-users', $users);
-        $this->teams = $this->provider('teams', $teams);
+        return $this->stores = [
+            'companies' => $this->provider('companies', $graph['companies']),
+            'users' => $this->provider('integration-users', $users),
+            'teams' => $this->provider('teams', $teams),
+        ];
     }
 
     /**

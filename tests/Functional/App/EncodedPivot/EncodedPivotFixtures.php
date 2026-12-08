@@ -14,24 +14,17 @@ use haddowg\JsonApiBundle\DataProvider\InMemoryDataProvider;
  */
 final class EncodedPivotFixtures
 {
-    private ?InMemoryDataProvider $teams = null;
-
-    private ?InMemoryDataProvider $players = null;
+    /** @var array{teams: InMemoryDataProvider, players: InMemoryDataProvider}|null */
+    private ?array $stores = null;
 
     public function teams(): InMemoryDataProvider
     {
-        $this->seed();
-        \assert($this->teams !== null);
-
-        return $this->teams;
+        return $this->stores()['teams'];
     }
 
     public function players(): InMemoryDataProvider
     {
-        $this->seed();
-        \assert($this->players !== null);
-
-        return $this->players;
+        return $this->stores()['players'];
     }
 
     public function teamsPersister(): InMemoryDataPersister
@@ -46,17 +39,22 @@ final class EncodedPivotFixtures
         );
     }
 
-    private function seed(): void
+    /**
+     * @return array{teams: InMemoryDataProvider, players: InMemoryDataProvider}
+     */
+    private function stores(): array
     {
-        if ($this->teams !== null) {
-            return;
+        if ($this->stores !== null) {
+            return $this->stores;
         }
 
         $players = ['player-1' => (object) ['id' => '1', 'name' => 'Ann'], 'player-2' => (object) ['id' => '2', 'name' => 'Bob']];
         $team = (object) ['id' => '1', 'name' => 'Reds', 'players' => \array_values($players)];
 
-        $this->players = new InMemoryDataProvider('enc-players', $players, static fn(object $item): string => \is_scalar($item->id ?? null) ? 'player-' . $item->id : '');
-        $this->teams = new InMemoryDataProvider('enc-teams', ['team-1' => $team], static fn(object $item): string => \is_scalar($item->id ?? null) ? 'team-' . $item->id : '');
-        $this->teams->store()->writePivotRows($team, 'players', ['1' => ['shirt' => 7], '2' => ['shirt' => 9]]);
+        $players = new InMemoryDataProvider('enc-players', $players, static fn(object $item): string => \is_scalar($item->id ?? null) ? 'player-' . $item->id : '');
+        $teams = new InMemoryDataProvider('enc-teams', ['team-1' => $team], static fn(object $item): string => \is_scalar($item->id ?? null) ? 'team-' . $item->id : '');
+        $teams->store()->writePivotRows($team, 'players', ['1' => ['shirt' => 7], '2' => ['shirt' => 9]]);
+
+        return $this->stores = ['teams' => $teams, 'players' => $players];
     }
 }
