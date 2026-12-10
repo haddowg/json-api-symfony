@@ -49,13 +49,13 @@ final class DoctrineFirstPageTest extends FirstPageConformanceTestCase
         $this->fetch('/fp-boards?include=cards.comments,labels&fields[fp-boards]=cards,featured,labels');
 
         // `cards` and `featured` read the same association with the same page, so they
-        // share one bounded read.
+        // share one bounded read, which picks the ids before one query loads their rows.
         $cards = $this->selectsFrom($logger, 'fp_card');
-        self::assertCount(1, $cards, \implode("\n", $cards));
+        self::assertCount(2, $cards, \implode("\n", $cards));
         self::assertCount(1, $this->windowed($cards));
 
         $comments = $this->selectsFrom($logger, 'fp_comment');
-        self::assertCount(1, $comments, \implode("\n", $comments));
+        self::assertCount(2, $comments, \implode("\n", $comments));
         self::assertCount(1, $this->windowed($comments));
 
         // The many-to-many windows its join-table pairs, then loads the page's labels by id.
@@ -71,8 +71,9 @@ final class DoctrineFirstPageTest extends FirstPageConformanceTestCase
 
         $this->fetch('/desk?include=cards');
 
+        // The bounded read picks the ids, then one query loads their rows.
         $cards = $this->selectsFrom($logger, 'fp_card');
-        self::assertCount(1, $cards, \implode("\n", $cards));
+        self::assertCount(2, $cards, \implode("\n", $cards));
         self::assertCount(1, $this->windowed($cards));
     }
 

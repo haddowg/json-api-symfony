@@ -59,6 +59,10 @@ final class DoctrineCursorWithCountBudgetTest extends JsonApiFunctionalTestCase
             if (\stripos($statement, 'COUNT(') !== false || \stripos($statement, 'cursor_widget') === false) {
                 continue;
             }
+            // The rows of the ids the probe read load by those ids alone.
+            if (\preg_match('/WHERE \w+\.id IN \((\?, ){0,2}\?\)$/', $statement) === 1) {
+                continue;
+            }
             self::assertMatchesRegularExpression('/LIMIT\s+3\b/i', $statement, 'every widget row read is the limit + 1 keyset probe, never the whole collection');
         }
     }

@@ -1,0 +1,12 @@
+# Doctrine list reads pick ids, then load the rows by id
+
+Every Doctrine list read runs as two queries. The ids query is the read's own query, with its extensions, filters, scopes, sort, keyset bound and window, selecting only the root id and the values its order or cursor reads. The load query then fetches those ids with the type's extensions applied again and no filter, sort or window. One query hydrating whole entities makes the database sort every selected column when no index matches the `ORDER BY`, and MySQL fails the request with "Out of sort memory" once a single row is wider than its sort buffer. The library can't know which entities carry wide JSON or text columns, so the split is always on rather than an option. It costs one more query per page, and an empty page skips the load. It also fills every page under a to-many fetch-join, which `LIMIT` used to cut short.
+
+## Consequences
+
+- Extensions run on both queries and learn which from `ExtensionContext::$phase`: `ExtensionPhase::Ids`, `Load`, or `Combined` for every query that does both. One that ignores the phase stays correct. A fetch-join belongs on the load query, since the ids query drops its selected columns.
+- Only an extension's join can repeat a row, because filters use `EXISTS` and sorts join only to-ones. The ids query selects `DISTINCT` rows, with each order term selected beside the id, only when it joins a to-many association or an entity by a condition of its own. `DISTINCT` can cost a temporary table, so it isn't the default.
+- An ids query with no order is ordered by the id. A query selecting only ids may read a narrower index than the table and return rows in that index's order.
+- Every batched include's load reports `QueryPurpose::IncludeHydration`, the purpose the join-table shape's load already had.
+- The windowed `ROW_NUMBER` batches select the parent, the related id and the sort values in their inner query rather than whole rows. Unwindowed reads select every sorted id and load the rows a thousand at a time.
+- `fetchOne`, a to-one load by ids read off the parents, and a `COUNT` stay single queries. The count is taken from the ids query. A row deleted between the two queries drops out of the page.

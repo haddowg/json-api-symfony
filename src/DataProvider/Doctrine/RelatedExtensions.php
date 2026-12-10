@@ -11,8 +11,9 @@ use haddowg\JsonApi\Request\JsonApiRequestInterface;
 /**
  * The related type's query extensions, applied to a batched related read the way the
  * related endpoint applies them: on the related entity under
- * {@see QueryPurpose::FetchRelatedCollection}, and again under
- * {@see QueryPurpose::IncludeHydration} on the query that loads the related rows by id.
+ * {@see QueryPurpose::FetchRelatedCollection} in the {@see ExtensionPhase::Ids} query
+ * that picks the rows, and again under {@see QueryPurpose::IncludeHydration} in the
+ * {@see ExtensionPhase::Load} query that loads the related rows by id.
  *
  * @internal
  */
@@ -48,7 +49,7 @@ final readonly class RelatedExtensions
         }
 
         if ($pairRelatedClass === null) {
-            $context = new ExtensionContext($this->relatedType, QueryPurpose::FetchRelatedCollection, $this->request, aliases: ExtensionAliases::of($builder));
+            $context = new ExtensionContext($this->relatedType, QueryPurpose::FetchRelatedCollection, $this->request, aliases: ExtensionAliases::of($builder), phase: ExtensionPhase::Ids);
             foreach ($this->extensions as $extension) {
                 $builder = $extension->apply($builder, $context);
             }
@@ -63,7 +64,7 @@ final readonly class RelatedExtensions
             ->createQueryBuilder($subAlias)
             ->select(DoctrineIdentifiers::path($relatedMetadata, $subAlias));
 
-        $context = new ExtensionContext($this->relatedType, QueryPurpose::FetchRelatedCollection, $this->request, aliases: ExtensionAliases::share($builder, $sub));
+        $context = new ExtensionContext($this->relatedType, QueryPurpose::FetchRelatedCollection, $this->request, aliases: ExtensionAliases::share($builder, $sub), phase: ExtensionPhase::Ids);
         foreach ($this->extensions as $extension) {
             $sub = $extension->apply($sub, $context);
         }
@@ -87,7 +88,7 @@ final readonly class RelatedExtensions
      */
     public function hydrate(QueryBuilder $loader): QueryBuilder
     {
-        $context = new ExtensionContext($this->relatedType, QueryPurpose::IncludeHydration, $this->request, aliases: ExtensionAliases::of($loader));
+        $context = new ExtensionContext($this->relatedType, QueryPurpose::IncludeHydration, $this->request, aliases: ExtensionAliases::of($loader), phase: ExtensionPhase::Load);
         foreach ($this->extensions as $extension) {
             $loader = $extension->apply($loader, $context);
         }

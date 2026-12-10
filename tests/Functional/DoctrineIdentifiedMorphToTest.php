@@ -57,7 +57,8 @@ final class DoctrineIdentifiedMorphToTest extends IdentifiedMorphToConformanceTe
 
         self::assertSame([], $this->selectsFrom($logger, 'identified_advertiser'), \implode("\n", $logger->statements()));
         self::assertCount(1, $this->selectsFrom($logger, 'identified_agency'), \implode("\n", $logger->statements()));
-        self::assertSame(2, $logger->queryCount(), \implode("\n", $logger->statements()));
+        // The campaigns' ids, their rows, then the guarded type's targets.
+        self::assertSame(3, $logger->queryCount(), \implode("\n", $logger->statements()));
     }
 
     #[Test]
@@ -97,7 +98,7 @@ final class DoctrineIdentifiedMorphToTest extends IdentifiedMorphToConformanceTe
 
         self::assertCount(1, $this->selectsFrom($logger, 'identified_advertiser'), \implode("\n", $logger->statements()));
         self::assertCount(1, $this->selectsFrom($logger, 'identified_agency'), \implode("\n", $logger->statements()));
-        self::assertSame(3, $logger->queryCount(), \implode("\n", $logger->statements()));
+        self::assertSame(4, $logger->queryCount(), \implode("\n", $logger->statements()));
     }
 
     private function entityManager(): EntityManagerInterface

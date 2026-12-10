@@ -27,6 +27,10 @@ use haddowg\JsonApiBundle\Action\ActionDescriptor;
  * `$action` is the custom action a {@see QueryPurpose::ActionCollection} query is built
  * for, which also carries the request. It is `null` for every other purpose.
  *
+ * `$phase` says which of a list read's two queries this is: the {@see ExtensionPhase::Ids}
+ * query that picks the rows, or the {@see ExtensionPhase::Load} query that loads them by
+ * id. A query that does both is {@see ExtensionPhase::Combined}.
+ *
  * An extension can run several times inside one query: on the type queried and again in
  * the subquery that scopes each relation a filter, sort or include reaches through. An
  * alias it adds, for a join or a subselect, comes from {@see uniqueAlias()}.
@@ -39,6 +43,7 @@ final readonly class ExtensionContext
         public ?JsonApiRequestInterface $request = null,
         public ?ActionDescriptor $action = null,
         private ExtensionAliases $aliases = new ExtensionAliases(),
+        public ExtensionPhase $phase = ExtensionPhase::Combined,
     ) {}
 
     /**

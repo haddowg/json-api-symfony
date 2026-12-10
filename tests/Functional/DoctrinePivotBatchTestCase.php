@@ -214,7 +214,8 @@ abstract class DoctrinePivotBatchTestCase extends JsonApiFunctionalTestCase
 
             $batch = $provider->fetchRelatedCollectionBatch('playlists', $parents, $relation, $criteria, $request);
 
-            self::assertSame(1, $logger->queryCount(), \implode("\n", $logger->statements()));
+            // One grouped query picks the pairs, one loads the members by id.
+            self::assertSame(2, $logger->queryCount(), \implode("\n", $logger->statements()));
             self::assertCount($this->hidesHiddenTrack() ? 3 : 4, \iterator_to_array($batch->for((string) $parents[0]->id)->items, false));
         }
     }

@@ -87,8 +87,8 @@ final class IncludePreloadTest extends MusicCatalogKernelTestCase
     #[Test]
     public function aSingleLevelIncludeOverACollectionIsBatchedNotNPlusOne(): void
     {
-        // GET /albums?include=tracks over N albums (one page, all of them): one query
-        // for the albums, one batched query for every album's tracks — a bound
+        // GET /albums?include=tracks over N albums (one page, all of them): the albums'
+        // ids and rows, one batched read for every album's tracks — a bound
         // independent of N, NOT the 1 + N an N+1 fetch would issue.
         $document = $this->fetchDocument('/albums?include=tracks&page[size]=100');
 
@@ -98,10 +98,10 @@ final class IncludePreloadTest extends MusicCatalogKernelTestCase
         $included = $this->includedIndex($document);
         self::assertArrayHasKey('tracks:1', $included, 'Airbag is included');
 
-        // albums + paginator COUNT + one batched tracks load = ~3 — the include-load
-        // count (excluding the unrelated playlist linkage) is a small constant, not
-        // proportional to the album count.
-        $this->assertIncludeLoadIsBounded(3, $albumCount);
+        // The albums' ids and rows, one batched tracks read and the load of its rows, plus
+        // at most one more — the include-load count (excluding the unrelated playlist
+        // linkage) is a small constant, not proportional to the album count.
+        $this->assertIncludeLoadIsBounded(5, $albumCount);
     }
 
     #[Test]
@@ -123,9 +123,10 @@ final class IncludePreloadTest extends MusicCatalogKernelTestCase
         self::assertSame(['type' => 'albums', 'id' => '1'], $album);
 
         $albumCount = \count($this->dataOf($document));
-        // albums + COUNT + batched tracks (+ a batched second level when not cached) —
-        // a small bound, decisively below the 1-per-row an N+1 would issue.
-        $this->assertIncludeLoadIsBounded(4, $albumCount);
+        // albums + COUNT + batched tracks (+ a batched second level when not cached), the
+        // albums and the tracks each read as ids then loaded by id — a small bound,
+        // decisively below the 1-per-row an N+1 would issue.
+        $this->assertIncludeLoadIsBounded(6, $albumCount);
     }
 
     #[Test]

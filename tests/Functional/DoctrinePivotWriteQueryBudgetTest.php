@@ -11,7 +11,7 @@ use PHPUnit\Framework\Attributes\Test;
 /**
  * A pivot write reads its members' rows once: the pivot's pre-validation, which needs to
  * know which members the scope hides, and the write's own existence check share one
- * batched read of the related type.
+ * batched read of the related type. The response's pivot page then loads its members by id.
  */
 final class DoctrinePivotWriteQueryBudgetTest extends JsonApiFunctionalTestCase
 {
@@ -40,6 +40,7 @@ final class DoctrinePivotWriteQueryBudgetTest extends JsonApiFunctionalTestCase
             $logger->statements(),
             static fn(string $sql): bool => \preg_match('/^SELECT .* FROM track \w+ WHERE \w+\.id IN \(/i', \ltrim($sql)) === 1,
         ));
-        self::assertCount(1, $lookups, \implode("\n", $logger->statements()));
+        // The second is the response's pivot page loading its members by id.
+        self::assertCount(2, $lookups, \implode("\n", $logger->statements()));
     }
 }

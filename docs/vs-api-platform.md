@@ -618,7 +618,7 @@ Relationship linkage is lazy by default: a to-many relation renders links-only
 rather than forcing a load just to serialize ids, gated by a storage-aware
 load-state seam. Relationship counts batch across the fetched page of parents —
 one grouped query per relation, not one per row — and the bundle batch-loads
-`?include` and default includes as one query per relation per level.
+`?include` and default includes as one batched read per relation per level.
 
 API Platform's `EagerLoadingExtension` force-joins readable associations by
 default (capped at 30, configurable) to avoid N+1

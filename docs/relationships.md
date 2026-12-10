@@ -721,7 +721,7 @@ one storage column each render their own page, since a page reaches the document
 the model rather than written onto it.
 
 Includes are **batch-loaded built in** — no extra dependency. The effective include
-tree is loaded one query per relation per level (no `1 + N`) on both providers,
+tree is loaded one batched read per relation per level (no `1 + N`) on both providers,
 driven by the same batched related-fetch seam these windowed includes use; see
 [doctrine → eager-loading includes](doctrine.md#eager-loading-includes-no-n1).
 

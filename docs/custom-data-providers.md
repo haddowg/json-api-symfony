@@ -242,6 +242,7 @@ final readonly class ExtensionContext
         public QueryPurpose $purpose,            // why the query is built
         public ?JsonApiRequestInterface $request = null, // the parsed request, or null
         public ?ActionDescriptor $action = null,  // the custom action, for ActionCollection only
+        public ExtensionPhase $phase = ExtensionPhase::Combined, // which query of a list read this is
     ) {}
 
     public function uniqueAlias(string $name): string; // a DQL alias unique within the statement
@@ -315,13 +316,54 @@ purpose would silently stop applying your tenancy or soft-delete scope the momen
 new purpose is added — scoping must fail **closed**. `PublishedAlbumsExtension`
 ignores the purpose entirely, which is the common case.
 
+### List reads run twice: `$phase`
+
+Every Doctrine list read runs your extensions on two queries
+([why](doctrine.md#list-reads-pick-ids-then-load-rows)). The first picks the rows. It
+carries your scope, the request's filters, the sort and the page window, and selects
+only each row's id and the values its order needs. The second loads those rows by id,
+with no filter, sort or window of its own, and the rows keep the first query's order.
+`$context->phase` ([`ExtensionPhase`](../src/DataProvider/Doctrine/ExtensionPhase.php))
+says which one you are building:
+
+| `$phase` | The query |
+| --- | --- |
+| `ExtensionPhase::Ids` | Picks the page or batch and its order. The `COUNT` of a counted page is taken from it. |
+| `ExtensionPhase::Load` | Loads the rows the ids query picked, `WHERE id IN (…)`. |
+| `ExtensionPhase::Combined` | Picks and loads in one: `fetchOne`, a to-one include's load by the ids read off its parents, the subquery that scopes a relation a filter reaches through, and the builder a collection action's handler gets. |
+
+The purpose is the same on both queries of a read, except a batched include, whose load
+reports `IncludeHydration` (see below). An extension that ignores the phase stays
+correct: a scope applied twice changes nothing, and a fetch-join on the ids query loses
+only its selected columns. Branch on the phase to save work. A fetch-join of an
+association the rows render belongs on the load query, where it preloads the
+association. On the ids query a join to a to-many association repeats rows, which makes
+that query select `DISTINCT` rows. The folder list below preloads each folder's imports
+on the load query only:
+
+```php
+public function apply(QueryBuilder $builder, ExtensionContext $context): QueryBuilder
+{
+    if ($context->phase === ExtensionPhase::Ids) {
+        return $builder;
+    }
+
+    $root = $builder->getRootAliases()[0];
+    $imports = $context->uniqueAlias('imports');
+
+    return $builder->leftJoin("{$root}.imports", $imports)->addSelect($imports);
+}
+```
+
+A costly scope can likewise skip the load query, whose ids the ids query already scoped.
+Keep it on `Ids` and `Combined`.
+
 ### Shaping the include hydration query
 
-A to-many include whose rows can belong to more than one parent, such as a
-many-to-many or an owning-side to-many, loads in two queries. The first selects the
-(parent, related) id pairs and runs your extensions as `FetchRelatedCollection`, so
-your scope picks the ids. The second loads the related entities by those ids with
-`WHERE id IN (…)` and runs your extensions again as `IncludeHydration`.
+A batched to-many include loads in two queries. The first picks the members: it selects
+the parent and related ids, scoped by your extensions as `FetchRelatedCollection` in the
+`Ids` phase. The second loads the related entities by those ids with `WHERE id IN (…)`
+and runs your extensions again as `IncludeHydration` in the `Load` phase.
 
 The ids reaching that second query are already scoped. A filtering extension can
 ignore the purpose and apply again, which changes nothing, or exempt
