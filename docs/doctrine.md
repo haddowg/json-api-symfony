@@ -182,9 +182,11 @@ queries and can tell them apart through `ExtensionContext::$phase` (see
 [list reads run twice](custom-data-providers.md#list-reads-run-twice-phase)). A row
 deleted between the two queries drops out of the page, which comes back one short: the
 ids query, not the load, decides whether a further page exists, so the next link stays.
-A read with no sort is ordered by
-the id, since a query selecting only ids may scan a narrower index than the table and
-return its rows in that index's order.
+The ids query ends its `ORDER BY` on the id, each id field ascending, unless the sort
+already ends on it, so rows tied on every sort column split across pages the same way on
+every request, as the in-memory provider orders them. A read with no sort is ordered by
+the id alone, since a query selecting only ids may scan a narrower index than the table
+and return its rows in that index's order.
 
 Filters test relations with `EXISTS` and sorts join only to-ones, so only a join an
 extension adds can repeat a row. When the ids query joins a to-many association, or an
@@ -1700,10 +1702,15 @@ A `?sort` mixing a pivot and a related field is applied in the **request's direc
 order** across both aliases, so `?sort=position,title` orders by the pivot key first
 and `?sort=title,position` by the related key first. Under **duplicate membership**
 (the same far entity joined to the parent by more than one association row — a track
-at two positions), the query `GROUP BY`s the far id: the page returns one row per
-distinct member, the total is `COUNT(DISTINCT)`, and the rendered `meta.pivot` is a
-single representative membership row (pivot meta is one value set per member, not a
-list).
+at two positions), the query keeps one association row per member, the one with the
+least id, through a `NOT EXISTS` over the rows with a lower id for the same parent and
+member. The page returns one row per distinct member, the total is `COUNT(DISTINCT)`, and
+the rendered `meta.pivot` is that representative membership row (pivot meta is one value
+set per member, not a list). The query needs no `GROUP BY`, so a strict engine (MySQL's
+`ONLY_FULL_GROUP_BY`, PostgreSQL) accepts its pivot columns in the select list, the
+`ORDER BY` and a cursor. A pivot filter tests the representative row. An association
+entity keyed by its parent and far member holds one row per pair already; one keyed by
+any other composite key falls back to grouping by the far id.
 
 ### Writing pivot fields (the association-entity diff)
 

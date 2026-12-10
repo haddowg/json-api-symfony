@@ -1357,7 +1357,8 @@ relationship-endpoint `POST`/`PATCH` and the whole-resource `POST`/`PATCH` alike
   list. If the same member appears more than once (duplicate membership — a track at
   two positions), the collection returns one row per distinct member: the total is the
   distinct member count, no member splits across pages, and the rendered pivot values
-  are a representative membership row. To render every membership, model the
+  are a representative membership row, the one with the least id, which a pivot filter
+  and sort also read. To render every membership, model the
   membership as its own resource instead.
 
 See

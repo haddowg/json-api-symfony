@@ -65,6 +65,17 @@ final class DoctrineIdsFirstReadTest extends JsonApiFunctionalTestCase
     }
 
     #[Test]
+    #[Group('spec:fetching-pagination')]
+    public function aSortedPageBreaksItsTiesById(): void
+    {
+        $articles = $this->selectsFrom($this->statementsOf('/articles?sort=-category&page[size]=2'), 'article');
+        self::assertMatchesRegularExpression('/ORDER BY a0_\.category DESC, a0_\.id ASC LIMIT 3$/', $articles[0]);
+
+        $articles = $this->selectsFrom($this->statementsOf('/articles?page[size]=2'), 'article');
+        self::assertMatchesRegularExpression('/ORDER BY a0_\.id ASC LIMIT 3$/', $articles[0]);
+    }
+
+    #[Test]
     #[Group('spec:fetching-relationships')]
     public function aRelatedPageSelectsOnlyIdsThenLoadsItsRows(): void
     {

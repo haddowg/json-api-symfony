@@ -73,17 +73,18 @@ final class IdsFirstQuery
      * builder selects, as Doctrine returns a mixed result. With `$once`, a row for an
      * entity an earlier row holds is left out.
      *
-     * @param \Closure(): QueryBuilder $loader a fresh builder rooted on the entity, its extensions applied for the load
+     * @param \Closure(): QueryBuilder $loader   a fresh builder rooted on the entity, its extensions applied for the load
+     * @param list<string>             $ownJoins the aliases of joins known to give each root row once
      *
      * @return list<array<int|string, mixed>>
      */
-    public function rows(QueryBuilder $builder, \Closure $loader, bool $once = false): array
+    public function rows(QueryBuilder $builder, \Closure $loader, bool $once = false, array $ownJoins = []): array
     {
         $metadata = $this->rootMetadata($builder);
         $aliases = $this->idAliases($metadata);
 
         /** @var list<array<int|string, mixed>> $idRows */
-        $idRows = $this->idsQuery($builder)->getQuery()->getResult();
+        $idRows = $this->idsQuery($builder, $ownJoins)->getQuery()->getResult();
 
         return $this->attach($idRows, $metadata, $aliases, $loader, $once, strip: true);
     }
@@ -95,15 +96,16 @@ final class IdsFirstQuery
      * rows after it.
      *
      * @param \Closure(): QueryBuilder $loader
+     * @param list<string>             $ownJoins the aliases of joins known to give each root row once
      *
      * @return array{list<array<int|string, mixed>>, bool}
      */
-    public function probe(QueryBuilder $builder, \Closure $loader, int $limit, bool $once = false, bool $keepMissing = false): array
+    public function probe(QueryBuilder $builder, \Closure $loader, int $limit, bool $once = false, bool $keepMissing = false, array $ownJoins = []): array
     {
         $metadata = $this->rootMetadata($builder);
 
         /** @var list<array<int|string, mixed>> $idRows */
-        $idRows = $this->idsQuery($builder)->getQuery()->getResult();
+        $idRows = $this->idsQuery($builder, $ownJoins)->getQuery()->getResult();
         $hasMore = \count($idRows) > $limit;
 
         return [$this->attach(\array_slice($idRows, 0, $limit), $metadata, $this->idAliases($metadata), $loader, $once, strip: true, keepMissing: $keepMissing), $hasMore];
@@ -111,9 +113,11 @@ final class IdsFirstQuery
 
     /**
      * `$builder` as its ids query: the root's id in place of the entity selects, and
-     * `DISTINCT` rows when a join can repeat one.
+     * `DISTINCT` rows when a join other than `$ownJoins` can repeat one.
+     *
+     * @param list<string> $ownJoins the aliases of joins known to give each root row once
      */
-    public function idsQuery(QueryBuilder $builder): QueryBuilder
+    public function idsQuery(QueryBuilder $builder, array $ownJoins = []): QueryBuilder
     {
         $metadata = $this->rootMetadata($builder);
         $alias = $builder->getRootAliases()[0] ?? throw new \LogicException('The list query has no root alias.');
@@ -124,27 +128,45 @@ final class IdsFirstQuery
         }
 
         $ids = clone $builder;
-        $this->orderByIdWhenUnordered($ids);
-        $this->selectScalars($ids, $selects);
+        $this->tiebreakById($ids);
+        $this->selectScalars($ids, $selects, $ownJoins);
 
         return $ids;
     }
 
     /**
-     * Orders an unordered `$builder` by its root's id. A query selecting whole rows scans
-     * the table in its stored order, but one selecting only ids can read a narrower index
-     * instead and return them in that index's order.
+     * Orders `$builder`'s rows by the id of the entity under `$alias`, its root by default,
+     * after whatever order it has, so rows tied on every sort column come back in id order
+     * on every page: each id field ascending, unless the order already ends on an id
+     * field. An unordered query is then ordered by id alone: a query selecting whole rows
+     * scans the table in its stored order, but one selecting only ids can read a narrower
+     * index instead and return them in that index's order.
+     *
+     * @param ClassMetadata<object>|null $metadata the metadata of the entity under `$alias`
      */
-    public function orderByIdWhenUnordered(QueryBuilder $builder): void
+    public function tiebreakById(QueryBuilder $builder, ?ClassMetadata $metadata = null, ?string $alias = null): void
     {
-        if ($builder->getDQLPart('orderBy') !== []) {
-            return;
+        $metadata ??= $this->rootMetadata($builder);
+        $alias ??= $builder->getRootAliases()[0] ?? throw new \LogicException('The list query has no root alias.');
+
+        $paths = [];
+        foreach ($metadata->getIdentifierFieldNames() as $field) {
+            $paths[] = $metadata->hasAssociation($field) ? \sprintf('IDENTITY(%s.%s)', $alias, $field) : $alias . '.' . $field;
         }
 
-        $metadata = $this->rootMetadata($builder);
-        $alias = $builder->getRootAliases()[0] ?? throw new \LogicException('The list query has no root alias.');
-        foreach ($metadata->getIdentifierFieldNames() as $field) {
-            $builder->addOrderBy($metadata->hasAssociation($field) ? \sprintf('IDENTITY(%s.%s)', $alias, $field) : $alias . '.' . $field, 'ASC');
+        /** @var list<Expr\OrderBy> $orderBy */
+        $orderBy = $builder->getDQLPart('orderBy');
+        $last = $orderBy === [] ? [] : $orderBy[\array_key_last($orderBy)]->getParts();
+        $lastTerm = $last === [] ? '' : \trim((string) $last[\array_key_last($last)]);
+        $expression = \preg_match('/^(.*?)(?:\s+(?:ASC|DESC))?$/is', $lastTerm, $match) === 1 ? \strtolower(\str_replace(' ', '', $match[1])) : '';
+        foreach ($paths as $path) {
+            if ($expression === \strtolower(\str_replace(' ', '', $path))) {
+                return;
+            }
+        }
+
+        foreach ($paths as $path) {
+            $builder->addOrderBy($path, 'ASC');
         }
     }
 

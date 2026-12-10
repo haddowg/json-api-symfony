@@ -44,12 +44,12 @@ trait IdsFirstStatements
     }
 
     /**
-     * The innermost subquery of `$sql`, as a statement of its own.
+     * The innermost derived table of `$sql`, as a statement of its own.
      */
     private function innermost(string $sql): string
     {
-        $start = \strrpos($sql, '(SELECT ');
+        $start = \strrpos($sql, 'FROM (SELECT ');
 
-        return $start === false ? $sql : \substr($sql, $start + 1);
+        return $start === false ? $sql : \substr($sql, $start + 6);
     }
 }

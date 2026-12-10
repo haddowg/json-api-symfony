@@ -65,6 +65,9 @@ final class DoctrineIdsFirstCursorTest extends JsonApiFunctionalTestCase
             self::assertSame(['id', 'name'], $this->selectedColumns($leads[0], 'thr_lead'), $leads[0]);
             // Beside them it selects the advertiser's name, the cursor's leading value.
             self::assertMatchesRegularExpression('/^SELECT .*\bt\d+_\.name AS .* FROM thr_lead/', $leads[0]);
+            // The keyset already ends on the id, so no tiebreak is appended after it.
+            self::assertMatchesRegularExpression('/, t0_\.id ASC LIMIT 3$/', $leads[0]);
+            self::assertSame(1, \substr_count($leads[0], 't0_.id ASC'), $leads[0]);
 
             $document = $this->decode($response);
             $data = $document['data'] ?? null;

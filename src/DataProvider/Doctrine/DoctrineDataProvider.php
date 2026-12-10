@@ -121,6 +121,12 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      */
     private const string ROOT_ALIAS = 'resource';
 
+    /**
+     * The alias of the association rows a pivot query compares its row with to keep one
+     * row per far member.
+     */
+    private const string PIVOT_REPRESENTATIVE_ALIAS = 'jsonapi_pivot_rep';
+
     private readonly CriteriaApplier $applier;
 
     private readonly WindowExecutor $windowExecutor;
@@ -949,6 +955,13 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             foreach ($this->mappedOrderBy($metadata, $property) as $field => $direction) {
                 $builder->addOrderBy(\sprintf('%s.%s', $scope->relatedAlias, $field), $direction);
             }
+        }
+
+        // Members tied on every sort column come in id order. The query rooted on the
+        // related entity takes its tiebreak in its ids query; the pair query, rooted on the
+        // parent, takes it here.
+        if ($scope->relatedClass !== null) {
+            $this->idsFirst->tiebreakById($builder, $this->entityManager->getClassMetadata($scope->relatedClass), $scope->relatedAlias);
         }
 
         // Materialize the scoped rows once, then partition by parent — Approach B's
@@ -1958,7 +1971,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
     ): PivotCollectionResult {
         $builder->setFirstResult($window->offset)->setMaxResults($window->limit + 1);
         // The ids query decides `hasMore` and the slice.
-        [$rows, $hasMore] = $this->idsFirst->probe($builder, $load, $window->limit, once: true);
+        [$rows, $hasMore] = $this->idsFirst->probe($builder, $load, $window->limit, once: true, ownJoins: ['pivot']);
 
         return $this->pivotResult($rows, $relatedType, $relation, total: null, windowed: true, hasMore: $hasMore);
     }
@@ -2034,7 +2047,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         // `pivot` join included, so the cursors mint from the values the rows were ordered
         // by even when a member is updated or deleted before its load. A backward page is
         // re-oriented to natural forward order after the slice.
-        [$page, $hasSurplus] = $this->idsFirst->probe((clone $builder)->setMaxResults($window->limit + 1), $load, $window->limit, keepMissing: true);
+        [$page, $hasSurplus] = $this->idsFirst->probe((clone $builder)->setMaxResults($window->limit + 1), $load, $window->limit, keepMissing: true, ownJoins: ['pivot']);
         if ($backward) {
             $page = \array_reverse($page);
         }
@@ -2114,7 +2127,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
         // The map needs only each member's id beside its pivot values, so no member loads.
         /** @var list<array<string, mixed>> $rows */
-        $rows = $this->idsFirst->idsQuery($builder)->getQuery()->getResult();
+        $rows = $this->idsFirst->idsQuery($builder, ['pivot'])->getQuery()->getResult();
         $map = [];
         foreach ($rows as $row) {
             $wireId = $this->ids->wireId($metadata, $row[$idAlias] ?? null, $encoder);
@@ -2182,14 +2195,14 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             // case-insensitive column may keep in another case.
             ->addSelect(\sprintf('%s AS jsonapi_far_id', DoctrineIdentifiers::path($relatedMetadata, 'far')))
             ->innerJoin($relatedClass, 'far', 'WITH', DoctrineIdentifiers::joins('pivot.' . $association->farProperty, $relatedMetadata, 'far'))
-            ->andWhere(\sprintf('pivot.%s IN (:jsonapi_parents)', $association->parentProperty))
-            // One row per distinct (parent, far member) — the per-parent twin of the
-            // single-parent query's per-far-member grouping (duplicate membership renders
-            // a representative pivot row per member, see {@see pivotQuery()}). DQL requires
-            // a GROUP BY to name a result/identification variable, so each FK is grouped
-            // by its SELECT alias.
-            ->groupBy('jsonapi_parent_id')
-            ->addGroupBy('jsonapi_far_id');
+            ->andWhere(\sprintf('pivot.%s IN (:jsonapi_parents)', $association->parentProperty));
+        // One row per distinct (parent, far member) — the per-parent twin of the
+        // single-parent query's representative row (see {@see pivotQuery()}). Without an
+        // id to pick it by, the rows are grouped, and DQL requires a GROUP BY to name a
+        // result/identification variable, so each FK is grouped by its SELECT alias.
+        if (!$this->onePivotRowPerMember($builder, $association, \sprintf('IDENTITY(%1$s.%2$s) = IDENTITY(pivot.%2$s)', self::PIVOT_REPRESENTATIVE_ALIAS, $association->parentProperty))) {
+            $builder->groupBy('jsonapi_parent_id')->addGroupBy('jsonapi_far_id');
+        }
 
         foreach (PivotFields::storedFor($relation) as $field) {
             // A hidden pivot field is filterable/sortable but never rendered, so it is
@@ -2320,8 +2333,8 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $builder = $this->pivotBatchQuery($relatedType, $parents, $relation);
         $builder = $this->extend($builder, new ExtensionContext($relatedType, QueryPurpose::FetchRelatedCollection, $request, aliases: ExtensionAliases::of($builder), phase: ExtensionPhase::Ids));
         $builder = $this->applier->apply($criteria, $builder, $this->filterHandler, $this->sortHandler);
-        $this->idsFirst->orderByIdWhenUnordered($builder);
-        $this->idsFirst->selectScalars($builder, []);
+        $this->idsFirst->tiebreakById($builder);
+        $this->idsFirst->selectScalars($builder, [], ['pivot']);
 
         /** @var list<array<int|string, mixed>> $idRows */
         $idRows = $builder->getQuery()->getResult();
@@ -2371,7 +2384,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
         $countable = $criteria->wantsCount;
         $rowCap = $window->offset + $window->limit + ($countable ? 0 : 1);
-        $this->idsFirst->selectScalars($builder, []);
+        $this->idsFirst->selectScalars($builder, [], ['pivot']);
         // A member deleted before its load keeps its row, so the page still counts it for hasMore.
         $rows = $this->withFarEntities($this->windowedBatch->windowRows($builder, $order, $rowCap, $countable), $relatedType, $request, keepMissing: true);
 
@@ -2447,7 +2460,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             $order[] = [$alias, $column->descending];
         }
 
-        $this->idsFirst->selectScalars($builder, []);
+        $this->idsFirst->selectScalars($builder, [], ['pivot']);
         try {
             $rows = $this->windowedBatch->windowRows($builder, $order, $window->limit + 1, false, nullsLargest: true);
         } catch (QueryException $e) {
@@ -2603,9 +2616,11 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
                 'WITH',
                 DoctrineIdentifiers::joins('pivot.' . $association->farProperty, $relatedMetadata, self::ROOT_ALIAS),
             )
-            ->andWhere(\sprintf('pivot.%s IN (:jsonapi_parents)', $association->parentProperty))
-            ->groupBy(BatchScope::PARENT_DISCRIMINATOR_ALIAS)
-            ->addGroupBy(\sprintf('%s.%s', self::ROOT_ALIAS, $relatedMetadata->getSingleIdentifierFieldName()));
+            ->andWhere(\sprintf('pivot.%s IN (:jsonapi_parents)', $association->parentProperty));
+        if (!$this->onePivotRowPerMember($builder, $association, \sprintf('IDENTITY(%1$s.%2$s) = IDENTITY(pivot.%2$s)', self::PIVOT_REPRESENTATIVE_ALIAS, $association->parentProperty))) {
+            $builder->groupBy(BatchScope::PARENT_DISCRIMINATOR_ALIAS)
+                ->addGroupBy(\sprintf('%s.%s', self::ROOT_ALIAS, $relatedMetadata->getSingleIdentifierFieldName()));
+        }
         $this->ids->bindList($builder, 'jsonapi_parents', $parentMetadata, $parentKeys);
 
         foreach (PivotFields::storedFor($relation) as $field) {
@@ -2774,15 +2789,16 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      * declared pivot field selected as a `pivot_<field>` scalar alias so the values
      * ride each hydrated row.
      *
-     * The query `GROUP BY`s the far entity id so it returns exactly ONE row per
-     * distinct far member. This keeps pagination correct and the pivot map sound
-     * under **duplicate membership** — the same far entity joined to the parent by
-     * more than one association-entity row (a track added to a playlist at two
-     * positions). Without the grouping the inner join fans that member out one row
-     * per pivot row, so a windowed `LIMIT`/`OFFSET` would split a member across pages
-     * and the pivot map (keyed by member id) would last-row-win; grouped, the window
-     * is over distinct members and each member yields a single representative pivot
-     * row. The pivot relation therefore renders **one** membership's values per
+     * The query keeps one association row per far member, the one with the least id
+     * ({@see onePivotRowPerMember()}), so it returns exactly ONE row per distinct far
+     * member. This keeps pagination correct and the pivot map sound under **duplicate
+     * membership** — the same far entity joined to the parent by more than one
+     * association-entity row (a track added to a playlist at two positions). Without it
+     * the inner join fans that member out one row per pivot row, so a windowed
+     * `LIMIT`/`OFFSET` would split a member across pages and the pivot map (keyed by
+     * member id) would last-row-win. Picking a row rather than grouping keeps every pivot
+     * column a plain column of that row, which strict engines accept in the select list,
+     * the `ORDER BY` and a keyset. The pivot relation therefore renders **one** membership's values per
      * member: where a member appears more than once the rendered pivot meta reflects
      * a representative row (the contract — pivot meta is a single per-member value
      * set, not a list).
@@ -2803,9 +2819,11 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
                 'WITH',
                 DoctrineIdentifiers::joins('pivot.' . $association->farProperty, $relatedMetadata, self::ROOT_ALIAS),
             )
-            ->andWhere(\sprintf('pivot.%s IN (:jsonapi_parent)', $association->parentProperty))
-            // One row per distinct far member — see the docblock (duplicate membership).
-            ->groupBy(\sprintf('%s.%s', self::ROOT_ALIAS, $idField));
+            ->andWhere(\sprintf('pivot.%s IN (:jsonapi_parent)', $association->parentProperty));
+        // One row per distinct far member — see the docblock (duplicate membership).
+        if (!$this->onePivotRowPerMember($builder, $association, \sprintf('%s.%s IN (:jsonapi_parent)', self::PIVOT_REPRESENTATIVE_ALIAS, $association->parentProperty))) {
+            $builder->groupBy(\sprintf('%s.%s', self::ROOT_ALIAS, $idField));
+        }
         $parentMetadata = $this->entityManager->getClassMetadata($parent::class);
         $this->ids->bindList($builder, 'jsonapi_parent', $parentMetadata, DoctrineIdentifiers::caseForms([$this->ids->valueOf($parentMetadata, $parent)])[0]);
 
@@ -2825,6 +2843,40 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
     }
 
     /**
+     * Keeps one association row per parent and far member on a pivot query, `pivot` its
+     * association alias: the row with the least id among the rows `$sameParent` (DQL over
+     * {@see PIVOT_REPRESENTATIVE_ALIAS}) pairs with the same far member. Every pivot
+     * column then reads that one row, so a strict engine needs no aggregate and a filter,
+     * sort or keyset on a pivot column reads the row the page renders. An association
+     * keyed by its parent and far member holds one row per pair already. False when the
+     * association has no single id to pick the row by, so the caller groups instead.
+     */
+    private function onePivotRowPerMember(QueryBuilder $builder, PivotAssociation $association, string $sameParent): bool
+    {
+        $metadata = $this->entityManager->getClassMetadata($association->entityClass);
+        $fields = $metadata->getIdentifierFieldNames();
+        $pair = [$association->parentProperty, $association->farProperty];
+        if (\count($fields) === 2 && \array_diff($fields, $pair) === []) {
+            return true;
+        }
+        if ($metadata->isIdentifierComposite) {
+            return false;
+        }
+
+        $builder->andWhere(\sprintf(
+            'NOT EXISTS (SELECT 1 FROM %1$s %2$s WHERE %3$s AND IDENTITY(%2$s.%4$s) = IDENTITY(pivot.%4$s) AND %5$s < %6$s)',
+            $association->entityClass,
+            self::PIVOT_REPRESENTATIVE_ALIAS,
+            $sameParent,
+            $association->farProperty,
+            DoctrineIdentifiers::path($metadata, self::PIVOT_REPRESENTATIVE_ALIAS),
+            DoctrineIdentifiers::path($metadata, 'pivot'),
+        ));
+
+        return true;
+    }
+
+    /**
      * Runs the pivot query as an ids query, loads the far entities through `$load`, and
      * returns the "mixed" rows — each a `[0 => farEntity, 'pivot_<field>' => value, …]`
      * map (the far entity at index 0, the scalar pivot fields under their
@@ -2836,7 +2888,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      */
     private function pivotRows(QueryBuilder $builder, \Closure $load): array
     {
-        return $this->idsFirst->rows($builder, $load, once: true);
+        return $this->idsFirst->rows($builder, $load, once: true, ownJoins: ['pivot']);
     }
 
     /**
