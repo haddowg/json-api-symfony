@@ -471,13 +471,17 @@ final class InMemoryDataProvider implements DataProviderInterface, PivotAwarePro
     }
 
     /**
-     * `$criteria` with the PK tiebreak ({@see withPkTiebreak()}) when it is sorted, by
-     * request or by default, and doesn't carry the tiebreak already.
+     * `$criteria` with the PK tiebreak ({@see withPkTiebreak()}) when a sort is in force,
+     * a requested sort on a type that declares sorts or a default sort, and it doesn't
+     * carry the tiebreak already.
      */
     private function withPkTiebreakWhenSorted(CollectionCriteria $criteria): CollectionCriteria
     {
-        // A type declaring no sort keeps its "sorting unsupported" refusal.
-        if (($criteria->queryParameters->sort === [] && $criteria->defaultSort === []) || $criteria->sorts === []) {
+        // A requested sort on a type declaring none keeps its "sorting unsupported" refusal.
+        $sorted = $criteria->queryParameters->sort !== []
+            ? $criteria->sorts !== []
+            : $criteria->defaultSort !== [];
+        if (!$sorted) {
             return $criteria;
         }
         foreach ($criteria->sorts as $sort) {
