@@ -1008,7 +1008,7 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
             // A pivot's members are the far ids of the owner's association rows.
             $rowAlias = $stem . '_row';
             $membership = $entityManager->createQueryBuilder()
-                ->select(\sprintf('IDENTITY(%s.%s)', $rowAlias, $pivot->farProperty))
+                ->select(DoctrineIdentifiers::fieldPath($entityManager->getClassMetadata($pivot->entityClass), $rowAlias, $pivot->farProperty))
                 ->from($pivot->entityClass, $rowAlias)
                 ->where(DoctrineIdentifiers::joins($rowAlias . '.' . $pivot->parentProperty, $ownerMetadata, $alias));
         } else {

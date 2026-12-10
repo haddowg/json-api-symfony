@@ -376,15 +376,10 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
     {
         $entityClass = $this->entityClassFor($type);
 
-        $builder = $this->entityManager
-            ->getRepository($entityClass)
-            ->createQueryBuilder(self::ROOT_ALIAS);
-
         // The primary collection: the SPI fetchCollection carries no request, so the
         // context's request is null. A related load of the same type reports the
         // distinct FetchRelatedCollection purpose (and carries the request).
-        $builder = $this->extend($builder, new ExtensionContext($type, QueryPurpose::FetchCollection, aliases: ExtensionAliases::of($builder), phase: ExtensionPhase::Ids));
-        $load = $this->loader($type, QueryPurpose::FetchCollection);
+        [$builder, $load] = $this->listRead($type, QueryPurpose::FetchCollection);
 
         // A cursor (keyset) window is its own pushed-down execution (the keyset
         // WHERE + the forced NULL=largest ORDER BY); the OffsetWindow / null-window
@@ -407,11 +402,8 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
     }
 
     /**
-     * Runs `$builder`, already filtered and sorted, through `$criteria`'s window: the whole
-     * set, a counted page, or a count-free page over-fetched by one. Each read is an ids
-     * query and a load through `$load`. A count-free page decides `hasMore` from the ids
-     * query's rows, so a row deleted before its load shortens the page without hiding the
-     * pages after it.
+     * Runs `$builder`, already filtered and sorted, through `$criteria`'s window, each read
+     * an ids query and a load through `$load` ({@see IdsFirstQuery::window()}).
      *
      * @param \Closure(): QueryBuilder $load
      *
@@ -419,72 +411,38 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      */
     private function windowed(QueryBuilder $builder, CollectionCriteria $criteria, \Closure $load): CollectionResult
     {
-        $window = $criteria->window;
-        if ($window instanceof OffsetWindow && !$criteria->wantsCount) {
-            [$rows, $hasMore] = $this->idsFirst->probe(
-                (clone $builder)->setFirstResult($window->offset)->setMaxResults($window->limit + 1),
-                $load,
-                $window->limit,
-                once: true,
-            );
-
-            return new CollectionResult($this->entitiesOf($rows), total: null, windowed: true, hasMore: $hasMore);
-        }
-
-        return $this->windowExecutor->run(
-            $window,
-            countable: $criteria->wantsCount,
-            all: fn(): array => $this->items($builder, $load),
+        return $this->idsFirst->window(
+            $builder,
+            $load,
+            $criteria->window,
+            $criteria->wantsCount,
             count: fn(): int => $this->count($builder),
-            page: fn(int $offset, int $limit): array => $this->items(
-                (clone $builder)->setFirstResult($offset)->setMaxResults($limit),
-                $load,
-            ),
-            // The count-free branch runs above.
-            probe: fn(int $offset, int $limit): array => $this->items(
-                (clone $builder)->setFirstResult($offset)->setMaxResults($limit),
-                $load,
-            ),
+            map: static fn(array $rows): array => IdsFirstQuery::firstOccurrences(\array_column($rows, 0)),
         );
     }
 
     /**
-     * The entity at index 0 of each row.
-     *
-     * @param list<array<int|string, mixed>> $rows
-     *
-     * @return list<object>
-     */
-    private function entitiesOf(array $rows): array
-    {
-        $entities = [];
-        foreach ($rows as $row) {
-            $entity = $row[0] ?? null;
-            if (\is_object($entity)) {
-                // A repeat an extension's join makes is kept once, where it first falls.
-                $entities[\spl_object_id($entity)] ??= $entity;
-            }
-        }
-
-        return \array_values($entities);
-    }
-
-    /**
-     * Builds the load query of a list read of `$type`: a fresh builder rooted on the
-     * entity with the type's extensions applied for `$purpose` in the
+     * The two queries of a list read of `$type`: the ids query, `$builder` or a fresh
+     * builder rooted on the entity, with the type's extensions applied for `$purpose` in
+     * the {@see ExtensionPhase::Ids} phase, and the loader that builds its load query, a
+     * fresh builder with the extensions applied again for `$purpose` in the
      * {@see ExtensionPhase::Load} phase. The ids are added by {@see IdsFirstQuery}.
      *
-     * @return \Closure(): QueryBuilder
+     * @return array{QueryBuilder, \Closure(): QueryBuilder}
      */
-    private function loader(string $type, QueryPurpose $purpose, ?JsonApiRequestInterface $request = null, ?ActionDescriptor $action = null): \Closure
+    private function listRead(string $type, QueryPurpose $purpose, ?JsonApiRequestInterface $request = null, ?ActionDescriptor $action = null, ?QueryBuilder $builder = null): array
     {
         $entityClass = $this->entityClassFor($type);
+        $builder ??= $this->entityManager->getRepository($entityClass)->createQueryBuilder(self::ROOT_ALIAS);
 
-        return function () use ($type, $entityClass, $purpose, $request, $action): QueryBuilder {
-            $builder = $this->entityManager->getRepository($entityClass)->createQueryBuilder(self::ROOT_ALIAS);
+        return [
+            $this->extend($builder, new ExtensionContext($type, $purpose, $request, $action, ExtensionAliases::of($builder), ExtensionPhase::Ids)),
+            function () use ($type, $entityClass, $purpose, $request, $action): QueryBuilder {
+                $builder = $this->entityManager->getRepository($entityClass)->createQueryBuilder(self::ROOT_ALIAS);
 
-            return $this->extend($builder, new ExtensionContext($type, $purpose, $request, $action, ExtensionAliases::of($builder), ExtensionPhase::Load));
-        };
+                return $this->extend($builder, new ExtensionContext($type, $purpose, $request, $action, ExtensionAliases::of($builder), ExtensionPhase::Load));
+            },
+        ];
     }
 
     /**
@@ -493,20 +451,11 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      */
     public function queryFiltered(string $type, CollectionCriteria $criteria, ActionDescriptor $action): QueryBuilder
     {
-        return $this->filtered($type, $criteria, $action, ExtensionPhase::Combined);
-    }
-
-    /**
-     * The type's extensions under {@see QueryPurpose::ActionCollection} in `$phase`, then
-     * the action's filters, on a fresh builder rooted on the entity.
-     */
-    private function filtered(string $type, CollectionCriteria $criteria, ActionDescriptor $action, ExtensionPhase $phase): QueryBuilder
-    {
         $builder = $this->entityManager
             ->getRepository($this->entityClassFor($type))
             ->createQueryBuilder(self::ROOT_ALIAS);
 
-        $builder = $this->extend($builder, new ExtensionContext($type, QueryPurpose::ActionCollection, $criteria->request, $action, ExtensionAliases::of($builder), $phase));
+        $builder = $this->extend($builder, new ExtensionContext($type, QueryPurpose::ActionCollection, $criteria->request, $action, ExtensionAliases::of($builder), ExtensionPhase::Combined));
 
         return $this->applier->applyFilters($criteria, $builder, $this->filterHandler);
     }
@@ -523,13 +472,13 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $metadata = $this->entityManager->getClassMetadata($this->entityClassFor($type));
         $column = DoctrineIdentifiers::path($metadata, self::ROOT_ALIAS);
 
-        $base = $this->filtered($type, $criteria, $action, ExtensionPhase::Ids);
+        [$base, $load] = $this->listRead($type, QueryPurpose::ActionCollection, $criteria->request, $action);
+        $base = $this->applier->applyFilters($criteria, $base, $this->filterHandler);
         $base->resetDQLPart('orderBy');
         $base->orderBy($column, 'ASC');
         $base->setMaxResults($batch);
         $ids = $this->idsFirst->idsQuery($base);
         $idAliases = $this->idsFirst->idAliases($metadata);
-        $load = $this->loader($type, QueryPurpose::ActionCollection, $criteria->request, $action);
 
         $managed = UnitOfWorkSnapshot::beforeBatches($this->entityManager);
         $after = null;
@@ -542,9 +491,8 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
             /** @var list<array<int|string, mixed>> $idRows */
             $idRows = $builder->getQuery()->getResult();
-            foreach ($this->idsFirst->attach($idRows, $metadata, $idAliases, $load, once: true) as $row) {
-                \assert(\is_object($row[0]));
-                yield $row[0];
+            foreach (IdsFirstQuery::firstOccurrences(\array_column($this->idsFirst->attach($idRows, $metadata, $idAliases, $load), 0)) as $entity) {
+                yield $entity;
             }
 
             // The next batch starts after the last id the ids query read, whether or not
@@ -633,23 +581,12 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         // the values the rows were ordered by even when a row is updated or deleted before
         // its load. A backward page is reversed only after the slice.
         $total = $counter === null ? null : $this->count($counter);
-        [$rows, $hasMore] = $this->idsFirst->probe((clone $builder)->setMaxResults($window->limit + 1), $load, $window->limit, keepMissing: true);
+        [$rows, $hasMore] = $this->idsFirst->probe((clone $builder)->setMaxResults($window->limit + 1), $load, $window->limit);
         $page = \array_values($backward ? \array_reverse($rows) : $rows);
 
-        $minted = $this->minter->mint(
-            $window,
-            \array_map(static fn(KeysetColumn $c): KeysetColumn => new KeysetColumn($c->column, $c->descending), $columns),
-            \array_map(static fn(array $row): \ArrayObject => new \ArrayObject($row), $page),
-            $hasMore,
-            static function (object $row, string $column) use ($keyset): string|int|float|bool|null {
-                \assert($row instanceof \ArrayObject);
+        $minted = $keyset->mint($this->minter, $window, $columns, $page, $hasMore, total: $total);
 
-                return $keyset->readCursorValue($row, $column);
-            },
-            $total,
-        );
-
-        return new CursorCollectionResult($this->entitiesOf($page), $minted->cursorBefore, $minted->cursorAfter, $minted->hasPrevious, $minted->hasMore, $total);
+        return new CursorCollectionResult(IdsFirstQuery::firstOccurrences(\array_column($page, 0)), $minted->cursorBefore, $minted->cursorAfter, $minted->hasPrevious, $minted->hasMore, $total);
     }
 
     public function keysCursorSort(string $type, SortInterface $sort): bool
@@ -757,9 +694,9 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         // entity stays the outer root, so the shared machinery below is identical).
         $this->relationScope->scopeToParent($builder, self::ROOT_ALIAS, $relatedClass, $parent, $relation);
 
-        $builder = $this->extend($builder, new ExtensionContext($relatedType, QueryPurpose::FetchRelatedCollection, $request, aliases: ExtensionAliases::of($builder), phase: ExtensionPhase::Ids));
+        [$builder, $load] = $this->listRead($relatedType, QueryPurpose::FetchRelatedCollection, $request, builder: $builder);
 
-        return $this->relatedPage($relatedClass, $builder, $criteria, $this->loader($relatedType, QueryPurpose::FetchRelatedCollection, $request));
+        return $this->relatedPage($relatedClass, $builder, $criteria, $load);
     }
 
     /**
@@ -861,7 +798,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         // as it is; an association this cannot batch is unsupported, which the
         // orchestrator refuses when the related type is scoped.
         // A pivot belongsToMany reaches its members through the association entity, not a
-        // parent property, so it reads through its own grouped pivot query.
+        // parent property, so it reads through its own pivot query.
         $pivotRelatedType = $relation->relatedTypes()[0] ?? $parentType;
         if ($relation->isToMany() && $this->supportsPivot($pivotRelatedType, $relation)) {
             return $this->fetchPivotBatch($parentType, $parents, $pivotRelatedType, $relation, $criteria, $request);
@@ -1335,19 +1272,11 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             return $this->partitionPairs($builder, $scope->relatedClass, $relatedType, $parentMetadata, $encoder, $request);
         }
 
-        $partitions = [];
-        foreach ($this->idsFirst->rows($builder, $this->includeLoader($relatedType, $request, QueryPurpose::FetchRelatedCollection)) as $row) {
-            $related = $row[0] ?? null;
-            $wireId = $this->ids->wireId($parentMetadata, $row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null, $encoder);
-            if (!\is_object($related) || $wireId === null) {
-                continue;
-            }
-
-            // A member an extension's join repeats is kept once per parent, first where it falls.
-            $partitions[$wireId][\spl_object_id($related)] ??= $related;
-        }
-
-        return \array_map(\array_values(...), $partitions);
+        // A member an extension's join repeats is kept once per parent, first where it falls.
+        return IdsFirstQuery::firstOccurrencesBy(
+            $this->idsFirst->rows($builder, $this->includeLoader($relatedType, $request, QueryPurpose::FetchRelatedCollection)),
+            fn(array $row): ?string => $this->ids->wireId($parentMetadata, $row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null, $encoder),
+        );
     }
 
     /**
@@ -1381,30 +1310,17 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $pairs = $builder->getQuery()->getResult();
         $relatedMetadata = $this->entityManager->getClassMetadata($relatedClass);
 
-        // Load the distinct related entities by id, keyed by id.
-        $entitiesById = $this->idsFirst->load(
-            $pairs,
-            $relatedMetadata,
-            [$relatedMetadata->getSingleIdentifierFieldName() => BatchScope::RELATED_DISCRIMINATOR_ALIAS],
-            $this->includeLoader($relatedType, $request, QueryPurpose::IncludeHydration),
+        // Load the distinct related entities by id and re-associate each ordered pair to
+        // its parent's partition.
+        return IdsFirstQuery::firstOccurrencesBy(
+            $this->idsFirst->attach(
+                $pairs,
+                $relatedMetadata,
+                [$relatedMetadata->getSingleIdentifierFieldName() => BatchScope::RELATED_DISCRIMINATOR_ALIAS],
+                $this->includeLoader($relatedType, $request, QueryPurpose::IncludeHydration),
+            ),
+            fn(array $row): ?string => $this->ids->wireId($parentMetadata, $row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null, $encoder),
         );
-
-        // Re-associate each ordered pair to its parent's partition.
-        $partitions = [];
-        foreach ($pairs as $pair) {
-            $wireId = $this->ids->wireId($parentMetadata, $pair[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null, $encoder);
-            $relatedKey = $this->ids->key($relatedMetadata, $pair[BatchScope::RELATED_DISCRIMINATOR_ALIAS] ?? null);
-            if ($wireId === null || $relatedKey === null) {
-                continue;
-            }
-            $entity = $entitiesById[$relatedKey] ?? null;
-            if ($entity === null) {
-                continue;
-            }
-            $partitions[$wireId][\spl_object_id($entity)] ??= $entity;
-        }
-
-        return \array_map(\array_values(...), $partitions);
     }
 
     /**
@@ -1883,10 +1799,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         CollectionCriteria $criteria,
         JsonApiRequestInterface $request,
     ): PivotCollectionResult|PivotCursorCollectionResult {
-        $builder = $this->pivotQuery($relatedType, $parent, $relation);
-
-        $builder = $this->extend($builder, new ExtensionContext($relatedType, QueryPurpose::FetchRelatedCollection, $request, aliases: ExtensionAliases::of($builder), phase: ExtensionPhase::Ids));
-        $load = $this->loader($relatedType, QueryPurpose::FetchRelatedCollection, $request);
+        [$builder, $load] = $this->listRead($relatedType, QueryPurpose::FetchRelatedCollection, $request, builder: $this->pivotQuery($relatedType, $parent, $relation));
 
         // A cursor (keyset) window is its own execution — the keyset owns the order
         // (forced NULL=largest + PK tiebreak), so only the FILTERS apply here (the
@@ -1924,7 +1837,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         // WindowExecutor: the executor is generic over OBJECT entities,
         // but a pivot fetch windows over "mixed" rows (each `[0 => farEntity,
         // 'pivot_<field>' => value]`), and the far-entity windowing cannot be separated
-        // from the per-member pivot map — they ride the SAME grouped query. So this
+        // from the per-member pivot map — they ride the SAME query. So this
         // path mirrors the executor's branches in-place (the same count-free probe /
         // countable count), keeping it behaviour-identical until the pivot row shape is
         // reconciled with the executor's entity contract.
@@ -1952,8 +1865,8 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      * executor is generic over object entities, so the pivot's "mixed" rows cannot ride
      * it; see {@see fetchRelatedPivotCollection()}). The window is applied with `LIMIT
      * $limit + 1` (one far member past the page), so the surplus row proves a further
-     * page exists without any `COUNT`. The pivot query already groups one row per
-     * distinct far member (see {@see pivotQuery()}), so the over-fetch and slice are
+     * page exists without any `COUNT`. The pivot query already keeps one row per
+     * distinct far member ({@see onePivotRowPerMember()}), so the over-fetch and slice are
      * over distinct members. The surplus is dropped before the pivot map is built; the
      * result carries a `null` total with {@see PivotCollectionResult::$windowed} true so
      * the handler builds a count-free page.
@@ -1971,7 +1884,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
     ): PivotCollectionResult {
         $builder->setFirstResult($window->offset)->setMaxResults($window->limit + 1);
         // The ids query decides `hasMore` and the slice.
-        [$rows, $hasMore] = $this->idsFirst->probe($builder, $load, $window->limit, once: true, ownJoins: ['pivot']);
+        [$rows, $hasMore] = $this->idsFirst->probe($builder, $load, $window->limit);
 
         return $this->pivotResult($rows, $relatedType, $relation, total: null, windowed: true, hasMore: $hasMore);
     }
@@ -2047,22 +1960,12 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         // `pivot` join included, so the cursors mint from the values the rows were ordered
         // by even when a member is updated or deleted before its load. A backward page is
         // re-oriented to natural forward order after the slice.
-        [$page, $hasSurplus] = $this->idsFirst->probe((clone $builder)->setMaxResults($window->limit + 1), $load, $window->limit, keepMissing: true, ownJoins: ['pivot']);
+        [$page, $hasSurplus] = $this->idsFirst->probe((clone $builder)->setMaxResults($window->limit + 1), $load, $window->limit);
         if ($backward) {
             $page = \array_reverse($page);
         }
 
-        $minted = $this->minter->mint(
-            $window,
-            \array_map(static fn(KeysetColumn $c): KeysetColumn => new KeysetColumn($c->column, $c->descending), $columns),
-            \array_map(static fn(array $row): \ArrayObject => new \ArrayObject($row), $page),
-            $hasSurplus,
-            static function (object $row, string $column) use ($keyset): string|int|float|bool|null {
-                \assert($row instanceof \ArrayObject);
-
-                return $keyset->readCursorValue($row, $column);
-            },
-        );
+        $minted = $keyset->mint($this->minter, $window, $columns, $page, $hasSurplus);
 
         // Items + pivot map come from the same sliced rows the tokens were minted
         // off, through the shared row → result builder.
@@ -2127,7 +2030,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
         // The map needs only each member's id beside its pivot values, so no member loads.
         /** @var list<array<string, mixed>> $rows */
-        $rows = $this->idsFirst->idsQuery($builder, ['pivot'])->getQuery()->getResult();
+        $rows = $this->idsFirst->idsQuery($builder)->getQuery()->getResult();
         $map = [];
         foreach ($rows as $row) {
             $wireId = $this->ids->wireId($metadata, $row[$idAlias] ?? null, $encoder);
@@ -2147,10 +2050,11 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      *
      * It scopes the join's parent-side `ManyToOne` to the parent SET (`WHERE
      * pivot.<parentProperty> IN (:parents)`) and projects the parent FK, the far member's
-     * own id, joined through the far FK, and the pivot columns as SCALARS, grouped by `(parentId, farId)` so it returns one row
-     * per distinct (parent, far member) pair — the per-parent equivalent of the
-     * single-parent query's per-far-member grouping (so duplicate membership renders one
-     * representative pivot row per member, exactly as the single-parent path does). It
+     * own id, joined through the far FK, and the pivot columns as SCALARS, keeping one
+     * association row per (parent, far member) pair ({@see onePivotRowPerMember()}) — the
+     * per-parent equivalent of the single-parent query's one row per far member (so
+     * duplicate membership renders one representative pivot row per member, exactly as
+     * the single-parent path does). It
      * does NOT hydrate the far entity: an object result would dedup a far member shared
      * across parents under Doctrine's identity map and lose one parent's row, and the map
      * needs only ids + pivot values. Each row's pivot scalars are cast and keyed by the
@@ -2278,17 +2182,18 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
     }
 
     /**
-     * A page of parents' pivot relation, in one grouped query over the association
-     * entity. It is {@see fetchRelatedPivotCollection()} for every parent at once: the
-     * same join, filters, extensions and order, scoped to the page with
-     * `pivot.<parentProperty> IN (:parents)` and grouped by parent and far member, so each
-     * parent keeps one row per distinct member as the single-parent query does.
+     * A page of parents' pivot relation, in one ids query over the association entity and
+     * one load of the far members. It is {@see fetchRelatedPivotCollection()} for every
+     * parent at once: the same join, filters, extensions and order, scoped to the page with
+     * `pivot.<parentProperty> IN (:parents)`, keeping one association row per parent and
+     * far member ({@see onePivotRowPerMember()}), so each parent keeps one row per
+     * distinct member as the single-parent query does.
      *
-     * Each row carries the far entity, the parent id and the pivot fields, and the far
-     * entity hydrates once per parent, so a member two parents share keeps both parents'
-     * pivot values. A page costs one query per relation however many parents it holds.
+     * Each row carries the parent id, the far id and the pivot fields, so a member two
+     * parents share keeps both parents' pivot values. A page costs the same queries
+     * however many parents it holds.
      *
-     * A windowed include (an offset page) wraps the grouped query in a per-parent
+     * A windowed include (an offset page) wraps the ids query in a per-parent
      * `ROW_NUMBER` window, and a counted one adds the per-parent total, so each parent
      * reads at most a page. A first cursor page is the same window ordered by the keyset.
      * Window functions turned off, a sort that is not a plain column, a counted cursor
@@ -2330,17 +2235,11 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             return $this->fetchPivotBatchPerParent($parentType, $parents, $relatedType, $relation, $criteria, $request);
         }
 
-        $builder = $this->pivotBatchQuery($relatedType, $parents, $relation);
-        $builder = $this->extend($builder, new ExtensionContext($relatedType, QueryPurpose::FetchRelatedCollection, $request, aliases: ExtensionAliases::of($builder), phase: ExtensionPhase::Ids));
-        $builder = $this->applier->apply($criteria, $builder, $this->filterHandler, $this->sortHandler);
-        $this->idsFirst->tiebreakById($builder);
-        $this->idsFirst->selectScalars($builder, [], ['pivot']);
-
         /** @var list<array<int|string, mixed>> $idRows */
-        $idRows = $builder->getQuery()->getResult();
+        $idRows = $this->pivotBatchIdsQuery($relatedType, $parents, $relation, $criteria, $request)->getQuery()->getResult();
 
         $results = [];
-        foreach ($this->pivotRowsByParent($this->withFarEntities($idRows, $relatedType, $request), $parentType, $parents) as $wireId => $rows) {
+        foreach ($this->withFarEntities($this->pivotRowsByParent($idRows, $parentType, $parents), $relatedType, $request) as $wireId => $rows) {
             $results[$wireId] = $this->pivotResult($rows, $relatedType, $relation, null);
         }
 
@@ -2348,15 +2247,15 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
     }
 
     /**
-     * The windowed arm of {@see fetchPivotBatch()}: the grouped pivot query with only its
+     * The windowed arm of {@see fetchPivotBatch()}: the pivot ids query with only its
      * filters applied, each sort column projected as a `jsonapi_sort_<n>` scalar, wrapped
      * in the per-parent `ROW_NUMBER` window. The window orders by those scalars and then
-     * the far id, which is the order the grouped single-parent query returns its rows in.
+     * the far id, which is the order the single-parent query returns its rows in.
      * A counted relation caps each parent at the page and reads its total off
      * `COUNT(*) OVER` the parent's distinct members. A count-free one caps at the page
-     * plus one and reads the surplus row as `hasMore`. The results match the
-     * single-parent query's: a counted page carries its total, a count-free page is
-     * windowed with `hasMore`.
+     * plus one and reads the surplus row as `hasMore`. Only the page's far members load.
+     * The results match the single-parent query's: a counted page carries its total, a
+     * count-free page is windowed with `hasMore`.
      *
      * @param list<object>                    $parents
      * @param list<array{0: string, 1: bool}> $orderBy the DQL path of each sort column and whether it descends
@@ -2371,62 +2270,46 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         array $orderBy,
         JsonApiRequestInterface $request,
     ): RelatedBatch {
-        $builder = $this->pivotBatchQuery($relatedType, $parents, $relation);
-        $builder = $this->extend($builder, new ExtensionContext($relatedType, QueryPurpose::FetchRelatedCollection, $request, aliases: ExtensionAliases::of($builder), phase: ExtensionPhase::Ids));
-        $builder = $this->applier->apply($this->filtersOnly($criteria), $builder, $this->filterHandler, $this->sortHandler);
-
         $order = [];
-        foreach ($orderBy as $i => [$path, $descending]) {
-            $alias = \sprintf('jsonapi_sort_%d', $i);
-            $builder->addSelect(\sprintf('%s AS %s', $path, $alias));
-            $order[] = [$alias, $descending];
-        }
+        $builder = $this->pivotBatchIdsQuery($relatedType, $parents, $relation, $criteria, $request, static function (QueryBuilder $builder) use ($orderBy, &$order): void {
+            foreach ($orderBy as $i => [$path, $descending]) {
+                $alias = DoctrineKeyset::windowAlias($i);
+                $builder->addSelect(\sprintf('%s AS %s', $path, $alias));
+                $order[] = [$alias, $descending];
+            }
+        });
 
         $countable = $criteria->wantsCount;
         $rowCap = $window->offset + $window->limit + ($countable ? 0 : 1);
-        $this->idsFirst->selectScalars($builder, [], ['pivot']);
-        // A member deleted before its load keeps its row, so the page still counts it for hasMore.
-        $rows = $this->withFarEntities($this->windowedBatch->windowRows($builder, $order, $rowCap, $countable), $relatedType, $request, keepMissing: true);
+        $byParent = $this->pivotRowsByParent($this->windowRowsInOrder($builder, $order, $rowCap, $countable), $parentType, $parents);
 
-        // The outer select carries no ORDER BY, so each parent's rows are put back in
-        // row-number order.
-        \usort($rows, static fn(array $a, array $b): int => (\is_numeric($a['rn'] ?? null) ? (int) $a['rn'] : 0) <=> (\is_numeric($b['rn'] ?? null) ? (int) $b['rn'] : 0));
+        // Only the page's members load. A member deleted before its load keeps its row,
+        // so the page still counts it for hasMore.
+        $pages = $this->withFarEntities(\array_map(static fn(array $rows): array => \array_slice($rows, $window->offset, $window->limit), $byParent), $relatedType, $request);
 
         $results = [];
-        foreach ($this->pivotRowsByParent($rows, $parentType, $parents) as $wireId => $parentRows) {
+        foreach ($byParent as $wireId => $parentRows) {
             if ($countable) {
                 $total = $parentRows[0]['total'] ?? 0;
-                $results[$wireId] = $this->pivotResult(
-                    \array_slice($parentRows, $window->offset, $window->limit),
-                    $relatedType,
-                    $relation,
-                    \is_numeric($total) ? (int) $total : 0,
-                );
+                $results[$wireId] = $this->pivotResult($pages[$wireId], $relatedType, $relation, \is_numeric($total) ? (int) $total : 0);
 
                 continue;
             }
 
-            $page = \array_slice($parentRows, $window->offset, $window->limit + 1);
-            $hasMore = \count($page) > $window->limit;
-            $results[$wireId] = $this->pivotResult(
-                $hasMore ? \array_slice($page, 0, $window->limit) : $page,
-                $relatedType,
-                $relation,
-                total: null,
-                windowed: true,
-                hasMore: $hasMore,
-            );
+            $hasMore = \count($parentRows) > $window->offset + $window->limit;
+            $results[$wireId] = $this->pivotResult($pages[$wireId], $relatedType, $relation, total: null, windowed: true, hasMore: $hasMore);
         }
 
         return new RelatedBatch($results);
     }
 
     /**
-     * The first cursor page of a pivot relation for every parent in one query: the grouped
-     * pivot query with its filters, each keyset column projected as a `jsonapi_sort_<n>`
+     * The first cursor page of a pivot relation for every parent in one query: the pivot
+     * ids query with its filters, each keyset column projected as a `jsonapi_sort_<n>`
      * scalar, wrapped in the per-parent `ROW_NUMBER` window ordered by the keyset (NULL
      * as the largest value), capped at the page plus one. Each parent's forward cursor is
-     * minted from its page's last row exactly as {@see runPivotCursor()} mints it.
+     * minted from its page's last row exactly as {@see runPivotCursor()} mints it, and
+     * only the page's far members load.
      * `null` when a keyset column is a custom sort, which the window cannot order by.
      *
      * @param list<object> $parents
@@ -2449,20 +2332,17 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $association = $this->pivotAssociation($relation, $parents[0], $relatedClass);
         $keyset = new DoctrineKeyset($metadata, self::ROOT_ALIAS, $aliasOfColumn, ['pivot' => $this->entityManager->getClassMetadata($association->entityClass)], $this->sortHandler, $this->ids);
 
-        $builder = $this->pivotBatchQuery($relatedType, $parents, $relation);
-        $builder = $this->extend($builder, new ExtensionContext($relatedType, QueryPurpose::FetchRelatedCollection, $request, aliases: ExtensionAliases::of($builder), phase: ExtensionPhase::Ids));
-        $builder = $this->applier->apply($this->filtersOnly($criteria), $builder, $this->filterHandler, $this->sortHandler);
-
         $order = [];
-        foreach ($columns as $i => $column) {
-            $alias = \sprintf('jsonapi_sort_%d', $i);
-            $keyset->selectAs($builder, $column, $alias);
-            $order[] = [$alias, $column->descending];
-        }
+        $builder = $this->pivotBatchIdsQuery($relatedType, $parents, $relation, $criteria, $request, static function (QueryBuilder $builder) use ($columns, $keyset, &$order): void {
+            foreach ($columns as $i => $column) {
+                $alias = DoctrineKeyset::windowAlias($i);
+                $keyset->selectAs($builder, $column, $alias);
+                $order[] = [$alias, $column->descending];
+            }
+        });
 
-        $this->idsFirst->selectScalars($builder, [], ['pivot']);
         try {
-            $rows = $this->windowedBatch->windowRows($builder, $order, $window->limit + 1, false, nullsLargest: true);
+            $rows = $this->windowRowsInOrder($builder, $order, $window->limit + 1, false, nullsLargest: true);
         } catch (QueryException $e) {
             // A custom sort's expression the window query can't take is read per parent.
             if (\array_filter($columns, static fn(KeysetColumn $c): bool => $c->sort !== null) === []) {
@@ -2471,33 +2351,15 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
             return null;
         }
-        \usort($rows, static fn(array $a, array $b): int => (\is_numeric($a['rn'] ?? null) ? (int) $a['rn'] : 0) <=> (\is_numeric($b['rn'] ?? null) ? (int) $b['rn'] : 0));
-        $rows = $this->withFarEntities($rows, $relatedType, $request, keepMissing: true);
-
-        $plain = \array_map(static fn(KeysetColumn $c): KeysetColumn => new KeysetColumn($c->column, $c->descending), $columns);
-        // Each level mints from the `jsonapi_sort_<n>` value the window ordered the row by.
-        $aliasOfLevel = [];
-        foreach ($columns as $i => $column) {
-            $aliasOfLevel[$column->column] = \sprintf('jsonapi_sort_%d', $i);
-        }
-        $read = static function (object $row, string $column) use ($keyset, $aliasOfLevel): string|int|float|bool|null {
-            \assert($row instanceof \ArrayObject);
-
-            return $keyset->readAs($row, $column, $aliasOfLevel[$column] ?? '');
-        };
+        $byParent = $this->pivotRowsByParent($rows, $parentType, $parents);
+        $pages = $this->withFarEntities(\array_map(static fn(array $rows): array => \array_slice($rows, 0, $window->limit), $byParent), $relatedType, $request);
 
         $results = [];
-        foreach ($this->pivotRowsByParent($rows, $parentType, $parents) as $wireId => $parentRows) {
+        foreach ($byParent as $wireId => $parentRows) {
             // The cursors mint from the page's rows, a member deleted before its load
             // included; the page's items leave it out.
-            $page = \array_slice($parentRows, 0, $window->limit);
-            $minted = $this->minter->mint(
-                $window,
-                $plain,
-                \array_map(static fn(array $row): \ArrayObject => new \ArrayObject($row), $page),
-                \count($parentRows) > $window->limit,
-                $read,
-            );
+            $page = $pages[$wireId];
+            $minted = $keyset->mint($this->minter, $window, $columns, $page, \count($parentRows) > $window->limit, windowed: true);
             $pivotPage = $this->pivotResult($page, $relatedType, $relation, null);
             $results[$wireId] = new PivotCursorCollectionResult(
                 $pivotPage->items,
@@ -2586,17 +2448,20 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
     }
 
     /**
-     * The grouped pivot query for a page of parents: the far entity rooted at
-     * {@see ROOT_ALIAS}, the association entity joined as `pivot` and scoped to the
-     * page, selecting the far entity plus the parent id, the far id and each rendered
-     * pivot field as scalars, one row per parent and distinct far member. The batch reads
-     * it as an ids query: the far entity's select is dropped and the far members load by
-     * id ({@see withFarEntities()}).
-     * {@see pivotQuery()} is its single-parent twin.
+     * The ids query of a page of parents' pivot relation: the far entity rooted at
+     * {@see ROOT_ALIAS}, the association entity joined as `pivot` and scoped to the page,
+     * keeping one association row per parent and far member
+     * ({@see onePivotRowPerMember()}). It selects only scalars: the parent id, the far id
+     * and each rendered pivot field. The related type's extensions apply in the
+     * {@see ExtensionPhase::Ids} phase, then the criteria: with no `$select`, its filters,
+     * order and the id tiebreak, for a read of every member; with one, its filters only,
+     * and `$select` adds the values a window orders by. The far members load by id
+     * afterwards ({@see withFarEntities()}). {@see pivotQuery()} is its single-parent twin.
      *
-     * @param list<object> $parents
+     * @param list<object>                    $parents
+     * @param ?\Closure(QueryBuilder): void   $select
      */
-    private function pivotBatchQuery(string $relatedType, array $parents, RelationInterface $relation): QueryBuilder
+    private function pivotBatchIdsQuery(string $relatedType, array $parents, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request, ?\Closure $select = null): QueryBuilder
     {
         $relatedClass = $this->entityClassFor($relatedType);
         $association = $this->pivotAssociation($relation, $parents[0], $relatedClass);
@@ -2605,11 +2470,10 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
         [$parentKeys, $parent] = $this->pivotParentScope($parentMetadata, $parents, 'pivot.' . $association->parentProperty);
 
-        $builder = $this->entityManager
-            ->getRepository($relatedClass)
-            ->createQueryBuilder(self::ROOT_ALIAS)
-            ->addSelect(\sprintf('%s AS %s', $parent, BatchScope::PARENT_DISCRIMINATOR_ALIAS))
+        $builder = $this->entityManager->createQueryBuilder()
+            ->select(\sprintf('%s AS %s', $parent, BatchScope::PARENT_DISCRIMINATOR_ALIAS))
             ->addSelect(\sprintf('%s AS %s', DoctrineIdentifiers::path($relatedMetadata, self::ROOT_ALIAS), BatchScope::RELATED_DISCRIMINATOR_ALIAS))
+            ->from($relatedClass, self::ROOT_ALIAS)
             ->innerJoin(
                 $association->entityClass,
                 'pivot',
@@ -2617,6 +2481,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
                 DoctrineIdentifiers::joins('pivot.' . $association->farProperty, $relatedMetadata, self::ROOT_ALIAS),
             )
             ->andWhere(\sprintf('pivot.%s IN (:jsonapi_parents)', $association->parentProperty));
+        IdsFirstQuery::ownJoin($builder, 'pivot');
         if (!$this->onePivotRowPerMember($builder, $association, \sprintf('IDENTITY(%1$s.%2$s) = IDENTITY(pivot.%2$s)', self::PIVOT_REPRESENTATIVE_ALIAS, $association->parentProperty))) {
             $builder->groupBy(BatchScope::PARENT_DISCRIMINATOR_ALIAS)
                 ->addGroupBy(\sprintf('%s.%s', self::ROOT_ALIAS, $relatedMetadata->getSingleIdentifierFieldName()));
@@ -2630,30 +2495,54 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             $builder->addSelect(\sprintf('pivot.%s AS pivot_%s', $field->column() ?? $field->name(), $field->name()));
         }
 
+        $builder = $this->extend($builder, new ExtensionContext($relatedType, QueryPurpose::FetchRelatedCollection, $request, aliases: ExtensionAliases::of($builder), phase: ExtensionPhase::Ids));
+        if ($select === null) {
+            $builder = $this->applier->apply($criteria, $builder, $this->filterHandler, $this->sortHandler);
+            $this->idsFirst->tiebreakById($builder);
+        } else {
+            $builder = $this->applier->apply($this->filtersOnly($criteria), $builder, $this->filterHandler, $this->sortHandler);
+            $select($builder);
+        }
+        $this->idsFirst->selectScalars($builder, []);
+
         return $builder;
     }
 
     /**
-     * The pivot batch's scalar rows, each with its far member loaded by the
-     * `jsonapi_related_id` it holds at index 0, the related type's extensions applied for
-     * the load under {@see QueryPurpose::FetchRelatedCollection}, as the pivot query's are.
-     * A row whose member didn't load is left out, or with `$keepMissing` kept with null at
-     * index 0, so a window can still count it.
+     * A pivot window's rows, in `ROW_NUMBER` order, since the outer select of the window
+     * carries no ORDER BY ({@see WindowedRelationBatch::windowRows()}).
      *
-     * @param list<array<int|string, mixed>> $rows
+     * @param list<array{0: string, 1: bool}> $orderBy
      *
      * @return list<array<int|string, mixed>>
      */
-    private function withFarEntities(array $rows, string $relatedType, ?JsonApiRequestInterface $request, bool $keepMissing = false): array
+    private function windowRowsInOrder(QueryBuilder $builder, array $orderBy, int $rowCap, bool $countable, bool $nullsLargest = false): array
+    {
+        $rows = $this->windowedBatch->windowRows($builder, $orderBy, $rowCap, $countable, $nullsLargest);
+        \usort($rows, static fn(array $a, array $b): int => (\is_numeric($a['rn'] ?? null) ? (int) $a['rn'] : 0) <=> (\is_numeric($b['rn'] ?? null) ? (int) $b['rn'] : 0));
+
+        return $rows;
+    }
+
+    /**
+     * Each parent's pivot batch rows, each with its far member loaded by the
+     * `jsonapi_related_id` it holds at index 0, or null when it didn't load, in one load
+     * with the related type's extensions applied under
+     * {@see QueryPurpose::FetchRelatedCollection}, as the pivot query's are.
+     *
+     * @param array<string, list<array<int|string, mixed>>> $rowsByParent
+     *
+     * @return array<string, list<array<int|string, mixed>>>
+     */
+    private function withFarEntities(array $rowsByParent, string $relatedType, ?JsonApiRequestInterface $request): array
     {
         $metadata = $this->entityManager->getClassMetadata($this->entityClassFor($relatedType));
 
-        return $this->idsFirst->attach(
-            $rows,
+        return $this->idsFirst->attachGroups(
+            $rowsByParent,
             $metadata,
             [$metadata->getSingleIdentifierFieldName() => BatchScope::RELATED_DISCRIMINATOR_ALIAS],
             $this->includeLoader($relatedType, $request, QueryPurpose::FetchRelatedCollection),
-            keepMissing: $keepMissing,
         );
     }
 
@@ -2668,10 +2557,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      */
     private function includeLoader(string $relatedType, ?JsonApiRequestInterface $request, QueryPurpose $purpose): \Closure
     {
-        $relatedClass = $this->entityClassFor($relatedType);
-        $extensions = $this->relatedExtensions($relatedType, $request);
-
-        return fn(): QueryBuilder => $extensions->load($this->entityManager->getRepository($relatedClass)->createQueryBuilder(self::ROOT_ALIAS), $purpose);
+        return $this->relatedExtensions($relatedType, $request)->loader($this->entityClassFor($relatedType), $purpose, self::ROOT_ALIAS);
     }
 
     /**
@@ -2820,6 +2706,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
                 DoctrineIdentifiers::joins('pivot.' . $association->farProperty, $relatedMetadata, self::ROOT_ALIAS),
             )
             ->andWhere(\sprintf('pivot.%s IN (:jsonapi_parent)', $association->parentProperty));
+        IdsFirstQuery::ownJoin($builder, 'pivot');
         // One row per distinct far member — see the docblock (duplicate membership).
         if (!$this->onePivotRowPerMember($builder, $association, \sprintf('%s.%s IN (:jsonapi_parent)', self::PIVOT_REPRESENTATIVE_ALIAS, $association->parentProperty))) {
             $builder->groupBy(\sprintf('%s.%s', self::ROOT_ALIAS, $idField));
@@ -2888,7 +2775,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      */
     private function pivotRows(QueryBuilder $builder, \Closure $load): array
     {
-        return $this->idsFirst->rows($builder, $load, once: true, ownJoins: ['pivot']);
+        return $this->idsFirst->rows($builder, $load);
     }
 
     /**
@@ -2897,7 +2784,10 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      * value]` read from each row's `pivot_<field>` scalar aliases and cast per the
      * relation's declared field types.
      *
-     * @param list<array<int|string, mixed>|object> $rows
+     * A member an extension's join repeats is kept once, with the values of the row it
+     * first falls on, and a row whose member didn't load is left out.
+     *
+     * @param list<array<int|string, mixed>> $rows
      *
      * @return PivotCollectionResult<object>
      */
@@ -2915,13 +2805,11 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $items = [];
         $pivotMap = [];
         foreach ($rows as $row) {
-            // A relation with no stored pivot field selects no scalar, so its rows are the entities.
-            $far = \is_object($row) ? $row : ($row[0] ?? null);
-            if (!\is_object($far)) {
+            $far = $row[0] ?? null;
+            if (!\is_object($far) || isset($items[\spl_object_id($far)])) {
                 continue;
             }
-            $items[] = $far;
-            $row = \is_array($row) ? $row : [];
+            $items[\spl_object_id($far)] = $far;
 
             $wireId = $this->ids->wireId($relatedMetadata, $this->ids->valueOf($this->entityManager->getClassMetadata($far::class), $far), $encoder);
             if ($wireId === null) {
@@ -2931,7 +2819,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             $pivotMap[$wireId] = $this->pivotValues($row, $relation);
         }
 
-        return new PivotCollectionResult($items, $pivotMap, $total, $windowed, $hasMore);
+        return new PivotCollectionResult(\array_values($items), $pivotMap, $total, $windowed, $hasMore);
     }
 
     /**
@@ -2972,19 +2860,6 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
     }
 
     /**
-     * The entities `$builder` reads: its ids query, then a load of those ids through
-     * `$load`, in the ids query's order.
-     *
-     * @param \Closure(): QueryBuilder $load
-     *
-     * @return list<object>
-     */
-    private function items(QueryBuilder $builder, \Closure $load): array
-    {
-        return $this->idsFirst->entities($builder, $load);
-    }
-
-    /**
      * The total of the filtered collection: the same builder re-selected as a
      * `COUNT` of the root entity, with ordering dropped (it cannot change the
      * count) and no window applied.
@@ -2992,10 +2867,10 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      * With `$distinct` set the count is the **pivot** variant: a
      * `COUNT(DISTINCT …)` of the far-entity root with both ordering AND grouping
      * dropped, so the total counts distinct far members rather than joined pivot
-     * rows — the page is grouped to one row per member (see {@see pivotQuery}),
-     * so the total must match it under duplicate membership (a member joined by
-     * more than one association-entity row). The scalar pivot selects and the
-     * `GROUP BY` must be cleared too — a `COUNT` query carries a single ungrouped
+     * rows. The page keeps one row per member ({@see onePivotRowPerMember()}), so the
+     * total must match it under duplicate membership (a member joined by more than one
+     * association-entity row). The scalar pivot selects and any `GROUP BY` the pivot
+     * query falls back to are cleared too — a `COUNT` query carries a single ungrouped
      * select.
      */
     private function count(QueryBuilder $builder, bool $distinct = false): int
@@ -3170,47 +3045,29 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      */
     private function whereRowsAre(QueryBuilder $builder, ClassMetadata $metadata, array $rows): bool
     {
-        if (!$metadata->isIdentifierComposite) {
-            $ids = [];
-            foreach ($rows as $row) {
-                $value = $this->ids->valueOf($metadata, $row);
-                $key = $this->ids->key($metadata, $value);
-                if ($key !== null) {
-                    $ids[$key] = $value;
-                }
-            }
-            if ($ids === []) {
-                return false;
-            }
-
-            $builder->where(DoctrineIdentifiers::path($metadata, self::ROOT_ALIAS) . ' IN (:jsonapi_load_ids)');
-            $this->ids->bindList($builder, 'jsonapi_load_ids', $metadata, \array_values($ids));
-
-            return true;
-        }
-
         $unitOfWork = $this->entityManager->getUnitOfWork();
-        $conditions = [];
-        foreach ($rows as $index => $row) {
-            $parts = [];
-            foreach ($unitOfWork->getEntityIdentifier($row) as $field => $value) {
-                $name = \sprintf('jsonapi_load_%d_%s', $index, $field);
-                $parts[] = \sprintf('%s.%s = :%s', self::ROOT_ALIAS, $field, $name);
-                if ($metadata->hasField($field)) {
-                    $builder->setParameter($name, $value, $metadata->getTypeOfField($field));
-                } else {
-                    $builder->setParameter($name, $value);
+        $ids = [];
+        foreach ($rows as $row) {
+            if ($metadata->isIdentifierComposite) {
+                $id = $unitOfWork->getEntityIdentifier($row);
+                if ($id !== []) {
+                    $ids[] = $id;
                 }
+
+                continue;
             }
-            if ($parts !== []) {
-                $conditions[] = '(' . \implode(' AND ', $parts) . ')';
+
+            $value = $this->ids->valueOf($metadata, $row);
+            $key = $this->ids->key($metadata, $value);
+            if ($key !== null) {
+                $ids[$key] = [$metadata->getSingleIdentifierFieldName() => $value];
             }
         }
-        if ($conditions === []) {
+        if ($ids === []) {
             return false;
         }
 
-        $builder->where(\implode(' OR ', $conditions));
+        $this->ids->whereIdsAre($builder, $metadata, self::ROOT_ALIAS, \array_values($ids));
 
         return true;
     }
@@ -3264,19 +3121,14 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $builder = $this->relatedExtensions($relatedType, $request)->scope($builder, 'related');
         $builder = $this->applier->apply($criteria, $builder, $this->filterHandler, $this->sortHandler, 'related');
 
-        $partitions = [];
-        foreach ($this->idsFirst->rows($builder, $this->includeLoader($relatedType, $request, QueryPurpose::FetchRelatedCollection)) as $row) {
-            $related = $row[0] ?? null;
-            $wireId = $scope->wireIdOf($row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null);
-            if (\is_object($related) && $wireId !== null) {
-                // A member an extension's join repeats is kept once per parent.
-                $partitions[$wireId][\spl_object_id($related)] ??= $related;
-            }
-        }
+        // A member an extension's join repeats is kept once per parent.
+        $partitions = IdsFirstQuery::firstOccurrencesBy(
+            $this->idsFirst->rows($builder, $this->includeLoader($relatedType, $request, QueryPurpose::FetchRelatedCollection)),
+            static fn(array $row): ?string => $scope->wireIdOf($row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null),
+        );
 
         $results = [];
         foreach ($partitions as $wireId => $members) {
-            $members = \array_values($members);
             $results[$wireId] = $this->windowExecutor->run(
                 null,
                 countable: $criteria->wantsCount,
@@ -3348,9 +3200,9 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
                 $this->entityManager->getRepository($relatedClass)->createQueryBuilder(self::ROOT_ALIAS),
                 self::ROOT_ALIAS,
             );
-            $builder = $this->extend($builder, new ExtensionContext($relatedType, QueryPurpose::FetchRelatedCollection, $request, aliases: ExtensionAliases::of($builder), phase: ExtensionPhase::Ids));
+            [$builder, $load] = $this->listRead($relatedType, QueryPurpose::FetchRelatedCollection, $request, builder: $builder);
 
-            $results[(string) $wireId] = $this->relatedPage($relatedClass, $builder, $criteria, $this->loader($relatedType, QueryPurpose::FetchRelatedCollection, $request));
+            $results[(string) $wireId] = $this->relatedPage($relatedClass, $builder, $criteria, $load);
         }
 
         return new RelatedBatch($results);

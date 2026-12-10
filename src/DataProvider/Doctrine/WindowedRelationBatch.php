@@ -134,7 +134,7 @@ final class WindowedRelationBatch
         string $relatedClass,
         RelationInterface $relation,
         CollectionCriteria $criteria,
-        ?RelatedExtensions $extensions = null,
+        RelatedExtensions $extensions,
         ?ForeignKeyScope $foreignKey = null,
     ): ?RelatedBatch {
         $window = $criteria->window;
@@ -215,11 +215,7 @@ final class WindowedRelationBatch
         /** @var list<array<int|string, mixed>> $rows */
         $rows = $this->runOrThrow($native);
 
-        // The rows carry the related id scalar, not the entity: load the distinct related
-        // entities by id in ONE further query and re-associate them per row.
-        $relatedById = $this->loadRelatedById($relatedClass, $relatedMetadata, $rows, $shape, $extensions);
-
-        return $this->partition($rows, $this->wireIdReader($foreignKey, $parentType, $parentMetadata), $window, $countable, $relatedById, $relatedMetadata);
+        return $this->partition($rows, $this->wireIdReader($foreignKey, $parentType, $parentMetadata), $window, $countable, $this->relatedLoader($relatedClass, $shape, $extensions), $relatedMetadata);
     }
 
     /**
@@ -254,7 +250,7 @@ final class WindowedRelationBatch
         RelationInterface $relation,
         CollectionCriteria $criteria,
         CursorWindow $window,
-        ?RelatedExtensions $extensions = null,
+        RelatedExtensions $extensions,
         ?ForeignKeyScope $foreignKey = null,
     ): ?RelatedBatch {
         $relatedMetadata = $this->entityManager->getClassMetadata($relatedClass);
@@ -272,10 +268,10 @@ final class WindowedRelationBatch
             request: $criteria->request,
         ));
 
-        // Feed the keyset columns to the SAME inner-query projection the offset path uses (the
-        // join-table shape projects each as a `jsonapi_sort_%d` scalar the window ORDER BY
-        // reads back; the inverse-FK shape hydrates the whole entity and ignores them). The PK
-        // is one of the columns, so it projects and orders like any other keyset column.
+        // Feed the keyset columns to the SAME inner-query projection the offset path uses:
+        // every shape projects each as a `jsonapi_sort_%d` scalar the window ORDER BY reads
+        // back. The PK is one of the columns, so it projects and orders like any other
+        // keyset column.
         $directives = $this->keysetSortDirectives($columns);
 
         $shape = $this->shapeFor($foreignKey, $parentMetadata, $relatedMetadata, $relation);
@@ -289,7 +285,7 @@ final class WindowedRelationBatch
         $custom = false;
         foreach ($columns as $i => $column) {
             if ($column->sort !== null) {
-                $keyset->selectAs($builder, $column, \sprintf('jsonapi_sort_%d', $i));
+                $keyset->selectAs($builder, $column, DoctrineKeyset::windowAlias($i));
                 $custom = true;
             }
         }
@@ -334,9 +330,7 @@ final class WindowedRelationBatch
         /** @var list<array<int|string, mixed>> $rows */
         $rows = $this->runOrThrow($native);
 
-        $relatedById = $this->loadRelatedById($relatedClass, $relatedMetadata, $rows, $shape, $extensions);
-
-        return $this->partitionCursor($rows, $this->wireIdReader($foreignKey, $parentType, $parentMetadata), $window, $relatedById, $relatedMetadata, $columns, $keyset);
+        return $this->partitionCursor($rows, $this->wireIdReader($foreignKey, $parentType, $parentMetadata), $window, $this->relatedLoader($relatedClass, $shape, $extensions), $relatedMetadata, $columns, $keyset);
     }
 
     /**
@@ -453,7 +447,7 @@ final class WindowedRelationBatch
         $terms = [];
         foreach ($columns as $i => $column) {
             // Every level is projected as a scalar the inner query selects.
-            $alias = 'w.' . $this->scalarAlias($innerRsm, \sprintf('jsonapi_sort_%d', $i));
+            $alias = 'w.' . $this->scalarAlias($innerRsm, DoctrineKeyset::windowAlias($i));
             $direction = $column->descending ? 'DESC' : 'ASC';
 
             $terms[] = \sprintf('CASE WHEN %s IS NULL THEN 1 ELSE 0 END %s', $alias, $direction);
@@ -464,16 +458,16 @@ final class WindowedRelationBatch
     }
 
     /**
-     * Groups the bounded native rows by parent (rn-ordered within each partition, exactly as
-     * {@see partition()}) and mints each parent's {@see \haddowg\JsonApi\Collection\CursorCollectionResult}:
-     * the `limit + 1` probe surplus proves a further page, the page is sliced to `limit`, and
-     * the forward cursor is minted from the boundary rows' `jsonapi_sort_<n>` values, the
-     * values the window ordered them by, as the per-parent path mints from its ids query's
-     * rows. A row whose entity was deleted before its load still mints.
+     * Groups the bounded native rows by parent, in `ROW_NUMBER` order, and mints each
+     * parent's {@see CursorCollectionResult}: the `limit + 1` probe surplus proves a
+     * further page, and the forward cursor is minted from the page's boundary rows'
+     * `jsonapi_sort_<n>` values, the values the window ordered them by, as the per-parent
+     * path mints from its ids query's rows. Only the page's related rows load, and a row
+     * whose entity was deleted before its load still mints.
      *
      * @param list<array<int|string, mixed>> $rows
      * @param \Closure(mixed): ?string       $wireIdOf        the wire id of the parent a row's discriminator names
-     * @param array<string, object>          $relatedById     the id-loaded related entities, by id key
+     * @param \Closure(): QueryBuilder       $loader          builds the query loading the related rows by id
      * @param ClassMetadata<object>          $relatedMetadata
      * @param list<KeysetColumn>             $columns
      * @param DoctrineKeyset                 $keyset          reads each level's value off its row
@@ -482,68 +476,18 @@ final class WindowedRelationBatch
         array $rows,
         \Closure $wireIdOf,
         CursorWindow $window,
-        array $relatedById,
+        \Closure $loader,
         ClassMetadata $relatedMetadata,
         array $columns,
         DoctrineKeyset $keyset,
     ): RelatedBatch {
-        // Collect each partition as `(rn => entity)` so the items re-order by the ROW_NUMBER
-        // even though the OUTER derived-table SELECT carries no ORDER BY (its row order is
-        // engine-dependent; the rn IS the within-partition keyset order).
-        // A row whose entity was deleted before its load holds null: it still counts for the
-        // surplus, so the page comes back one short without hiding the pages after it.
-        /** @var array<string, array<int, ?object>> $partitionByRn */
-        $partitionByRn = [];
-        /** @var array<string, array<int, array<int|string, mixed>>> $rowsByRn */
-        $rowsByRn = [];
-
-        foreach ($rows as $row) {
-            // A row carries the related id scalar, re-associated to the id-loaded entity.
-            $relatedKey = $this->ids->key($relatedMetadata, $row[BatchScope::RELATED_DISCRIMINATOR_ALIAS] ?? null);
-            $related = $relatedKey !== null ? ($relatedById[$relatedKey] ?? null) : null;
-            $wireId = $wireIdOf($row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null);
-            $rn = $row['rn'] ?? null;
-            if ($wireId === null || !\is_numeric($rn)) {
-                continue;
-            }
-
-            $partitionByRn[$wireId][(int) $rn] = $related;
-            $rowsByRn[$wireId][(int) $rn] = $row;
-        }
-
-        // Every level mints from the `jsonapi_sort_<n>` value the window ordered the row by.
-        $aliasOfLevel = [];
-        foreach ($columns as $i => $column) {
-            $aliasOfLevel[$column->column] = \sprintf('jsonapi_sort_%d', $i);
-        }
-        $columns = \array_map(static fn(KeysetColumn $c): KeysetColumn => new KeysetColumn($c->column, $c->descending), $columns);
-        $readValue = static function (object $row, string $column) use ($keyset, $aliasOfLevel): string|int|float|bool|null {
-            \assert($row instanceof \ArrayObject);
-
-            return $keyset->readAs($row, $column, $aliasOfLevel[$column] ?? '');
-        };
+        [$pages, $hasMore] = $this->pages($rows, $wireIdOf, 0, $window->limit, $loader, $relatedMetadata);
 
         $results = [];
-        foreach ($partitionByRn as $wireId => $byRn) {
-            \ksort($byRn);
-            $items = \array_values($byRn);
-
-            // The (limit + 1)-th probe row proves a further page; drop it and report hasMore,
-            // exactly as runCursor's over-fetch does before minting.
-            $hasSurplus = \count($items) > $window->limit;
-            $pageRows = $rowsByRn[$wireId] ?? [];
-            \ksort($pageRows);
-            $pageRows = \array_slice(\array_values($pageRows), 0, $window->limit);
-
-            $minted = $this->minter->mint(
-                $window,
-                $columns,
-                \array_map(static fn(array $row): \ArrayObject => new \ArrayObject($row), $pageRows),
-                $hasSurplus,
-                $readValue,
-            );
+        foreach ($pages as $wireId => $page) {
+            $minted = $keyset->mint($this->minter, $window, $columns, $page, isset($hasMore[$wireId]), windowed: true);
             $results[$wireId] = new CursorCollectionResult(
-                self::firstOccurrences(\array_slice($items, 0, $window->limit)),
+                IdsFirstQuery::firstOccurrences(\array_column($page, 0)),
                 $minted->cursorBefore,
                 $minted->cursorAfter,
                 $minted->hasPrevious,
@@ -552,6 +496,55 @@ final class WindowedRelationBatch
         }
 
         return new RelatedBatch($results);
+    }
+
+    /**
+     * Each parent's page of the bounded native rows, by parent wire id in `ROW_NUMBER`
+     * order: the rows numbered past `$offset` up to `$offset + $limit`, each with its
+     * related entity loaded by id at index 0, or null when it didn't load. Every parent a
+     * row names gets a page, and the related rows load in one query. Beside the pages,
+     * whether a row numbered past the page proves a further one, and the `total` each
+     * parent's rows carry, both by parent.
+     *
+     * @param list<array<int|string, mixed>> $rows
+     * @param \Closure(mixed): ?string       $wireIdOf
+     * @param \Closure(): QueryBuilder       $loader
+     * @param ClassMetadata<object>          $relatedMetadata
+     *
+     * @return array{array<string, list<array<int|string, mixed>>>, array<string, true>, array<string, int>}
+     */
+    private function pages(array $rows, \Closure $wireIdOf, int $offset, int $limit, \Closure $loader, ClassMetadata $relatedMetadata): array
+    {
+        // The outer select carries no ORDER BY, so each parent's rows are put back in
+        // row-number order by their `rn`.
+        $byRn = [];
+        $hasMore = [];
+        $totals = [];
+        foreach ($rows as $row) {
+            $wireId = $wireIdOf($row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null);
+            $rn = $row['rn'] ?? null;
+            if ($wireId === null || !\is_numeric($rn)) {
+                continue;
+            }
+
+            $byRn[$wireId] ??= [];
+            $total = $row['total'] ?? null;
+            $totals[$wireId] = \is_numeric($total) ? (int) $total : 0;
+            if ((int) $rn > $offset + $limit) {
+                $hasMore[$wireId] = true;
+            } elseif ((int) $rn > $offset) {
+                $byRn[$wireId][(int) $rn] = $row;
+            }
+        }
+
+        foreach ($byRn as $wireId => $page) {
+            \ksort($page);
+            $byRn[$wireId] = \array_values($page);
+        }
+
+        $pages = $this->idsFirst->attachGroups($byRn, $relatedMetadata, [$relatedMetadata->getSingleIdentifierFieldName() => BatchScope::RELATED_DISCRIMINATOR_ALIAS], $loader);
+
+        return [$pages, $hasMore, $totals];
     }
 
     /**
@@ -661,26 +654,18 @@ final class WindowedRelationBatch
         array $parentIds,
         array $sortDirectives,
         CollectionCriteria $criteria,
-        ?RelatedExtensions $extensions = null,
+        RelatedExtensions $extensions,
     ): QueryBuilder {
         $relatedMetadata = $this->entityManager->getClassMetadata($relatedClass);
-        $relatedId = [BatchScope::RELATED_DISCRIMINATOR_ALIAS => DoctrineIdentifiers::path($relatedMetadata, 'related')];
+        $pairRelatedClass = null;
 
         if ($shape->foreignKey !== null) {
             $builder = $this->entityManager
                 ->getRepository($relatedClass)
                 ->createQueryBuilder('related');
             $shape->foreignKey->scope($builder, 'related', select: true);
-            $this->selectSorts($builder, $relatedMetadata, $sortDirectives);
-            $builder = $extensions?->scope($builder, 'related') ?? $builder;
-            $builder = $this->applier->apply($this->filtersOnly($criteria), $builder, $this->filterHandler, $this->sortHandler, 'related');
-            $this->idsFirst->selectScalars($builder, $relatedId);
-
-            return $builder;
-        }
-
-        \assert($parentMetadata !== null);
-        if (!$shape->isJoinTable()) {
+        } elseif (!$shape->isJoinTable()) {
+            \assert($parentMetadata !== null);
             $owningField = $shape->owningField;
             \assert($owningField !== null);
 
@@ -690,31 +675,27 @@ final class WindowedRelationBatch
                 ->addSelect(\sprintf('IDENTITY(related.%s) AS %s', $owningField, BatchScope::PARENT_DISCRIMINATOR_ALIAS))
                 ->andWhere(\sprintf('IDENTITY(related.%s) IN (:jsonapi_parent_ids)', $owningField));
             $this->ids->bindList($builder, 'jsonapi_parent_ids', $parentMetadata, $parentIds);
-            $this->selectSorts($builder, $relatedMetadata, $sortDirectives);
-            $builder = $extensions?->scope($builder, 'related') ?? $builder;
-            $builder = $this->applier->apply($this->filtersOnly($criteria), $builder, $this->filterHandler, $this->sortHandler, 'related');
-            $this->idsFirst->selectScalars($builder, $relatedId);
+        } else {
+            \assert($parentMetadata !== null);
+            $property = $shape->property;
+            $parentClass = $shape->parentClass;
+            \assert($property !== null && $parentClass !== null);
 
-            return $builder;
+            $builder = $this->entityManager->createQueryBuilder()
+                ->select(\sprintf('%s AS %s', DoctrineIdentifiers::path($parentMetadata, 'parent'), BatchScope::PARENT_DISCRIMINATOR_ALIAS))
+                ->from($parentClass, 'parent')
+                ->innerJoin(\sprintf('parent.%s', $property), 'related')
+                ->where(DoctrineIdentifiers::path($parentMetadata, 'parent') . ' IN (:jsonapi_parent_ids)');
+            $this->ids->bindList($builder, 'jsonapi_parent_ids', $parentMetadata, $parentIds);
+            // The join to the relation is the scope: one row per (parent, member) pair.
+            IdsFirstQuery::ownJoin($builder, 'related');
+            $pairRelatedClass = $relatedClass;
         }
 
-        $property = $shape->property;
-        $relatedIdField = $shape->relatedIdField;
-        $parentClass = $shape->parentClass;
-        $parentIdField = $shape->parentIdField;
-        \assert($property !== null && $relatedIdField !== null && $parentClass !== null && $parentIdField !== null);
-
-        $builder = $this->entityManager->createQueryBuilder()
-            ->select(\sprintf('%s AS %s', DoctrineIdentifiers::path($parentMetadata, 'parent'), BatchScope::PARENT_DISCRIMINATOR_ALIAS))
-            ->from($parentClass, 'parent')
-            ->innerJoin(\sprintf('parent.%s', $property), 'related')
-            ->where(DoctrineIdentifiers::path($parentMetadata, 'parent') . ' IN (:jsonapi_parent_ids)');
-        $this->ids->bindList($builder, 'jsonapi_parent_ids', $parentMetadata, $parentIds);
         $this->selectSorts($builder, $relatedMetadata, $sortDirectives);
-        $builder = $extensions?->scope($builder, 'related', $relatedClass) ?? $builder;
+        $builder = $extensions->scope($builder, 'related', $pairRelatedClass);
         $builder = $this->applier->apply($this->filtersOnly($criteria), $builder, $this->filterHandler, $this->sortHandler, 'related');
-        // The join to the relation is the scope: one row per (parent, member) pair.
-        $this->idsFirst->selectScalars($builder, $relatedId, ownJoins: ['related']);
+        $this->idsFirst->selectScalars($builder, [BatchScope::RELATED_DISCRIMINATOR_ALIAS => DoctrineIdentifiers::path($relatedMetadata, 'related')]);
 
         return $builder;
     }
@@ -734,7 +715,7 @@ final class WindowedRelationBatch
             $column = $sort->column === $relatedMetadata->getSingleIdentifierFieldName()
                 ? DoctrineIdentifiers::path($relatedMetadata, 'related')
                 : 'related.' . $sort->column;
-            $builder->addSelect(\sprintf('%s AS jsonapi_sort_%d', $column, $i));
+            $builder->addSelect(\sprintf('%s AS %s', $column, DoctrineKeyset::windowAlias($i)));
         }
     }
 
@@ -751,7 +732,7 @@ final class WindowedRelationBatch
     {
         $terms = [];
         foreach ($sortDirectives as $i => $directive) {
-            $column = 'w.' . $this->scalarAlias($innerRsm, \sprintf('jsonapi_sort_%d', $i));
+            $column = 'w.' . $this->scalarAlias($innerRsm, DoctrineKeyset::windowAlias($i));
             $direction = $directive->descending ? 'DESC' : 'ASC';
 
             // Portable NULL placement matching PHP `null <=> value` (null smallest on ASC):
@@ -915,46 +896,30 @@ final class WindowedRelationBatch
     }
 
     /**
-     * Loads the distinct related entities of `$relatedClass` for the rows'
-     * `jsonapi_related_id` scalars in ONE `id IN (…)` query, keyed by id key, with the
-     * related type's extensions applied for the load: under
-     * {@see QueryPurpose::IncludeHydration} for the join-table shape, else under
-     * {@see QueryPurpose::FetchRelatedCollection}. Empty when there are no related ids.
+     * Builds the query that loads the window's related rows by id, the related type's
+     * extensions applied: under {@see QueryPurpose::IncludeHydration} for the join-table
+     * shape, as the pair query's load does, else under the
+     * {@see QueryPurpose::FetchRelatedCollection} its window reported.
      *
-     * @param class-string                   $relatedClass
-     * @param ClassMetadata<object>          $relatedMetadata
-     * @param list<array<int|string, mixed>> $rows
+     * @param class-string $relatedClass
      *
-     * @return array<string, object> `relatedStorageId => entity`
+     * @return \Closure(): QueryBuilder
      */
-    private function loadRelatedById(string $relatedClass, ClassMetadata $relatedMetadata, array $rows, WindowShape $shape, ?RelatedExtensions $extensions = null): array
+    private function relatedLoader(string $relatedClass, WindowShape $shape, RelatedExtensions $extensions): \Closure
     {
-        // The join-table shape loads under IncludeHydration, as the pair query's load does;
-        // a shape rooted on the related entity loads under the purpose its window reported.
-        $purpose = $shape->isJoinTable() ? QueryPurpose::IncludeHydration : QueryPurpose::FetchRelatedCollection;
-
-        return $this->idsFirst->load(
-            $rows,
-            $relatedMetadata,
-            [$relatedMetadata->getSingleIdentifierFieldName() => BatchScope::RELATED_DISCRIMINATOR_ALIAS],
-            function () use ($relatedClass, $extensions, $purpose): QueryBuilder {
-                $builder = $this->entityManager->getRepository($relatedClass)->createQueryBuilder('related');
-
-                return $extensions?->load($builder, $purpose) ?? $builder;
-            },
-        );
+        return $extensions->loader($relatedClass, $shape->isJoinTable() ? QueryPurpose::IncludeHydration : QueryPurpose::FetchRelatedCollection, 'related');
     }
 
     /**
-     * Groups the bounded native rows by parent (mapping the parent storage id to its
-     * wire id through the parent type's id encoder, exactly as the DQL batch does) and
-     * builds each parent's {@see CollectionResult}: the (already bounded) entities in row
-     * order, with the real per-parent total off the first row (countable) or a count-free
-     * `hasMore` from the surplus probe row (non-countable).
+     * Builds each parent's {@see CollectionResult} from the bounded native rows: its page
+     * of entities in row order, with the real per-parent total (countable) or a
+     * count-free `hasMore` from the surplus probe row (non-countable). Only the page's
+     * related rows load. A row whose entity was deleted before its load is left out, so
+     * the page comes back one short without hiding the pages after it.
      *
      * @param list<array<int|string, mixed>> $rows
      * @param \Closure(mixed): ?string       $wireIdOf        the wire id of the parent a row's discriminator names
-     * @param array<string, object>          $relatedById     the id-loaded related entities, by id key
+     * @param \Closure(): QueryBuilder       $loader          builds the query loading the related rows by id
      * @param ClassMetadata<object>          $relatedMetadata
      */
     private function partition(
@@ -962,64 +927,17 @@ final class WindowedRelationBatch
         \Closure $wireIdOf,
         \haddowg\JsonApi\Pagination\OffsetWindow $window,
         bool $countable,
-        array $relatedById,
+        \Closure $loader,
         ClassMetadata $relatedMetadata,
     ): RelatedBatch {
-        // Collect each partition as `(rn => entity)` so the items are re-ordered by the
-        // ROW_NUMBER even though the OUTER derived-table SELECT carries no ORDER BY (its
-        // row order is engine-dependent; the rn IS the within-partition order). Per parent
-        // the rn is 1..cap, so it is a stable, gap-free key to ksort on. A row whose entity
-        // was deleted before its load holds null: it still counts for the surplus, so the
-        // page comes back one short without hiding the pages after it.
-        /** @var array<string, array<int, ?object>> $partitionByRn */
-        $partitionByRn = [];
-        /** @var array<string, int> $partitionTotal */
-        $partitionTotal = [];
-
-        foreach ($rows as $row) {
-            // A row carries the related id scalar, re-associated to the id-loaded entity.
-            $relatedKey = $this->ids->key($relatedMetadata, $row[BatchScope::RELATED_DISCRIMINATOR_ALIAS] ?? null);
-            $related = $relatedKey !== null ? ($relatedById[$relatedKey] ?? null) : null;
-            $wireId = $wireIdOf($row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null);
-            $rn = $row['rn'] ?? null;
-            if ($wireId === null || !\is_numeric($rn)) {
-                continue;
-            }
-
-            $partitionByRn[$wireId][(int) $rn] = $related;
-
-            if ($countable) {
-                $total = $row['total'] ?? null;
-                $partitionTotal[$wireId] = \is_numeric($total) ? (int) $total : 0;
-            }
-        }
+        [$pages, $hasMore, $totals] = $this->pages($rows, $wireIdOf, $window->offset, $window->limit, $loader, $relatedMetadata);
 
         $results = [];
-        foreach ($partitionByRn as $wireId => $byRn) {
-            \ksort($byRn);
-            $items = \array_values($byRn);
-            // The native row cap already bounded rows per parent (rn <= offset+limit for
-            // a countable, +1 for the count-free probe). For an include offset is 0, so
-            // the rows ARE the page; honour a real offset defensively (a non-include
-            // caller) by slicing [offset, limit] in PHP.
-            $offset = $window->offset;
-            $limit = $window->limit;
-
-            if ($countable) {
-                $page = self::firstOccurrences(\array_slice($items, $offset, $limit));
-
-                $results[$wireId] = new CollectionResult($page, total: $partitionTotal[$wireId] ?? 0, windowed: true);
-
-                continue;
-            }
-
-            // Count-free: the cap fetched up to offset+limit+1; the surplus row past the
-            // window proves a further page. Slice the window, then hasMore from the probe.
-            $sliced = \array_slice($items, $offset, $limit + 1);
-            $hasMore = \count($sliced) > $limit;
-            $sliced = self::firstOccurrences(\array_slice($sliced, 0, $limit));
-
-            $results[$wireId] = new CollectionResult($sliced, total: null, windowed: true, hasMore: $hasMore);
+        foreach ($pages as $wireId => $page) {
+            $items = IdsFirstQuery::firstOccurrences(\array_column($page, 0));
+            $results[$wireId] = $countable
+                ? new CollectionResult($items, total: $totals[$wireId] ?? 0, windowed: true)
+                : new CollectionResult($items, total: null, windowed: true, hasMore: isset($hasMore[$wireId]));
         }
 
         return new RelatedBatch($results);
@@ -1135,26 +1053,5 @@ final class WindowedRelationBatch
                 $exception,
             );
         }
-    }
-
-    /**
-     * A page's entities, each once where it first falls: a row whose entity was deleted
-     * before its load is left out, and so is a later row for an entity an extension's join
-     * repeats.
-     *
-     * @param array<int, ?object> $items
-     *
-     * @return list<object>
-     */
-    private static function firstOccurrences(array $items): array
-    {
-        $page = [];
-        foreach ($items as $item) {
-            if ($item !== null) {
-                $page[\spl_object_id($item)] ??= $item;
-            }
-        }
-
-        return \array_values($page);
     }
 }

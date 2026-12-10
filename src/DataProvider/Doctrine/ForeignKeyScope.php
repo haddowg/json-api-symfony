@@ -283,9 +283,7 @@ final class ForeignKeyScope
      */
     public function expression(string $alias): string
     {
-        return $this->related->hasAssociation($this->column)
-            ? \sprintf('IDENTITY(%s.%s)', $alias, $this->column)
-            : \sprintf('%s.%s', $alias, $this->column);
+        return DoctrineIdentifiers::fieldPath($this->related, $alias, $this->column);
     }
 
     /**
