@@ -13,6 +13,7 @@ use Doctrine\ORM\Query\QueryException;
 use Doctrine\ORM\Query\ResultSetMapping;
 use Doctrine\ORM\QueryBuilder;
 use haddowg\JsonApi\Collection\CollectionResult;
+use haddowg\JsonApi\Collection\CursorCollectionResult;
 use haddowg\JsonApi\Collection\Keyset\CursorTokenMinter;
 use haddowg\JsonApi\Collection\Keyset\KeysetColumn;
 use haddowg\JsonApi\Collection\Keyset\KeysetResolver;
@@ -466,17 +467,16 @@ final class WindowedRelationBatch
      * Groups the bounded native rows by parent (rn-ordered within each partition, exactly as
      * {@see partition()}) and mints each parent's {@see \haddowg\JsonApi\Collection\CursorCollectionResult}:
      * the `limit + 1` probe surplus proves a further page, the page is sliced to `limit`, and
-     * the forward cursor is minted from the boundary rows via the SAME {@see CursorTokenMinter}
-     * + row-value reader the per-parent path uses (read each keyset column off the hydrated
-     * entity through the ORM accessor), so the single window is byte-identical to the per-parent
-     * minting.
+     * the forward cursor is minted from the boundary rows' `jsonapi_sort_<n>` values, the
+     * values the window ordered them by, as the per-parent path mints from its ids query's
+     * rows. A row whose entity was deleted before its load still mints.
      *
      * @param list<array<int|string, mixed>> $rows
      * @param \Closure(mixed): ?string       $wireIdOf        the wire id of the parent a row's discriminator names
      * @param array<string, object>          $relatedById     the id-loaded related entities, by id key
      * @param ClassMetadata<object>          $relatedMetadata
      * @param list<KeysetColumn>             $columns
-     * @param DoctrineKeyset                 $keyset          reads a custom level whose value the query selected off its row
+     * @param DoctrineKeyset                 $keyset          reads each level's value off its row
      */
     private function partitionCursor(
         array $rows,
@@ -511,10 +511,17 @@ final class WindowedRelationBatch
             $rowsByRn[$wireId][(int) $rn] = $row;
         }
 
-        // A level whose value the query selects is minted as a column read off its row; a
-        // custom level otherwise mints its sort's keysetValue(), as the per-parent path does.
-        $selected = $keyset->selectedValues();
-        $columns = \array_map(static fn(KeysetColumn $c): KeysetColumn => isset($selected[$c->column]) ? new KeysetColumn($c->column, $c->descending) : $c, $columns);
+        // Every level mints from the `jsonapi_sort_<n>` value the window ordered the row by.
+        $aliasOfLevel = [];
+        foreach ($columns as $i => $column) {
+            $aliasOfLevel[$column->column] = \sprintf('jsonapi_sort_%d', $i);
+        }
+        $columns = \array_map(static fn(KeysetColumn $c): KeysetColumn => new KeysetColumn($c->column, $c->descending), $columns);
+        $readValue = static function (object $row, string $column) use ($keyset, $aliasOfLevel): string|int|float|bool|null {
+            \assert($row instanceof \ArrayObject);
+
+            return $keyset->readAs($row, $column, $aliasOfLevel[$column] ?? '');
+        };
 
         $results = [];
         foreach ($partitionByRn as $wireId => $byRn) {
@@ -524,23 +531,24 @@ final class WindowedRelationBatch
             // The (limit + 1)-th probe row proves a further page; drop it and report hasMore,
             // exactly as runCursor's over-fetch does before minting.
             $hasSurplus = \count($items) > $window->limit;
-            $page = self::firstOccurrences(\array_slice($items, 0, $window->limit));
+            $pageRows = $rowsByRn[$wireId] ?? [];
+            \ksort($pageRows);
+            $pageRows = \array_slice(\array_values($pageRows), 0, $window->limit);
 
-            $rowOf = [];
-            foreach ($rowsByRn[$wireId] ?? [] as $rn => $row) {
-                $entity = $byRn[$rn] ?? null;
-                if ($entity !== null) {
-                    $rowOf[\spl_object_id($entity)] = $row;
-                }
-            }
-
-            // The SAME row -> keyset-value reader the per-parent path (runCursor) mints with: read
-            // each keyset column off the hydrated entity via the ORM accessor, JSON-coerced.
-            $readValue = fn(object $entity, string $column): string|int|float|bool|null => isset($selected[$column])
-                ? $keyset->readSelected($rowOf[\spl_object_id($entity)] ?? [], $column)
-                : CursorTokenMinter::coerce($this->ids->fieldValue($relatedMetadata, $entity, $column));
-
-            $results[$wireId] = $this->minter->mint($window, $columns, $page, $hasSurplus, $readValue);
+            $minted = $this->minter->mint(
+                $window,
+                $columns,
+                \array_map(static fn(array $row): \ArrayObject => new \ArrayObject($row), $pageRows),
+                $hasSurplus,
+                $readValue,
+            );
+            $results[$wireId] = new CursorCollectionResult(
+                self::firstOccurrences(\array_slice($items, 0, $window->limit)),
+                $minted->cursorBefore,
+                $minted->cursorAfter,
+                $minted->hasPrevious,
+                $minted->hasMore,
+            );
         }
 
         return new RelatedBatch($results);

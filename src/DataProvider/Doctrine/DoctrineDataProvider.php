@@ -453,12 +453,14 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
     {
         $entities = [];
         foreach ($rows as $row) {
-            if (\is_object($row[0] ?? null)) {
-                $entities[] = $row[0];
+            $entity = $row[0] ?? null;
+            if (\is_object($entity)) {
+                // A repeat an extension's join makes is kept once, where it first falls.
+                $entities[\spl_object_id($entity)] ??= $entity;
             }
         }
 
-        return $entities;
+        return \array_values($entities);
     }
 
     /**
@@ -615,49 +617,33 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
                 $keyset->applyAfter($builder, $boundary, $orderColumns);
             }
             $keyset->orderBy($builder, $orderColumns);
+            $keyset->selectCursorValues($builder, $orderColumns);
         };
         // A level reaching through relations scopes its joins for the request.
         $paths !== null ? $this->sortHandler->withPaths($paths, $order) : $order();
-        $selected = $keyset->selectedValues();
 
         // Over-fetch limit+1 in the (possibly flipped) order. The ids query decides
-        // `hasMore` and the slice, so a row deleted before its load shortens the page
-        // without hiding the pages after it. A backward page is reversed only after the
-        // slice, in the cursors closure.
-        $cursors = function (array $rows, bool $hasMore, ?int $total) use ($window, $columns, $backward, $metadata, $keyset, $selected): CursorCollectionResult {
-            // Re-orient a backward page to natural forward order for rendering.
-            $page = \array_values($backward ? \array_reverse($rows) : $rows);
-
-            // A level whose value the query selects comes back in a mixed row
-            // beside the entity, so it is minted as a column and read from that row.
-            $selectedRows = [];
-            if ($selected !== []) {
-                $columns = \array_map(static fn(KeysetColumn $c): KeysetColumn => isset($selected[$c->column]) ? new KeysetColumn($c->column, $c->descending) : $c, $columns);
-                $entities = [];
-                foreach ($page as $row) {
-                    \assert($row instanceof \ArrayObject && \is_object($row[0] ?? null));
-                    $selectedRows[\spl_object_id($row[0])] = $row;
-                    $entities[] = $row[0];
-                }
-                $page = $entities;
-            }
-
-            return $this->minter->mint(
-                $window,
-                $columns,
-                $page,
-                $hasMore,
-                fn(object $row, string $column): string|int|float|bool|null => isset($selected[$column])
-                    ? $keyset->readSelected($selectedRows[\spl_object_id($row)], $column)
-                    : CursorTokenMinter::coerce($this->ids->fieldValue($metadata, $row, $column)),
-                $total,
-            );
-        };
-
+        // `hasMore` and the slice, and selects every keyset value, so the cursors mint from
+        // the values the rows were ordered by even when a row is updated or deleted before
+        // its load. A backward page is reversed only after the slice.
         $total = $counter === null ? null : $this->count($counter);
-        [$rows, $hasMore] = $this->idsFirst->probe((clone $builder)->setMaxResults($window->limit + 1), $load, $window->limit, once: true);
+        [$rows, $hasMore] = $this->idsFirst->probe((clone $builder)->setMaxResults($window->limit + 1), $load, $window->limit, keepMissing: true);
+        $page = \array_values($backward ? \array_reverse($rows) : $rows);
 
-        return $cursors($selected === [] ? $this->entitiesOf($rows) : \array_map(static fn(array $row): \ArrayObject => new \ArrayObject($row), $rows), $hasMore, $total);
+        $minted = $this->minter->mint(
+            $window,
+            \array_map(static fn(KeysetColumn $c): KeysetColumn => new KeysetColumn($c->column, $c->descending), $columns),
+            \array_map(static fn(array $row): \ArrayObject => new \ArrayObject($row), $page),
+            $hasMore,
+            static function (object $row, string $column) use ($keyset): string|int|float|bool|null {
+                \assert($row instanceof \ArrayObject);
+
+                return $keyset->readCursorValue($row, $column);
+            },
+            $total,
+        );
+
+        return new CursorCollectionResult($this->entitiesOf($page), $minted->cursorBefore, $minted->cursorAfter, $minted->hasPrevious, $minted->hasMore, $total);
     }
 
     public function keysCursorSort(string $type, SortInterface $sort): bool
@@ -2015,13 +2001,10 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $pkColumn = $metadata->getSingleIdentifierFieldName();
 
         $columns = $this->resolveKeysetColumns($criteria, $pkColumn);
-        $keysetNames = $this->keysetResolver->columnNames($columns);
         $aliasOfColumn = $this->pivotAliasOfColumn($criteria);
 
         $association = $this->pivotAssociation($relation, $parent, $relatedClass);
         $pivotMetadata = $this->entityManager->getClassMetadata($association->entityClass);
-
-        $rowKeyOfColumn = $this->pivotKeysetRowKeys($builder, $relation, $aliasOfColumn, $keysetNames);
 
         // page[before] wins over page[after]: a backward page flips every direction
         // (incl. the null bucket) and the after-predicate — see runCursor().
@@ -2044,35 +2027,28 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             $keyset->applyAfter($builder, $boundary, $orderColumns);
         }
         $keyset->orderBy($builder, $orderColumns);
-        $selected = $keyset->selectedValues();
+        $keyset->selectCursorValues($builder, $orderColumns);
 
-        // Over-fetch limit+1 in the (possibly flipped) order: the surplus row proves
-        // a further page. Slice, then re-orient a backward page to natural forward
-        // order before minting/rendering.
-        // The ids query decides the surplus and the slice.
-        [$page, $hasSurplus] = $this->idsFirst->probe((clone $builder)->setMaxResults($window->limit + 1), $load, $window->limit, once: true);
+        // Over-fetch limit+1 in the (possibly flipped) order. The ids query decides the
+        // surplus and the slice, and selects every keyset value, pivot columns on the
+        // `pivot` join included, so the cursors mint from the values the rows were ordered
+        // by even when a member is updated or deleted before its load. A backward page is
+        // re-oriented to natural forward order after the slice.
+        [$page, $hasSurplus] = $this->idsFirst->probe((clone $builder)->setMaxResults($window->limit + 1), $load, $window->limit, keepMissing: true);
         if ($backward) {
             $page = \array_reverse($page);
         }
 
-        // The minter's row contract is object-shaped; a pivot row is a "mixed"
-        // array (`[0 => farEntity, 'pivot_<field>' => scalar]`), so each row is
-        // wrapped for the read: a pivot column reads its scalar alias, a root
-        // column reads off the hydrated far entity via the metadata. A custom sort's
-        // keysetValue() expects the far entity, not the wrapper, so its levels are
-        // minted as plain columns and read here.
-        $sortOfColumn = [];
-        foreach ($columns as $column) {
-            if ($column->sort !== null && !isset($selected[$column->column])) {
-                $sortOfColumn[$column->column] = $column->sort;
-            }
-        }
         $minted = $this->minter->mint(
             $window,
             \array_map(static fn(KeysetColumn $c): KeysetColumn => new KeysetColumn($c->column, $c->descending), $columns),
             \array_map(static fn(array $row): \ArrayObject => new \ArrayObject($row), $page),
             $hasSurplus,
-            $this->pivotKeysetReader($metadata, $rowKeyOfColumn, $sortOfColumn, $keyset),
+            static function (object $row, string $column) use ($keyset): string|int|float|bool|null {
+                \assert($row instanceof \ArrayObject);
+
+                return $keyset->readCursorValue($row, $column);
+            },
         );
 
         // Items + pivot map come from the same sliced rows the tokens were minted
@@ -2464,8 +2440,6 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $builder = $this->extend($builder, new ExtensionContext($relatedType, QueryPurpose::FetchRelatedCollection, $request, aliases: ExtensionAliases::of($builder), phase: ExtensionPhase::Ids));
         $builder = $this->applier->apply($this->filtersOnly($criteria), $builder, $this->filterHandler, $this->sortHandler);
 
-        $rowKeyOfColumn = $this->pivotKeysetRowKeys($builder, $relation, $aliasOfColumn, $this->keysetResolver->columnNames($columns));
-
         $order = [];
         foreach ($columns as $i => $column) {
             $alias = \sprintf('jsonapi_sort_%d', $i);
@@ -2488,19 +2462,22 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $rows = $this->withFarEntities($rows, $relatedType, $request, keepMissing: true);
 
         $plain = \array_map(static fn(KeysetColumn $c): KeysetColumn => new KeysetColumn($c->column, $c->descending), $columns);
-        $selected = $keyset->selectedValues();
-        $sortOfColumn = [];
-        foreach ($columns as $column) {
-            if ($column->sort !== null && !isset($selected[$column->column])) {
-                $sortOfColumn[$column->column] = $column->sort;
-            }
+        // Each level mints from the `jsonapi_sort_<n>` value the window ordered the row by.
+        $aliasOfLevel = [];
+        foreach ($columns as $i => $column) {
+            $aliasOfLevel[$column->column] = \sprintf('jsonapi_sort_%d', $i);
         }
-        $read = $this->pivotKeysetReader($metadata, $rowKeyOfColumn, $sortOfColumn, $keyset);
+        $read = static function (object $row, string $column) use ($keyset, $aliasOfLevel): string|int|float|bool|null {
+            \assert($row instanceof \ArrayObject);
+
+            return $keyset->readAs($row, $column, $aliasOfLevel[$column] ?? '');
+        };
 
         $results = [];
         foreach ($this->pivotRowsByParent($rows, $parentType, $parents) as $wireId => $parentRows) {
-            // The surplus counts a member deleted before its load; the page leaves it out.
-            $page = \array_values(\array_filter(\array_slice($parentRows, 0, $window->limit), static fn(array $row): bool => \is_object($row[0] ?? null)));
+            // The cursors mint from the page's rows, a member deleted before its load
+            // included; the page's items leave it out.
+            $page = \array_slice($parentRows, 0, $window->limit);
             $minted = $this->minter->mint(
                 $window,
                 $plain,
@@ -2520,70 +2497,6 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         }
 
         return new RelatedBatch($results);
-    }
-
-    /**
-     * Each pivot keyset column's mint source: the `pivot_<field>` scalar riding the row. A
-     * non-hidden pivot field is already selected; a hidden one is not (it never renders),
-     * so when the keyset walks it, it is selected on `$builder` purely for the mint.
-     *
-     * @param array<string, string> $aliasOfColumn
-     * @param list<string>          $keysetNames
-     *
-     * @return array<string, string>
-     */
-    private function pivotKeysetRowKeys(QueryBuilder $builder, RelationInterface $relation, array $aliasOfColumn, array $keysetNames): array
-    {
-        $rowKeyOfColumn = [];
-        foreach (PivotFields::storedFor($relation) as $field) {
-            $column = $field->column() ?? $field->name();
-            if (!isset($aliasOfColumn[$column])) {
-                continue;
-            }
-            $rowKeyOfColumn[$column] = 'pivot_' . $field->name();
-            if ($field->isHidden() && \in_array($column, $keysetNames, true)) {
-                $builder->addSelect(\sprintf('pivot.%s AS pivot_%s', $column, $field->name()));
-            }
-        }
-
-        return $rowKeyOfColumn;
-    }
-
-    /**
-     * Reads a keyset column's value off a pivot row for the minter: a pivot column from
-     * its scalar, a custom sort's from the far entity unless `$keyset` selected it, any
-     * other column off the far entity.
-     *
-     * @param ClassMetadata<object>                $metadata
-     * @param array<string, string>                $rowKeyOfColumn
-     * @param array<string, \haddowg\JsonApi\Resource\Sort\KeysetSortInterface> $sortOfColumn
-     *
-     * @return \Closure(object, string): (string|int|float|bool|null)
-     */
-    private function pivotKeysetReader(ClassMetadata $metadata, array $rowKeyOfColumn, array $sortOfColumn, ?DoctrineKeyset $keyset = null): \Closure
-    {
-        $selected = $keyset?->selectedValues() ?? [];
-
-        return function (object $row, string $column) use ($metadata, $rowKeyOfColumn, $sortOfColumn, $keyset, $selected): string|int|float|bool|null {
-            \assert($row instanceof \ArrayObject);
-            if ($keyset !== null && isset($selected[$column])) {
-                return $keyset->readSelected($row, $column);
-            }
-
-            $rowKey = $rowKeyOfColumn[$column] ?? null;
-            if ($rowKey !== null) {
-                return CursorTokenMinter::coerce($row[$rowKey] ?? null);
-            }
-
-            $far = $row[0] ?? null;
-            \assert(\is_object($far));
-
-            if (isset($sortOfColumn[$column])) {
-                return CursorTokenMinter::coerce($sortOfColumn[$column]->keysetValue($far));
-            }
-
-            return CursorTokenMinter::coerce($this->ids->fieldValue($metadata, $far, $column));
-        };
     }
 
     /**

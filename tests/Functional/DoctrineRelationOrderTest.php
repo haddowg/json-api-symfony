@@ -95,7 +95,7 @@ final class DoctrineRelationOrderTest extends RelationOrderConformanceTestCase
 
     #[Test]
     #[Group('spec:fetching-relationships')]
-    public function aLinkRowPageIsOneQueryAndLoadsNoOtherRow(): void
+    public function aLinkRowPageReadsItsIdsThenItsRowsAndLoadsNoOtherRow(): void
     {
         $logger = static::getContainer()->get(QueryCountingLogger::class);
         self::assertInstanceOf(QueryCountingLogger::class, $logger);

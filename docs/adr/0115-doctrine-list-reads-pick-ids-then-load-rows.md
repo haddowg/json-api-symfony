@@ -9,6 +9,7 @@ Every Doctrine list read runs as two queries. The ids query is the read's own qu
 - An ids query with no order is ordered by the id. A query selecting only ids may read a narrower index than the table and return rows in that index's order.
 - The load reports the ids query's purpose, so an extension that fetch-joins under `FetchRelatedCollection` still preloads an inverse one-to-many include. The many-to-many and owning-side include's load keeps `QueryPurpose::IncludeHydration`.
 - Whether a further page exists is decided from the ids query's rows, so a row deleted before its load makes the page one short without losing the next link.
+- A cursor mints from the ids query's rows, which select every keyset value, never from the loaded entities. A page whose rows were all deleted before their load still links to the next page, and a row updated in between mints the values it was ordered by.
 - An id the ids query returns twice, from an extension ordering by its own to-many join, is kept once where it first falls in every list and in each parent's slice of an include, and the page comes back short by the repeats.
 - The windowed `ROW_NUMBER` batches select the parent, the related id and the sort values in their inner query rather than whole rows. Unwindowed reads select every sorted id and load the rows a thousand at a time.
 - `fetchOne`, a to-one load by ids read off the parents, and a `COUNT` stay single queries. The count is taken from the ids query. A row deleted between the two queries drops out of the page.

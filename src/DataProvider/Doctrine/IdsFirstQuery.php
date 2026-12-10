@@ -98,7 +98,7 @@ final class IdsFirstQuery
      *
      * @return array{list<array<int|string, mixed>>, bool}
      */
-    public function probe(QueryBuilder $builder, \Closure $loader, int $limit, bool $once = false): array
+    public function probe(QueryBuilder $builder, \Closure $loader, int $limit, bool $once = false, bool $keepMissing = false): array
     {
         $metadata = $this->rootMetadata($builder);
 
@@ -106,7 +106,7 @@ final class IdsFirstQuery
         $idRows = $this->idsQuery($builder)->getQuery()->getResult();
         $hasMore = \count($idRows) > $limit;
 
-        return [$this->attach(\array_slice($idRows, 0, $limit), $metadata, $this->idAliases($metadata), $loader, $once, strip: true), $hasMore];
+        return [$this->attach(\array_slice($idRows, 0, $limit), $metadata, $this->idAliases($metadata), $loader, $once, strip: true, keepMissing: $keepMissing), $hasMore];
     }
 
     /**

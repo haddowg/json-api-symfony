@@ -202,6 +202,17 @@ an aggregate subquery instead, such as
 selected `AS HIDDEN` by the extension or a [custom sort arm](#custom-filters-and-sorts-the-arm-seam),
 which gives each resource one value.
 
+Two more edges follow from such an order. Each page is deduplicated on its own, so with
+an offset a resource whose repeats straddle a page boundary shows on both pages. And the
+repeats take up the rows a page over-fetches to learn whether another page exists, so a
+page can carry a next link because of a repeat alone, and that link then leads to an
+empty page.
+
+A cursor page mints its cursors from the ids query's rows, which select every keyset
+value beside the id. Its cursors carry the values its rows were ordered by, even when a
+row is updated before its load, and a page whose rows were all deleted before their load
+comes back empty but still links to the next page.
+
 Source: [`DoctrineDataProvider`](../src/DataProvider/Doctrine/DoctrineDataProvider.php).
 
 ## Encoded resource ids (storage key != wire id)

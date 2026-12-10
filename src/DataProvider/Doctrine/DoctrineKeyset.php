@@ -79,6 +79,11 @@ final class DoctrineKeyset
      */
     private array $selects = [];
 
+    /**
+     * @var array<string, string> each level's cursor value result variable, by column
+     */
+    private array $cursorValues = [];
+
     private ?EntityManagerInterface $entityManager = null;
 
     private readonly NaiveDateTimeStorage $dates;
@@ -155,10 +160,72 @@ final class DoctrineKeyset
     public function readSelected(array|\ArrayAccess $row, string $column): string|int|float|bool|null
     {
         $alias = $this->selectedValues()[$column] ?? throw new \LogicException(\sprintf('The keyset level "%s" does not select its value.', $column));
+
+        return $this->readAs($row, $column, $alias);
+    }
+
+    /**
+     * Selects the value of every level of `$columns` on `$builder` as a visible result
+     * variable, once each, so a cursor mints from the query's own rows: the values the rows
+     * were ordered by, whether or not their entities still load. A level whose value the
+     * query already selects keeps that result variable. Call after {@see orderBy()}.
+     *
+     * @param list<KeysetColumn> $columns
+     */
+    public function selectCursorValues(QueryBuilder $builder, array $columns): void
+    {
+        $this->entityManager ??= $builder->getEntityManager();
+        foreach ($columns as $column) {
+            if (isset($this->cursorValues[$column->column])) {
+                continue;
+            }
+
+            $selected = $this->selectedValues()[$column->column] ?? null;
+            if ($selected === null) {
+                $selected = 'jsonapi_cursor_' . \count($this->cursorValues);
+                $builder->addSelect(\sprintf('%s AS %s', $column->sort !== null ? $this->use($builder, $column) : $this->path($column->column), $selected));
+            }
+            $this->cursorValues[$column->column] = $selected;
+        }
+    }
+
+    /**
+     * The cursor value of the level `$column` in a row of a query
+     * {@see selectCursorValues()} selected it on.
+     *
+     * @param array<mixed>|\ArrayAccess<mixed, mixed> $row
+     */
+    public function readCursorValue(array|\ArrayAccess $row, string $column): string|int|float|bool|null
+    {
+        $alias = $this->cursorValues[$column] ?? throw new \LogicException(\sprintf('The keyset level "%s" does not select its cursor value.', $column));
+
+        return $this->readAs($row, $column, $alias);
+    }
+
+    /**
+     * The cursor value of the level `$column` read from `$row` under the result variable
+     * `$alias`: a custom level's converted with its expression's DBAL type when it declares
+     * one, a column's in the form its entity field holds it.
+     *
+     * @param array<mixed>|\ArrayAccess<mixed, mixed> $row
+     */
+    public function readAs(array|\ArrayAccess $row, string $column, string $alias): string|int|float|bool|null
+    {
         $value = $row[$alias] ?? null;
-        $type = $this->expressions[$column]->type;
-        if ($type !== null && $value !== null && !\is_object($value) && $this->entityManager !== null && Type::hasType($type)) {
-            $value = Type::getType($type)->convertToPHPValue($value, $this->entityManager->getConnection()->getDatabasePlatform());
+        if ($value === null) {
+            return null;
+        }
+
+        if (isset($this->expressions[$column])) {
+            $type = $this->expressions[$column]->type;
+            if ($type !== null && !\is_object($value) && $this->entityManager !== null && Type::hasType($type)) {
+                $value = Type::getType($type)->convertToPHPValue($value, $this->entityManager->getConnection()->getDatabasePlatform());
+            }
+        } elseif ($this->ids !== null) {
+            $metadata = $this->metadataFor($column);
+            $value = self::isAssociationId($metadata, $column)
+                ? $this->ids->toPhp($metadata, $value)
+                : $this->ids->fieldToPhp($metadata, $column, $value);
         }
 
         return CursorTokenMinter::coerce($value);
