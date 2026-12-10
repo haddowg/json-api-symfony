@@ -192,7 +192,7 @@ abstract class DoctrinePivotBatchTestCase extends JsonApiFunctionalTestCase
     }
 
     #[Test]
-    public function anUnwindowedBatchIsOneQueryWhateverThePageSize(): void
+    public function anUnwindowedBatchIsAFixedNumberOfQueriesWhateverThePageSize(): void
     {
         $provider = $this->provider();
         $relation = $this->relation('orderedTracks');

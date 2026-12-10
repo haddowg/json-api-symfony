@@ -180,7 +180,9 @@ It costs one more query per page. An empty page skips the load. A read with no w
 selects every id in order and loads them 1,000 a query. Query extensions run on both
 queries and can tell them apart through `ExtensionContext::$phase` (see
 [list reads run twice](custom-data-providers.md#list-reads-run-twice-phase)). A row
-deleted between the two queries drops out of the page. A read with no sort is ordered by
+deleted between the two queries drops out of the page, which comes back one short: the
+ids query, not the load, decides whether a further page exists, so the next link stays.
+A read with no sort is ordered by
 the id, since a query selecting only ids may scan a narrower index than the table and
 return its rows in that index's order.
 
@@ -190,6 +192,15 @@ entity by a condition of its own, it selects `DISTINCT` rows, with each order te
 selected beside the id, so a page under a fetch-joined to-many still holds as many
 resources as its size. Otherwise the ids query isn't `DISTINCT`, since that can cost a
 temporary table.
+
+An extension that orders by a column of its own to-many join makes even the `DISTINCT`
+ids query return a resource once per joined value. The provider keeps each resource once,
+where it first falls, in every list and in each parent's slice of an include, so `data`
+never holds a resource twice, but the page then comes back short by the repeats. Order by
+an aggregate subquery instead, such as
+`(SELECT MIN(c.createdAt) FROM App\Entity\Comment c WHERE c.article = resource)`
+selected `AS HIDDEN` by the extension or a [custom sort arm](#custom-filters-and-sorts-the-arm-seam),
+which gives each resource one value.
 
 Source: [`DoctrineDataProvider`](../src/DataProvider/Doctrine/DoctrineDataProvider.php).
 
@@ -318,8 +329,8 @@ final class AlbumResource extends AbstractResource
 The batch loads through the query extensions of the related type, so `included` and
 linkage hold exactly what the related endpoint returns (see
 [relationships → included data is scoped like the related endpoint](relationships.md#included-data-is-scoped-like-the-related-endpoint)).
-A to-many include loads its rows by id in a second query, which runs the extensions
-again as `QueryPurpose::IncludeHydration`, so an extension
+A many-to-many or owning-side to-many include loads its rows by id in a second query,
+which runs the extensions again as `QueryPurpose::IncludeHydration`, so an extension
 can fetch-join what the included rows render (see
 [shaping the include hydration query](custom-data-providers.md#shaping-the-include-hydration-query)).
 When no extension applies to the related type, batching is a pure optimization and a
@@ -507,8 +518,9 @@ native query too: the inner scoped query carries the relatedQuery filter through
 DQL filter executor the related-collection endpoint runs, then is wrapped with the window
 functions — so a filtered windowed include is also one bounded query on `on`, with the
 **filtered** per-parent total. Only `window_functions: false` takes the per-parent
-bounded fallback. The id load runs the related type's extensions under
-`IncludeHydration`, as every batched include's load does. A pivot
+bounded fallback. The join-table shape's id load runs the related type's extensions
+under `IncludeHydration`, as the whole-set pair query's does, and the inverse-FK shape's
+under `FetchRelatedCollection`, the purpose its window reports. A pivot
 `belongsToMany` windows its grouped pivot query the same way, in one statement that
 carries each member's pivot values (see
 [`belongsToMany` pivot data](#belongstomany-pivot-data)). See

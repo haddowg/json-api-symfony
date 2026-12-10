@@ -108,7 +108,8 @@ final class DoctrineRelationOrderTest extends RelationOrderConformanceTestCase
             static fn(string $sql): bool => \str_starts_with(\strtolower(\ltrim($sql)), 'select')
                 && \preg_match('/\bfrom ro_shelf_item\b/i', $sql) === 1,
         );
-        self::assertCount(1, $rowReads, \implode("\n", $logger->statements()));
+        // One ids query over the rows, then the load of the page's rows by id.
+        self::assertCount(2, $rowReads, \implode("\n", $logger->statements()));
         self::assertStringContainsString('LIMIT', \implode('', $rowReads));
     }
 

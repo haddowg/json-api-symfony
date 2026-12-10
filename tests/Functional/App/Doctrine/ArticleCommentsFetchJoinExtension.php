@@ -21,6 +21,17 @@ final class ArticleCommentsFetchJoinExtension implements DoctrineExtensionInterf
     public static bool $enabled = false;
 
     /**
+     * Whether the ids query is also ordered by the joined comments' ids, which repeats an
+     * article for each of its comments.
+     */
+    public static bool $orderByComment = false;
+
+    /**
+     * An article the load query leaves out, as if deleted after the ids query read it.
+     */
+    public static ?int $goneOnLoad = null;
+
+    /**
      * @var list<array{QueryPurpose, ExtensionPhase}>
      */
     public static array $seen = [];
@@ -42,6 +53,14 @@ final class ArticleCommentsFetchJoinExtension implements DoctrineExtensionInterf
             ?? throw new \LogicException('The builder arrived without a root alias.');
         $alias = $context->uniqueAlias('comments');
 
-        return $builder->leftJoin(\sprintf('%s.comments', $root), $alias)->addSelect($alias);
+        $builder->leftJoin(\sprintf('%s.comments', $root), $alias)->addSelect($alias);
+        if (self::$goneOnLoad !== null && $context->phase === ExtensionPhase::Load) {
+            $builder->andWhere($root . '.id <> :gone_on_load')->setParameter('gone_on_load', self::$goneOnLoad);
+        }
+        if (self::$orderByComment && $context->phase === ExtensionPhase::Ids) {
+            $builder->addOrderBy($alias . '.id', 'ASC')->addOrderBy($root . '.id', 'ASC');
+        }
+
+        return $builder;
     }
 }

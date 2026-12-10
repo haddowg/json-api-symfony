@@ -216,7 +216,7 @@ final class WindowedRelationBatch
 
         // The rows carry the related id scalar, not the entity: load the distinct related
         // entities by id in ONE further query and re-associate them per row.
-        $relatedById = $this->loadRelatedById($relatedClass, $relatedMetadata, $rows, $extensions);
+        $relatedById = $this->loadRelatedById($relatedClass, $relatedMetadata, $rows, $shape, $extensions);
 
         return $this->partition($rows, $this->wireIdReader($foreignKey, $parentType, $parentMetadata), $window, $countable, $relatedById, $relatedMetadata);
     }
@@ -333,7 +333,7 @@ final class WindowedRelationBatch
         /** @var list<array<int|string, mixed>> $rows */
         $rows = $this->runOrThrow($native);
 
-        $relatedById = $this->loadRelatedById($relatedClass, $relatedMetadata, $rows, $extensions);
+        $relatedById = $this->loadRelatedById($relatedClass, $relatedMetadata, $rows, $shape, $extensions);
 
         return $this->partitionCursor($rows, $this->wireIdReader($foreignKey, $parentType, $parentMetadata), $window, $relatedById, $relatedMetadata, $columns, $keyset);
     }
@@ -490,7 +490,9 @@ final class WindowedRelationBatch
         // Collect each partition as `(rn => entity)` so the items re-order by the ROW_NUMBER
         // even though the OUTER derived-table SELECT carries no ORDER BY (its row order is
         // engine-dependent; the rn IS the within-partition keyset order).
-        /** @var array<string, array<int, object>> $partitionByRn */
+        // A row whose entity was deleted before its load holds null: it still counts for the
+        // surplus, so the page comes back one short without hiding the pages after it.
+        /** @var array<string, array<int, ?object>> $partitionByRn */
         $partitionByRn = [];
         /** @var array<string, array<int, array<int|string, mixed>>> $rowsByRn */
         $rowsByRn = [];
@@ -501,7 +503,7 @@ final class WindowedRelationBatch
             $related = $relatedKey !== null ? ($relatedById[$relatedKey] ?? null) : null;
             $wireId = $wireIdOf($row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null);
             $rn = $row['rn'] ?? null;
-            if (!\is_object($related) || $wireId === null || !\is_numeric($rn)) {
+            if ($wireId === null || !\is_numeric($rn)) {
                 continue;
             }
 
@@ -522,11 +524,14 @@ final class WindowedRelationBatch
             // The (limit + 1)-th probe row proves a further page; drop it and report hasMore,
             // exactly as runCursor's over-fetch does before minting.
             $hasSurplus = \count($items) > $window->limit;
-            $page = $hasSurplus ? \array_slice($items, 0, $window->limit) : $items;
+            $page = self::firstOccurrences(\array_slice($items, 0, $window->limit));
 
             $rowOf = [];
             foreach ($rowsByRn[$wireId] ?? [] as $rn => $row) {
-                $rowOf[\spl_object_id($byRn[$rn])] = $row;
+                $entity = $byRn[$rn] ?? null;
+                if ($entity !== null) {
+                    $rowOf[\spl_object_id($entity)] = $row;
+                }
             }
 
             // The SAME row -> keyset-value reader the per-parent path (runCursor) mints with: read
@@ -904,7 +909,9 @@ final class WindowedRelationBatch
     /**
      * Loads the distinct related entities of `$relatedClass` for the rows'
      * `jsonapi_related_id` scalars in ONE `id IN (…)` query, keyed by id key, with the
-     * related type's extensions applied for the load. Empty when there are no related ids.
+     * related type's extensions applied for the load: under
+     * {@see QueryPurpose::IncludeHydration} for the join-table shape, else under
+     * {@see QueryPurpose::FetchRelatedCollection}. Empty when there are no related ids.
      *
      * @param class-string                   $relatedClass
      * @param ClassMetadata<object>          $relatedMetadata
@@ -912,16 +919,20 @@ final class WindowedRelationBatch
      *
      * @return array<string, object> `relatedStorageId => entity`
      */
-    private function loadRelatedById(string $relatedClass, ClassMetadata $relatedMetadata, array $rows, ?RelatedExtensions $extensions = null): array
+    private function loadRelatedById(string $relatedClass, ClassMetadata $relatedMetadata, array $rows, WindowShape $shape, ?RelatedExtensions $extensions = null): array
     {
+        // The join-table shape loads under IncludeHydration, as the pair query's load does;
+        // a shape rooted on the related entity loads under the purpose its window reported.
+        $purpose = $shape->isJoinTable() ? QueryPurpose::IncludeHydration : QueryPurpose::FetchRelatedCollection;
+
         return $this->idsFirst->load(
             $rows,
             $relatedMetadata,
             [$relatedMetadata->getSingleIdentifierFieldName() => BatchScope::RELATED_DISCRIMINATOR_ALIAS],
-            function () use ($relatedClass, $extensions): QueryBuilder {
+            function () use ($relatedClass, $extensions, $purpose): QueryBuilder {
                 $builder = $this->entityManager->getRepository($relatedClass)->createQueryBuilder('related');
 
-                return $extensions?->hydrate($builder) ?? $builder;
+                return $extensions?->load($builder, $purpose) ?? $builder;
             },
         );
     }
@@ -949,8 +960,10 @@ final class WindowedRelationBatch
         // Collect each partition as `(rn => entity)` so the items are re-ordered by the
         // ROW_NUMBER even though the OUTER derived-table SELECT carries no ORDER BY (its
         // row order is engine-dependent; the rn IS the within-partition order). Per parent
-        // the rn is 1..cap, so it is a stable, gap-free key to ksort on.
-        /** @var array<string, array<int, object>> $partitionByRn */
+        // the rn is 1..cap, so it is a stable, gap-free key to ksort on. A row whose entity
+        // was deleted before its load holds null: it still counts for the surplus, so the
+        // page comes back one short without hiding the pages after it.
+        /** @var array<string, array<int, ?object>> $partitionByRn */
         $partitionByRn = [];
         /** @var array<string, int> $partitionTotal */
         $partitionTotal = [];
@@ -961,7 +974,7 @@ final class WindowedRelationBatch
             $related = $relatedKey !== null ? ($relatedById[$relatedKey] ?? null) : null;
             $wireId = $wireIdOf($row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null);
             $rn = $row['rn'] ?? null;
-            if (!\is_object($related) || $wireId === null || !\is_numeric($rn)) {
+            if ($wireId === null || !\is_numeric($rn)) {
                 continue;
             }
 
@@ -985,7 +998,7 @@ final class WindowedRelationBatch
             $limit = $window->limit;
 
             if ($countable) {
-                $page = \array_slice($items, $offset, $limit);
+                $page = self::firstOccurrences(\array_slice($items, $offset, $limit));
 
                 $results[$wireId] = new CollectionResult($page, total: $partitionTotal[$wireId] ?? 0, windowed: true);
 
@@ -996,9 +1009,7 @@ final class WindowedRelationBatch
             // window proves a further page. Slice the window, then hasMore from the probe.
             $sliced = \array_slice($items, $offset, $limit + 1);
             $hasMore = \count($sliced) > $limit;
-            if ($hasMore) {
-                $sliced = \array_slice($sliced, 0, $limit);
-            }
+            $sliced = self::firstOccurrences(\array_slice($sliced, 0, $limit));
 
             $results[$wireId] = new CollectionResult($sliced, total: null, windowed: true, hasMore: $hasMore);
         }
@@ -1116,5 +1127,26 @@ final class WindowedRelationBatch
                 $exception,
             );
         }
+    }
+
+    /**
+     * A page's entities, each once where it first falls: a row whose entity was deleted
+     * before its load is left out, and so is a later row for an entity an extension's join
+     * repeats.
+     *
+     * @param array<int, ?object> $items
+     *
+     * @return list<object>
+     */
+    private static function firstOccurrences(array $items): array
+    {
+        $page = [];
+        foreach ($items as $item) {
+            if ($item !== null) {
+                $page[\spl_object_id($item)] ??= $item;
+            }
+        }
+
+        return \array_values($page);
     }
 }

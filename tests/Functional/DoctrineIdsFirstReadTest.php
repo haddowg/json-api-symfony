@@ -14,6 +14,7 @@ use haddowg\JsonApiBundle\DataProvider\Doctrine\ExtensionPhase;
 use haddowg\JsonApiBundle\DataProvider\Doctrine\QueryPurpose;
 use haddowg\JsonApiBundle\Tests\Functional\App\Doctrine\ArticleCommentsFetchJoinExtension;
 use haddowg\JsonApiBundle\Tests\Functional\App\Doctrine\ArticleEntity;
+use haddowg\JsonApiBundle\Tests\Functional\App\Doctrine\CommentFeaturedArticleFetchJoinExtension;
 use haddowg\JsonApiBundle\Tests\Functional\App\Doctrine\QueryCountingDoctrineKernel;
 use haddowg\JsonApiBundle\Tests\Functional\App\QueryCountingLogger;
 use PHPUnit\Framework\Attributes\Group;
@@ -40,7 +41,11 @@ final class DoctrineIdsFirstReadTest extends JsonApiFunctionalTestCase
     protected function tearDown(): void
     {
         ArticleCommentsFetchJoinExtension::$enabled = false;
+        ArticleCommentsFetchJoinExtension::$orderByComment = false;
+        ArticleCommentsFetchJoinExtension::$goneOnLoad = null;
         ArticleCommentsFetchJoinExtension::$seen = [];
+        CommentFeaturedArticleFetchJoinExtension::$enabled = false;
+        CommentFeaturedArticleFetchJoinExtension::$seen = [];
 
         parent::tearDown();
     }
@@ -141,6 +146,53 @@ final class DoctrineIdsFirstReadTest extends JsonApiFunctionalTestCase
         self::assertSame(['id'], $this->selectedColumns($articles[0], 'article'), $articles[0]);
         // The load fetch-joins the comments, so rendering them reads nothing more.
         self::assertStringContainsString('LEFT JOIN comment', $articles[1]);
+    }
+
+    #[Test]
+    #[Group('spec:fetching-pagination')]
+    public function anIdTheIdsQueryRepeatsIsKeptOnceAndThePageComesBackShort(): void
+    {
+        ArticleCommentsFetchJoinExtension::$enabled = true;
+        ArticleCommentsFetchJoinExtension::$orderByComment = true;
+
+        // Ordered by each article's comments, article 1 takes two rows of the five the
+        // ids query reads for a page of four: articles 4 and 5 (no comment), then 1, 1, 2.
+        $document = $this->decode($this->handle(self::BASE_URI . '/articles?page[size]=4'));
+
+        self::assertSame(['4', '5', '1'], $this->idsOf($document));
+        self::assertIsString($this->nextLink($document), 'the fifth row proves a further page');
+    }
+
+    #[Test]
+    #[Group('spec:fetching-pagination')]
+    public function aRowGoneBeforeItsLoadShortensThePageButKeepsTheNextLink(): void
+    {
+        ArticleCommentsFetchJoinExtension::$enabled = true;
+        ArticleCommentsFetchJoinExtension::$goneOnLoad = 2;
+
+        // The ids query reads 1, 2 and 3 for a page of two; 2 is gone by the load.
+        $document = $this->decode($this->handle(self::BASE_URI . '/articles?page[size]=2'));
+
+        self::assertSame(['1'], $this->idsOf($document));
+        self::assertIsString($this->nextLink($document), 'the third id the ids query read proves a further page');
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function aFetchJoinUnderTheRelatedPurposePreloadsAnInverseForeignKeyInclude(): void
+    {
+        CommentFeaturedArticleFetchJoinExtension::$enabled = true;
+
+        $statements = $this->statementsOf('/articles?include=comments');
+
+        $comments = $this->selectsFrom($statements, 'comment');
+        self::assertCount(2, $comments, \implode("\n", $statements));
+        // The window picks the ids; the load reports the same purpose and fetch-joins.
+        self::assertStringContainsString('ROW_NUMBER()', $comments[0]);
+        self::assertStringContainsString('LEFT JOIN article', $comments[1]);
+        self::assertContains([QueryPurpose::FetchRelatedCollection, ExtensionPhase::Ids], CommentFeaturedArticleFetchJoinExtension::$seen);
+        self::assertContains([QueryPurpose::FetchRelatedCollection, ExtensionPhase::Load], CommentFeaturedArticleFetchJoinExtension::$seen);
+        self::assertNotContains([QueryPurpose::IncludeHydration, ExtensionPhase::Load], CommentFeaturedArticleFetchJoinExtension::$seen);
     }
 
     #[Test]

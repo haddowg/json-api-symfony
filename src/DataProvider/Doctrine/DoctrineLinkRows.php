@@ -13,6 +13,7 @@ use haddowg\JsonApi\Collection\LinkRows\LinkRowKeysInterface;
 use haddowg\JsonApi\Collection\LinkRows\LinkRowQuery;
 use haddowg\JsonApi\Collection\LinkRows\LinkRowQueryInterface;
 use haddowg\JsonApi\Collection\WindowExecutor;
+use haddowg\JsonApi\Pagination\OffsetWindow;
 use haddowg\JsonApi\Request\JsonApiRequestInterface;
 use haddowg\JsonApi\Resource\Field\MorphToMany;
 use haddowg\JsonApi\Schema\Relationship\IdentifiedMember;
@@ -23,8 +24,9 @@ use haddowg\JsonApiBundle\DataProvider\ReadsLinkRowsInterface;
  * alone: rows of its `through()` entity whose owner field is the parent and whose type
  * counts, a narrowed type only for its admitted storage keys, filtered and sorted on the
  * `pivot` alias, so a `pivot.`-prefixed column names the row's own field, then ordered by
- * core's tiebreak and paged, all in one query. Each row becomes the member core's query
- * maps it to. The keys a batch of parents link, which narrowing a guarded type needs, are
+ * core's tiebreak and paged, in an ids query that selects only each row's id, then a load
+ * of those rows by id, as every Doctrine list read runs ({@see IdsFirstQuery}). Each row
+ * becomes the member core's query maps it to. The keys a batch of parents link, which narrowing a guarded type needs, are
  * one key-only read of the same entity, and the rows a page of parents renders as linkage
  * are one read of it.
  *
@@ -42,6 +44,8 @@ final class DoctrineLinkRows implements LinkRowQueryInterface, LinkRowKeysInterf
 
     private readonly DoctrineIdentifiers $ids;
 
+    private readonly IdsFirstQuery $idsFirst;
+
     public function __construct(
         private readonly EntityManagerInterface $entityManager,
         private readonly DoctrineFilterHandler $filterHandler,
@@ -49,6 +53,7 @@ final class DoctrineLinkRows implements LinkRowQueryInterface, LinkRowKeysInterf
     ) {
         $this->windowExecutor = new WindowExecutor();
         $this->ids = new DoctrineIdentifiers($entityManager);
+        $this->idsFirst = new IdsFirstQuery($entityManager, $this->ids);
     }
 
     public function queryLinkRows(mixed $parent, MorphToMany $relation, LinkRowQuery $query, JsonApiRequestInterface $request): CollectionResult
@@ -87,10 +92,25 @@ final class DoctrineLinkRows implements LinkRowQueryInterface, LinkRowKeysInterf
             $builder->addOrderBy(\sprintf('%s.%s', self::ALIAS, $field), 'ASC');
         }
 
-        $members = fn(QueryBuilder $page): array => $this->members($page, $query);
+        $load = fn(): QueryBuilder => $this->entityManager->createQueryBuilder()->select(self::ALIAS)->from($through, self::ALIAS);
+        $members = fn(QueryBuilder $page): array => $this->members($this->idsFirst->rows($page, $load, once: true), $query);
+
+        // A count-free page decides hasMore from the ids query's rows, so a row deleted
+        // before its load shortens the page without hiding the pages after it.
+        $window = $query->window;
+        if ($window instanceof OffsetWindow && !$query->countable) {
+            [$rows, $hasMore] = $this->idsFirst->probe(
+                (clone $builder)->setFirstResult($window->offset)->setMaxResults($window->limit + 1),
+                $load,
+                $window->limit,
+                once: true,
+            );
+
+            return new CollectionResult($this->members($rows, $query), total: null, windowed: true, hasMore: $hasMore);
+        }
 
         return $this->windowExecutor->run(
-            $query->window,
+            $window,
             $query->countable,
             all: fn(): array => $members($builder),
             count: fn(): int => $this->count($builder),
@@ -299,15 +319,21 @@ final class DoctrineLinkRows implements LinkRowQueryInterface, LinkRowKeysInterf
     }
 
     /**
+     * The member each row's link-row entity, at index 0, maps to.
+     *
+     * @param list<array<int|string, mixed>> $rows
+     *
      * @return list<IdentifiedMember>
      */
-    private function members(QueryBuilder $builder, LinkRowQuery $query): array
+    private function members(array $rows, LinkRowQuery $query): array
     {
-        $rows = $builder->getQuery()->getResult();
-
         $members = [];
-        foreach (\is_array($rows) ? $rows : [] as $row) {
-            $member = $query->member($row);
+        foreach ($rows as $row) {
+            $entity = $row[0] ?? null;
+            if (!\is_object($entity)) {
+                continue;
+            }
+            $member = $query->member($entity);
             if ($member !== null) {
                 $members[] = $member;
             }

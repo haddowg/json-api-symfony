@@ -332,8 +332,8 @@ says which one you are building:
 | `ExtensionPhase::Load` | Loads the rows the ids query picked, `WHERE id IN (…)`. |
 | `ExtensionPhase::Combined` | Picks and loads in one: `fetchOne`, a to-one include's load by the ids read off its parents, the subquery that scopes a relation a filter reaches through, and the builder a collection action's handler gets. |
 
-The purpose is the same on both queries of a read, except a batched include, whose load
-reports `IncludeHydration` (see below). An extension that ignores the phase stays
+The purpose is the same on both queries of a read, except a many-to-many or owning-side
+to-many include, whose load reports `IncludeHydration` (see below). An extension that ignores the phase stays
 correct: a scope applied twice changes nothing, and a fetch-join on the ids query loses
 only its selected columns. Branch on the phase to save work. A fetch-join of an
 association the rows render belongs on the load query, where it preloads the
@@ -360,10 +360,14 @@ Keep it on `Ids` and `Combined`.
 
 ### Shaping the include hydration query
 
-A batched to-many include loads in two queries. The first picks the members: it selects
-the parent and related ids, scoped by your extensions as `FetchRelatedCollection` in the
-`Ids` phase. The second loads the related entities by those ids with `WHERE id IN (…)`
-and runs your extensions again as `IncludeHydration` in the `Load` phase.
+A to-many include whose rows can belong to more than one parent, such as a
+many-to-many or an owning-side to-many, loads in two queries. The first selects the
+(parent, related) id pairs and runs your extensions as `FetchRelatedCollection` in the
+`Ids` phase, so your scope picks the ids. The second loads the related entities by those
+ids with `WHERE id IN (…)` and runs your extensions again as `IncludeHydration` in the
+`Load` phase. Every other include, such as an inverse one-to-many or a pivot relation,
+loads its rows under `FetchRelatedCollection` on both queries, so a fetch-join under that
+purpose preloads there as it does on the related endpoint.
 
 The ids reaching that second query are already scoped. A filtering extension can
 ignore the purpose and apply again, which changes nothing, or exempt

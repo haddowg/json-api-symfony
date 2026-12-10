@@ -89,6 +89,27 @@ final class IdsFirstQuery
     }
 
     /**
+     * The first `$limit` rows of `$builder`, which reads up to `$limit + 1`, as
+     * {@see rows()} returns them, and whether a further row exists. Both are decided by the
+     * ids query, so a row deleted before its load shortens the page without hiding the
+     * rows after it.
+     *
+     * @param \Closure(): QueryBuilder $loader
+     *
+     * @return array{list<array<int|string, mixed>>, bool}
+     */
+    public function probe(QueryBuilder $builder, \Closure $loader, int $limit, bool $once = false): array
+    {
+        $metadata = $this->rootMetadata($builder);
+
+        /** @var list<array<int|string, mixed>> $idRows */
+        $idRows = $this->idsQuery($builder)->getQuery()->getResult();
+        $hasMore = \count($idRows) > $limit;
+
+        return [$this->attach(\array_slice($idRows, 0, $limit), $metadata, $this->idAliases($metadata), $loader, $once, strip: true), $hasMore];
+    }
+
+    /**
      * `$builder` as its ids query: the root's id in place of the entity selects, and
      * `DISTINCT` rows when a join can repeat one.
      */
@@ -169,8 +190,9 @@ final class IdsFirstQuery
     /**
      * Each row of `$idRows` with its entity at index 0, in order, the entities loaded by
      * the ids under `$idAliases` in queries `$loader` builds. A row whose entity didn't
-     * load is left out, and with `$once` so is a row for an entity an earlier row holds.
-     * With `$strip` the id columns are dropped from the rows.
+     * load is left out, or with `$keepMissing` kept with null at index 0, and with `$once`
+     * a row for an entity an earlier row holds is left out. With `$strip` the id columns
+     * are dropped from the rows.
      *
      * @param list<array<int|string, mixed>> $idRows
      * @param ClassMetadata<object>          $metadata
@@ -179,7 +201,7 @@ final class IdsFirstQuery
      *
      * @return list<array<int|string, mixed>>
      */
-    public function attach(array $idRows, ClassMetadata $metadata, array $idAliases, \Closure $loader, bool $once = false, bool $strip = false): array
+    public function attach(array $idRows, ClassMetadata $metadata, array $idAliases, \Closure $loader, bool $once = false, bool $strip = false, bool $keepMissing = false): array
     {
         $loaded = $this->load($idRows, $metadata, $idAliases, $loader);
 
@@ -188,10 +210,12 @@ final class IdsFirstQuery
         foreach ($idRows as $row) {
             $key = $this->rowKey($metadata, $row, $idAliases);
             $entity = $key === null ? null : ($loaded[$key] ?? null);
-            if ($entity === null || ($once && isset($seen[$key]))) {
+            if (($entity === null && !$keepMissing) || ($once && $key !== null && isset($seen[$key]))) {
                 continue;
             }
-            $seen[$key] = true;
+            if ($key !== null) {
+                $seen[$key] = true;
+            }
 
             if ($strip) {
                 foreach ($idAliases as $resultAlias) {
