@@ -57,7 +57,8 @@ final class DoctrineExtensionTest extends JsonApiFunctionalTestCase
         $document = $this->decode($this->handle('/articles?sort=title'));
 
         self::assertSame(['1', '2', '4'], $this->ids($document));
-        self::assertSame([QueryPurpose::FetchCollection], $this->extension()->applied);
+        // Once on the ids query, once on the query loading those rows.
+        self::assertSame([QueryPurpose::FetchCollection, QueryPurpose::FetchCollection], $this->extension()->applied);
     }
 
     #[Test]

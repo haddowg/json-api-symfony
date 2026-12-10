@@ -82,19 +82,20 @@ final class DoctrineRelationOrderTest extends RelationOrderConformanceTestCase
         $this->document('/shelves');
 
         // One ordered read each for books, booksByYear and shelvedBooks across the three
-        // shelves.
+        // shelves, each followed by one load of its rows by id, and the load of the
+        // picks, whose ordered read joins ro_pick.
         $bookReads = \array_filter(
             $logger->statements(),
             static fn(string $sql): bool => \str_starts_with(\strtolower(\ltrim($sql)), 'select')
                 && \preg_match('/\bfrom ro_book\b/i', $sql) === 1
                 && !\str_contains(\strtolower($sql), 'ro_pick'),
         );
-        self::assertCount(3, $bookReads, \implode("\n", $logger->statements()));
+        self::assertCount(7, $bookReads, \implode("\n", $logger->statements()));
     }
 
     #[Test]
     #[Group('spec:fetching-relationships')]
-    public function aLinkRowPageIsOneQueryAndLoadsNoOtherRow(): void
+    public function aLinkRowPageReadsItsIdsThenItsRowsAndLoadsNoOtherRow(): void
     {
         $logger = static::getContainer()->get(QueryCountingLogger::class);
         self::assertInstanceOf(QueryCountingLogger::class, $logger);
@@ -107,7 +108,8 @@ final class DoctrineRelationOrderTest extends RelationOrderConformanceTestCase
             static fn(string $sql): bool => \str_starts_with(\strtolower(\ltrim($sql)), 'select')
                 && \preg_match('/\bfrom ro_shelf_item\b/i', $sql) === 1,
         );
-        self::assertCount(1, $rowReads, \implode("\n", $logger->statements()));
+        // One ids query over the rows, then the load of the page's rows by id.
+        self::assertCount(2, $rowReads, \implode("\n", $logger->statements()));
         self::assertStringContainsString('LIMIT', \implode('', $rowReads));
     }
 

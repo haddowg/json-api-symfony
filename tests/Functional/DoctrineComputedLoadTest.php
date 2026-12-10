@@ -43,49 +43,49 @@ final class DoctrineComputedLoadTest extends ComputedLoadConformanceTestCase
     #[Group('spec:resource-linkage')]
     public function identifierMetaOverALazyAssociationLoadsTheTargetsInOneQuery(): void
     {
-        $this->assertQueries('/cl-imports?fields[cl-imports]=creator', ['cl_import' => 1, 'cl_user' => 1]);
+        $this->assertQueries('/cl-imports?fields[cl-imports]=creator', ['cl_import' => 2, 'cl_user' => 1]);
     }
 
     #[Test]
     #[Group('spec:resource-linkage')]
     public function identifierMetaOverReferencesLoadsTheTargetsInOneQuery(): void
     {
-        $this->assertQueries('/cl-imports?fields[cl-imports]=author', ['cl_import' => 1, 'cl_user' => 1]);
+        $this->assertQueries('/cl-imports?fields[cl-imports]=author', ['cl_import' => 2, 'cl_user' => 1]);
     }
 
     #[Test]
     #[Group('spec:resource-linkage')]
     public function aLinkageOnlyRelationLoadsNoTarget(): void
     {
-        $this->assertQueries('/cl-imports?fields[cl-imports]=watcher', ['cl_import' => 1]);
+        $this->assertQueries('/cl-imports?fields[cl-imports]=watcher', ['cl_import' => 2]);
     }
 
     #[Test]
     #[Group('spec:fetching-includes')]
     public function anIncludedComputedToManyLoadsItsMembersInOneQuery(): void
     {
-        $this->assertQueries('/cl-imports?include=reviewers&fields[cl-imports]=reviewers', ['cl_import' => 1, 'cl_user' => 1]);
+        $this->assertQueries('/cl-imports?include=reviewers&fields[cl-imports]=reviewers', ['cl_import' => 2, 'cl_user' => 1]);
     }
 
     #[Test]
     #[Group('spec:fetching-includes')]
     public function aPaginatedComputedToManyLoadsItsMembersInOneQuery(): void
     {
-        $this->assertQueries('/cl-imports?include=pagedReviewers&fields[cl-imports]=pagedReviewers', ['cl_import' => 1, 'cl_user' => 1]);
+        $this->assertQueries('/cl-imports?include=pagedReviewers&fields[cl-imports]=pagedReviewers', ['cl_import' => 2, 'cl_user' => 1]);
     }
 
     #[Test]
     #[Group('spec:fetching-includes')]
     public function aNestedComputedRelationLoadsItsTargetsInOneQuery(): void
     {
-        $this->assertQueries('/cl-imports?include=folder.owner&fields[cl-imports]=folder&fields[cl-folders]=owner', ['cl_import' => 1, 'cl_folder' => 1, 'cl_user' => 1]);
+        $this->assertQueries('/cl-imports?include=folder.owner&fields[cl-imports]=folder&fields[cl-folders]=owner', ['cl_import' => 2, 'cl_folder' => 1, 'cl_user' => 1]);
     }
 
     #[Test]
     #[Group('spec:resource-linkage')]
     public function aScopedTypeAdmitsThenLoadsOnlyTheAdmittedTargets(): void
     {
-        $statements = $this->assertQueries('/cl-imports?fields[cl-imports]=team', ['cl_import' => 1, 'cl_team' => 2]);
+        $statements = $this->assertQueries('/cl-imports?fields[cl-imports]=team', ['cl_import' => 2, 'cl_team' => 2]);
 
         // The admitted ids alone load: the hidden team 2 is never hydrated.
         $teams = \array_values(\array_filter($statements, static fn(string $sql): bool => \str_contains($sql, 'cl_team')));
@@ -97,18 +97,18 @@ final class DoctrineComputedLoadTest extends ComputedLoadConformanceTestCase
     #[Group('spec:fetching-includes')]
     public function lazyCollectionsReturnedWholeLoadInOneQueryPerAssociation(): void
     {
-        // The folders, then one fetch-joined query fills every folder's imports.
-        $this->assertQueries('/cl-folders?include=contents&fields[cl-folders]=contents&fields[cl-imports]=name', ['cl_folder' => 2]);
-        $this->assertQueries('/cl-folders?fields[cl-folders]=contents', ['cl_folder' => 2]);
+        // The folders' ids and rows, then one fetch-joined query fills every folder's imports.
+        $this->assertQueries('/cl-folders?include=contents&fields[cl-folders]=contents&fields[cl-imports]=name', ['cl_folder' => 3]);
+        $this->assertQueries('/cl-folders?fields[cl-folders]=contents', ['cl_folder' => 3]);
     }
 
     #[Test]
     #[Group('spec:resource-linkage')]
     public function compositeKeyReferencesWhoseIdIsComputedLoadInOneQuery(): void
     {
-        $statements = $this->assertQueries('/cl-imports?fields[cl-imports]=badge', ['cl_import' => 1, 'cl_badge' => 1]);
+        $statements = $this->assertQueries('/cl-imports?fields[cl-imports]=badge', ['cl_import' => 2, 'cl_badge' => 1]);
 
-        self::assertStringContainsString(' OR ', $statements[1]);
+        self::assertStringContainsString(' OR ', $statements[2]);
     }
 
     #[Test]
@@ -125,9 +125,9 @@ final class DoctrineComputedLoadTest extends ComputedLoadConformanceTestCase
     {
         // The window's linkage alone loads nothing; a sort reads the names, and so does an
         // include, each loading the members in one query.
-        $this->assertQueries('/cl-imports?fields[cl-imports]=pagedReviewers&relatedQuery[pagedReviewers][page][size]=1', ['cl_import' => 1]);
-        $this->assertQueries('/cl-imports?fields[cl-imports]=pagedReviewers&relatedQuery[pagedReviewers][sort]=-name', ['cl_import' => 1, 'cl_user' => 1]);
-        $this->assertQueries('/cl-imports?include=pagedReviewers&fields[cl-imports]=pagedReviewers&relatedQuery[pagedReviewers][page][size]=1', ['cl_import' => 1, 'cl_user' => 1]);
+        $this->assertQueries('/cl-imports?fields[cl-imports]=pagedReviewers&relatedQuery[pagedReviewers][page][size]=1', ['cl_import' => 2]);
+        $this->assertQueries('/cl-imports?fields[cl-imports]=pagedReviewers&relatedQuery[pagedReviewers][sort]=-name', ['cl_import' => 2, 'cl_user' => 1]);
+        $this->assertQueries('/cl-imports?include=pagedReviewers&fields[cl-imports]=pagedReviewers&relatedQuery[pagedReviewers][page][size]=1', ['cl_import' => 2, 'cl_user' => 1]);
     }
 
     #[Test]
@@ -135,8 +135,8 @@ final class DoctrineComputedLoadTest extends ComputedLoadConformanceTestCase
     public function aLazyToManyThatRendersLinksOnlyIgnoresItsRelatedQuery(): void
     {
         // Nothing loaded the collections, so the linkage stays links only and loads nothing.
-        $statements = $this->assertQueries('/cl-folders?fields[cl-folders]=imports&relatedQuery[imports][sort]=-name', ['cl_folder' => 1]);
-        self::assertCount(1, $statements);
+        $statements = $this->assertQueries('/cl-folders?fields[cl-folders]=imports&relatedQuery[imports][sort]=-name', ['cl_folder' => 2]);
+        self::assertCount(2, $statements);
 
         foreach ($this->dataOf($this->document('/cl-folders?fields[cl-folders]=imports&relatedQuery[imports][sort]=-name')) as $resource) {
             $relationship = $this->at($resource, 'relationships', 'imports');
@@ -176,16 +176,16 @@ final class DoctrineComputedLoadTest extends ComputedLoadConformanceTestCase
     #[Group('spec:fetching-relationships')]
     public function withCountReusesTheValuesTheIncludeRead(): void
     {
-        $this->assertQueries('/cl-imports?withCount=reviewers&fields[cl-imports]=reviewers', ['cl_import' => 1, 'cl_user' => 1]);
+        $this->assertQueries('/cl-imports?withCount=reviewers&fields[cl-imports]=reviewers', ['cl_import' => 2, 'cl_user' => 1]);
     }
 
     #[Test]
     #[Group('spec:resource-linkage')]
     public function aWithheldRelationLoadsOnlyTheReadableTargets(): void
     {
-        $statements = $this->assertQueries('/cl-imports?include=secret&fields[cl-imports]=secret', ['cl_import' => 1, 'cl_user' => 1]);
+        $statements = $this->assertQueries('/cl-imports?include=secret&fields[cl-imports]=secret', ['cl_import' => 2, 'cl_user' => 1]);
 
-        self::assertSame(5, \substr_count($statements[1], '?'));
+        self::assertSame(5, \substr_count($statements[2], '?'));
     }
 
     /**

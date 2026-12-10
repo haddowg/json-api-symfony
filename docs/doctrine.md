@@ -126,7 +126,8 @@ A **collection fetch** is one `QueryBuilder` pipeline:
    down through `DoctrineFilterHandler`/`DoctrineSortHandler`;
 3. for a windowed fetch, a `COUNT` runs over the filtered (un-ordered,
    un-windowed) query *before* the window applies as `LIMIT`/`OFFSET` — so items
-   are never over-fetched and the reported total agrees with the applied scope.
+   are never over-fetched and the reported total agrees with the applied scope;
+4. the page's ids are read, then its rows load by id (see below).
 
 A **single fetch** (`fetchOne`) runs the same extension pipeline — so a base scope
 holds for `GET /{type}/{id}` too — and falls back to `EntityManager::find()` (and
@@ -145,12 +146,74 @@ A collection action declared with `filters` reads its rows through the same prov
 extensions as `QueryPurpose::ActionCollection`, then the action's filters, with no sort,
 window or count. `FilteredCollection::query()` hands that builder to the handler.
 `each()` reads it in batches keyed on the single id field, `WHERE id > :last ORDER BY id
-LIMIT n`. Before each batch after the first it detaches everything the loop loaded or
-persisted since the first batch, the same way a rollback does (see
+LIMIT n`, each batch an ids query and then a load of its rows. Before each batch after
+the first it detaches everything the loop loaded or persisted since the first batch, the
+same way a rollback does (see
 [what a rollback leaves managed](#what-a-rollback-leaves-managed)). What the
 `EntityManager` managed before the loop began stays managed and keeps its unflushed field
 changes, unless it points at a detached row or holds an unflushed collection change, when
 it is reloaded.
+
+### List reads pick ids, then load rows
+
+Every list read runs as two queries: a collection page, a related page, a pivot page,
+an include batch, a relation read whole and a collection action's `each()`. The **ids
+query** is the pipeline above, selecting only the root id and the values its order or
+cursor reads: a custom sort's expression, a keyset value read from the query, a pivot
+field, the parent a batched row belongs to. The **load query** is a fresh query over the
+entity with the type's extensions applied again, narrowed to those ids `IN (…)`, or by
+OR'd tuples for a composite id. It has no filter, sort or window, and the rows come back
+in the ids query's order.
+
+```sql
+SELECT a0_.id AS id_0, (SELECT COUNT(…)) AS sclr_1 FROM album a0_ WHERE … ORDER BY sclr_1 DESC LIMIT 11
+SELECT a0_.id AS id_0, a0_.title AS title_1, … FROM album a0_ WHERE a0_.id IN (?, ?, …)
+```
+
+When no index matches the `ORDER BY`, the database sorts the selected rows in memory.
+One query selecting whole entities makes that sort carry every column, and MySQL fails
+the request with `SQLSTATE[HY001]: Out of sort memory` once a single row is wider than
+`sort_buffer_size` (256 KB by default), which a large JSON or text column reaches. The
+ids query's rows stay narrow whatever the entity holds, so the split is always on.
+
+It costs one more query per page. An empty page skips the load. A read with no window
+selects every id in order and loads them 1,000 a query. Query extensions run on both
+queries and can tell them apart through `ExtensionContext::$phase` (see
+[list reads run twice](custom-data-providers.md#list-reads-run-twice-phase)). A row
+deleted between the two queries drops out of the page, which comes back one short: the
+ids query, not the load, decides whether a further page exists, so the next link stays.
+The ids query ends its `ORDER BY` on the id, each id field ascending, unless the sort
+already ends on it, so rows tied on every sort column split across pages the same way on
+every request, as the in-memory provider orders them. A read with no sort is ordered by
+the id alone, since a query selecting only ids may scan a narrower index than the table
+and return its rows in that index's order.
+
+Filters test relations with `EXISTS` and sorts join only to-ones, so only a join an
+extension adds can repeat a row. When the ids query joins a to-many association, or an
+entity by a condition of its own, it selects `DISTINCT` rows, with each order term
+selected beside the id, so a page under a fetch-joined to-many still holds as many
+resources as its size. Otherwise the ids query isn't `DISTINCT`, since that can cost a
+temporary table.
+
+An extension that orders by a column of its own to-many join makes even the `DISTINCT`
+ids query return a resource once per joined value. The provider keeps each resource once,
+where it first falls, in every list and in each parent's slice of an include, so `data`
+never holds a resource twice, but the page then comes back short by the repeats. Order by
+an aggregate subquery instead, such as
+`(SELECT MIN(c.createdAt) FROM App\Entity\Comment c WHERE c.article = resource)`
+selected `AS HIDDEN` by the extension or a [custom sort arm](#custom-filters-and-sorts-the-arm-seam),
+which gives each resource one value.
+
+Two more edges follow from such an order. Each page is deduplicated on its own, so with
+an offset a resource whose repeats straddle a page boundary shows on both pages. And the
+repeats take up the rows a page over-fetches to learn whether another page exists, so a
+page can carry a next link because of a repeat alone, and that link then leads to an
+empty page.
+
+A cursor page mints its cursors from the ids query's rows, which select every keyset
+value beside the id. Its cursors carry the values its rows were ordered by, even when a
+row is updated before its load, and a page whose rows were all deleted before their load
+comes back empty but still links to the next page.
 
 Source: [`DoctrineDataProvider`](../src/DataProvider/Doctrine/DoctrineDataProvider.php).
 
@@ -242,13 +305,15 @@ Eager-loading of a read's `?include` tree is **automatic and built in** — ther
 **no extra dependency to install** (it used to require an external preloader
 library; that is gone, and the batching now lives in the bundle). Includes stop
 N+1ing with no per-type code. The bundle batch-loads the included relationships
-Laravel-style: **one query per relation per level**, no fetch-joins. Each level
-loads a relation for *every* source entity in a single `WHERE id IN (…)`-style
-query, and the loaded targets seed the next level.
+Laravel-style: **one batched read per relation per level**, no fetch-joins. Each level
+reads a relation for *every* source entity at once, picking the related ids in one
+query and loading their rows `WHERE id IN (…)` in another
+([list reads pick ids, then load rows](#list-reads-pick-ids-then-load-rows)), and the
+loaded targets seed the next level.
 
-Over the example, `GET /albums?include=tracks` across 16 albums issues 2
-include-load queries (the albums, then one batched tracks load) — not the `1 + N` a
-lazy render issues:
+Over the example, `GET /albums?include=tracks` across 16 albums reads the
+albums' ids and rows, then the tracks' ids and rows for every album at once. That is
+not the `1 + N` a lazy render issues:
 
 ```http
 GET /albums?include=tracks&page[size]=100
@@ -453,12 +518,13 @@ gives it, and the related endpoint serves the same order. A relation declared
 > There is no auto-detection (no probe/cache/fallback-on-error); the switch is explicit.
 
 Two native shapes mirror the [related-collection scoping](#related-collection-scoping):
-an **inverse-FK** `OneToMany` partitions by the related table's parent FK and hydrates
-the entity inline (one statement); an **owning-side / many-to-many** relation joins the
-join table, partitions by its parent column, and id-loads the distinct related entities
-(two statements — the ORM object hydrator would otherwise dedup a member shared across
-parents). The ORDER BY appends a PK tiebreak (matched in the in-memory witness) so ties
-resolve identically on both providers.
+an **inverse-FK** `OneToMany` partitions by the related table's parent FK, and an
+**owning-side / many-to-many** relation joins the join table and partitions by its parent
+column. Either way the inner query selects only the parent id, the related id and the
+sort values, so the window sorts narrow rows, and the distinct related entities load by
+id in a second statement ([list reads pick ids, then load
+rows](#list-reads-pick-ids-then-load-rows)). The ORDER BY appends a PK tiebreak (matched
+in the in-memory witness) so ties resolve identically on both providers.
 
 A **filtered** windowed include (`relatedQuery[<rel>][filter][…]`) runs as ONE bounded
 native query too: the inner scoped query carries the relatedQuery filter through the same
@@ -466,7 +532,8 @@ DQL filter executor the related-collection endpoint runs, then is wrapped with t
 functions — so a filtered windowed include is also one bounded query on `on`, with the
 **filtered** per-parent total. Only `window_functions: false` takes the per-parent
 bounded fallback. The join-table shape's id load runs the related type's extensions
-under `IncludeHydration`, as the whole-set pair query's does. A pivot
+under `IncludeHydration`, as the whole-set pair query's does, and the inverse-FK shape's
+under `FetchRelatedCollection`, the purpose its window reports. A pivot
 `belongsToMany` windows its grouped pivot query the same way, in one statement that
 carries each member's pivot values (see
 [`belongsToMany` pivot data](#belongstomany-pivot-data)). See
@@ -1635,10 +1702,18 @@ A `?sort` mixing a pivot and a related field is applied in the **request's direc
 order** across both aliases, so `?sort=position,title` orders by the pivot key first
 and `?sort=title,position` by the related key first. Under **duplicate membership**
 (the same far entity joined to the parent by more than one association row — a track
-at two positions), the query `GROUP BY`s the far id: the page returns one row per
-distinct member, the total is `COUNT(DISTINCT)`, and the rendered `meta.pivot` is a
-single representative membership row (pivot meta is one value set per member, not a
-list).
+at two positions), the query keeps one association row per member, the one with the
+least id, through a `NOT EXISTS` over the rows with a lower id for the same parent and
+member. The page returns one row per distinct member, the total is `COUNT(DISTINCT)`, and
+the rendered `meta.pivot` is that representative membership row (pivot meta is one value
+set per member, not a list). The query needs no `GROUP BY`, so a strict engine (MySQL's
+`ONLY_FULL_GROUP_BY`, PostgreSQL) accepts its pivot columns in the select list, the
+`ORDER BY` and a cursor. A pivot filter, sort or cursor reads only the representative
+row: a member listed at positions 1 and 3, its position-1 row the lower id, matches
+`filter[position]=1` and not `filter[position]=3`. The Laravel adapter differs here: it
+renders a duplicate member once per association row. An association
+entity keyed by its parent and far member holds one row per pair already; one keyed by
+any other composite key falls back to grouping by the far id.
 
 ### Writing pivot fields (the association-entity diff)
 

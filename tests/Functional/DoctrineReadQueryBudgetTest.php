@@ -18,7 +18,7 @@ use Symfony\Component\HttpFoundation\Response;
  *    relation across the whole page, not one per parent;
  *  - a `WhereHas` existence filter compiles to a correlated `EXISTS` subquery — the
  *    `comment` table is never SELECTed standalone (no per-row probe, no fetch-join);
- *  - a paginated collection issues exactly one `COUNT` and one primary `SELECT`;
+ *  - a paginated collection issues exactly one `COUNT`, one ids `SELECT` and one load;
  *  - a withData() to-many that is not included loads its linkage in one batched query
  *    across the page, at the top level and one include level down.
  *
@@ -58,11 +58,12 @@ final class DoctrineReadQueryBudgetTest extends JsonApiFunctionalTestCase
             $this->selectsFrom($logger, 'comment'),
             static fn(string $sql): bool => \str_contains(\strtolower($sql), 'in ('),
         );
+        // The batch picks the comment ids, then one IN (…) query loads their rows.
         self::assertCount(
-            1,
+            2,
             $includeBatch,
             \sprintf(
-                "the included comments must load in ONE batched IN(…) query, not one per parent; matched %d:\n%s",
+                "the included comments must load in ONE batched read and its load, not one per parent; matched %d:\n%s",
                 \count($includeBatch),
                 \implode("\n", $includeBatch),
             ),
@@ -116,10 +117,11 @@ final class DoctrineReadQueryBudgetTest extends JsonApiFunctionalTestCase
             $this->selectsFrom($logger, 'article'),
             static fn(string $sql): bool => !\str_contains(\strtolower($sql), 'count('),
         );
+        // One ids query, then the load of its rows by id.
         self::assertCount(
-            1,
+            2,
             $primarySelects,
-            \sprintf("a Range filter must run exactly one primary article SELECT; ran %d:\n%s", \count($primarySelects), \implode("\n", $primarySelects)),
+            \sprintf("a Range filter must run one ids and one load article SELECT; ran %d:\n%s", \count($primarySelects), \implode("\n", $primarySelects)),
         );
 
         $existsSubqueries = $this->statementsContaining($logger, 'exists');
@@ -236,10 +238,11 @@ final class DoctrineReadQueryBudgetTest extends JsonApiFunctionalTestCase
         self::assertIsArray($comments);
         self::assertNotEmpty($comments['data'] ?? null);
 
+        // One bounded read picks the ids, then one query loads their rows.
         self::assertCount(
-            1,
+            2,
             $this->selectsFrom($logger, 'comment'),
-            "a single article's withData() comments must load in one query:\n" . \implode("\n", $logger->statements()),
+            "a single article's withData() comments must load in one read and its load:\n" . \implode("\n", $logger->statements()),
         );
     }
 
@@ -267,10 +270,11 @@ final class DoctrineReadQueryBudgetTest extends JsonApiFunctionalTestCase
             $this->selectsFrom($logger, 'article'),
             static fn(string $sql): bool => !\str_contains(\strtolower($sql), 'count('),
         );
+        // One ids query, then the load of its rows by id.
         self::assertCount(
-            1,
+            2,
             $primarySelects,
-            \sprintf("the page must run exactly one primary article SELECT; ran %d:\n%s", \count($primarySelects), \implode("\n", $primarySelects)),
+            \sprintf("the page must run one ids and one load article SELECT; ran %d:\n%s", \count($primarySelects), \implode("\n", $primarySelects)),
         );
     }
 

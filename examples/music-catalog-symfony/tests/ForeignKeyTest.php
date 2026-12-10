@@ -54,7 +54,8 @@ final class ForeignKeyTest extends MusicCatalogKernelTestCase
             $linkage[$station['id']] = $this->ids($plays['data'] ?? null);
         }
         self::assertSame(['kexp' => ['1', '2', '3'], 'nts' => ['4'], 'fip' => []], $linkage);
-        self::assertSame(1, $logger->count());
+        // One bounded read picks the plays, one query loads their rows.
+        self::assertSame(2, $logger->count());
     }
 
     /**

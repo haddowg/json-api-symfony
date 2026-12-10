@@ -132,6 +132,10 @@ final class QueryCountingDoctrineKernel extends Kernel
         // The pivot `playlists.tracks`, for the pivot write budget.
         $services->set(DoctrinePlaylistResource::class);
         $services->set(DoctrineTrackResource::class);
+        // Off unless a test switches it on: a to-many fetch-join on the articles list.
+        $services->set(ArticleCommentsFetchJoinExtension::class);
+        // Off unless a test switches it on: a to-one fetch-join on related comment loads.
+        $services->set(CommentFeaturedArticleFetchJoinExtension::class);
     }
 
     protected function configureRoutes(RoutingConfigurator $routes): void

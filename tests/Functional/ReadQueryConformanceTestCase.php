@@ -211,6 +211,18 @@ abstract class ReadQueryConformanceTestCase extends JsonApiFunctionalTestCase
 
     #[Test]
     #[Group('spec:fetching-pagination')]
+    public function rowsTiedOnTheSortSplitAcrossPagesInIdOrder(): void
+    {
+        // News holds 3 and 5 and guide holds 1, 2 and 4: the guides tied on the sort
+        // split across the second and third pages by id, on every page alike.
+        self::assertSame(['3', '5'], $this->ids($this->fetchDocument('/articles?sort=-category&page[number]=1&page[size]=2')));
+        self::assertSame(['1', '2'], $this->ids($this->fetchDocument('/articles?sort=-category&page[number]=2&page[size]=2')));
+        self::assertSame(['4'], $this->ids($this->fetchDocument('/articles?sort=-category&page[number]=3&page[size]=2')));
+        self::assertSame(['4', '3'], $this->ids($this->fetchDocument('/articles?sort=category&page[number]=2&page[size]=2')));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-pagination')]
     public function paginationWindowsTheSortedCollection(): void
     {
         // Counted under `?withCount=_self_`: the total fans to BOTH the

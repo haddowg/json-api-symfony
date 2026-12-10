@@ -101,7 +101,8 @@ final class DoctrineForeignKeyTest extends ForeignKeyConformanceTestCase
 
         // The provider loads Ada's pinned and favourite items by id; the rest read through the foreign key.
         $items = \array_values(\array_filter($this->selectsFrom($logger, 'fk_item'), static fn(string $sql): bool => !\str_contains($sql, '.id = ?')));
-        self::assertCount(2, $items, \implode("\n", $items));
+        // Each bounded read picks the ids, then one query loads their rows.
+        self::assertCount(4, $items, \implode("\n", $items));
         self::assertCount(2, \array_filter($items, static fn(string $sql): bool => \str_contains($sql, 'ROW_NUMBER() OVER')));
     }
 

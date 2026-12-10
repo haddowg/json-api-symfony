@@ -53,7 +53,9 @@ enum QueryPurpose
      * The `WHERE id IN (…)` load that hydrates included rows whose ids an earlier
      * query already chose: the many-to-many and owning-side to-many include batch
      * selects (parent, related) id pairs under {@see FetchRelatedCollection}, then
-     * loads the related entities by those ids under this purpose.
+     * loads the related entities by those ids under this purpose, in the
+     * {@see ExtensionPhase::Load} phase. Every other batched include loads its rows
+     * under {@see FetchRelatedCollection}.
      *
      * The ids are already scoped, so a filtering extension may ignore the purpose and
      * apply again (it changes nothing) or exempt it. A query-shaping extension, such as

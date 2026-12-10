@@ -89,6 +89,8 @@ final class ThroughDoctrineTestKernel extends Kernel
             ->tag('doctrine.middleware');
 
         $services->set(HiddenThrAdvertiserExtension::class);
+        // Off unless a test names leads: drops them from the load query only.
+        $services->set(GoneOnLoadThrLeadExtension::class);
         $services->set(DoctrineThrAdvertiserResource::class);
         $services->set(DoctrineThrTemplateResource::class);
         $services->set(DoctrineThrCampaignResource::class);

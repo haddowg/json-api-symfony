@@ -323,8 +323,8 @@ final class InMemoryDataProvider implements DataProviderInterface, PivotAwarePro
             // the Doctrine native ROW_NUMBER batch appends to its ORDER BY, so the two
             // providers are provably identical on ties, not
             // coincidentally identical when insertion order happens to equal PK order.
-            // A plain (un-windowed) include carries no tiebreak, so it stays byte-identical
-            // to before.
+            // A plain (un-windowed) include is tiebroken the same way whenever it is
+            // sorted, as every sorted read is ({@see applyAndWindow()}).
             $batchCriteria = $criteria->window instanceof OffsetWindow
                 ? $this->withPkTiebreak($criteria)
                 : $criteria;
@@ -468,6 +468,25 @@ final class InMemoryDataProvider implements DataProviderInterface, PivotAwarePro
             request: $criteria->request,
             paths: $criteria->paths,
         );
+    }
+
+    /**
+     * `$criteria` with the PK tiebreak ({@see withPkTiebreak()}) when it is sorted, by
+     * request or by default, and doesn't carry the tiebreak already.
+     */
+    private function withPkTiebreakWhenSorted(CollectionCriteria $criteria): CollectionCriteria
+    {
+        // A type declaring no sort keeps its "sorting unsupported" refusal.
+        if (($criteria->queryParameters->sort === [] && $criteria->defaultSort === []) || $criteria->sorts === []) {
+            return $criteria;
+        }
+        foreach ($criteria->sorts as $sort) {
+            if ($sort->key() === '__jsonapi_pk_tiebreak') {
+                return $criteria;
+            }
+        }
+
+        return $this->withPkTiebreak($criteria);
     }
 
     /**
@@ -895,6 +914,10 @@ final class InMemoryDataProvider implements DataProviderInterface, PivotAwarePro
      */
     private function applyAndWindow(CollectionCriteria $criteria, array $items, bool $countable): CollectionResult
     {
+        // A sorted read orders the rows tied on every sort column by id, as the Doctrine
+        // provider's ids query does.
+        $criteria = $this->withPkTiebreakWhenSorted($criteria);
+
         /** @var list<object> $items */
         $items = $this->applier->apply(
             $criteria,

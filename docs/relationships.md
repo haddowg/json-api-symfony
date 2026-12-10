@@ -721,7 +721,7 @@ one storage column each render their own page, since a page reaches the document
 the model rather than written onto it.
 
 Includes are **batch-loaded built in** — no extra dependency. The effective include
-tree is loaded one query per relation per level (no `1 + N`) on both providers,
+tree is loaded one batched read per relation per level (no `1 + N`) on both providers,
 driven by the same batched related-fetch seam these windowed includes use; see
 [doctrine → eager-loading includes](doctrine.md#eager-loading-includes-no-n1).
 
@@ -1357,7 +1357,10 @@ relationship-endpoint `POST`/`PATCH` and the whole-resource `POST`/`PATCH` alike
   list. If the same member appears more than once (duplicate membership — a track at
   two positions), the collection returns one row per distinct member: the total is the
   distinct member count, no member splits across pages, and the rendered pivot values
-  are a representative membership row. To render every membership, model the
+  are a representative membership row, the one with the least id. A pivot filter, sort
+  or cursor reads only that row, so a filter matching only a later membership row
+  leaves the member out. The Laravel adapter differs: it renders a duplicate member
+  once per association row. To render every membership, model the
   membership as its own resource instead.
 
 See

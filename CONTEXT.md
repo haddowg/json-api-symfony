@@ -78,6 +78,10 @@ _Avoid_: query scope (for the service itself), Doctrine filter
 **Query purpose**:
 The reason a Doctrine query is being run (a primary fetch, a related load, a write's target load, an include hydration, a collection action's filtered rows), passed to an extension so it can exempt one.
 
+**Ids query**:
+The first of the two queries every Doctrine list read runs: its filters, scopes, order and window, selecting only each row's id and the values its order or cursor reads. The **load query** then loads those rows by id, with the extensions applied again and no filter, sort or window. An extension tells the two apart by its **extension phase** (`ExtensionPhase::Ids`, `Load`, or `Combined` for a query that does both).
+_Avoid_: id prefetch, two-pass query
+
 **Scope**:
 What decides which rows of a type exist for a request: its Doctrine extensions or a scoped provider. A **scoped type** is one whose rows a scope can hide.
 _Avoid_: filter, permission
