@@ -77,6 +77,37 @@ final class DoctrineIdsFirstPivotReadTest extends JsonApiFunctionalTestCase
         }
     }
 
+    #[Test]
+    #[Group('spec:fetching-filtering')]
+    public function aPivotFilterTestsOnlyTheMembersLowestIdRow(): void
+    {
+        // Playlist 3 holds Intro at position 1, its lowest-id row, and again at position
+        // 3. The filter reads the representative row, so position 3 matches no member.
+        self::assertSame([], $this->trackIds('/playlists/3/tracks?filter[position]=3'));
+        self::assertSame(['1'], $this->trackIds('/playlists/3/tracks?filter[position]=1'));
+        self::assertSame(['2'], $this->trackIds('/playlists/3/tracks?filter[positionGte]=2'));
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function trackIds(string $path): array
+    {
+        $response = $this->handle('https://example.test' . $path);
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        $data = $this->decode($response)['data'] ?? null;
+        self::assertIsArray($data);
+
+        $ids = [];
+        foreach ($data as $resource) {
+            self::assertIsArray($resource);
+            self::assertIsString($resource['id'] ?? null);
+            $ids[] = $resource['id'];
+        }
+
+        return $ids;
+    }
+
     protected static function getKernelClass(): string
     {
         return QueryCountingDoctrineKernel::class;

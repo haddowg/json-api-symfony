@@ -1357,8 +1357,10 @@ relationship-endpoint `POST`/`PATCH` and the whole-resource `POST`/`PATCH` alike
   list. If the same member appears more than once (duplicate membership — a track at
   two positions), the collection returns one row per distinct member: the total is the
   distinct member count, no member splits across pages, and the rendered pivot values
-  are a representative membership row, the one with the least id, which a pivot filter
-  and sort also read. To render every membership, model the
+  are a representative membership row, the one with the least id. A pivot filter, sort
+  or cursor reads only that row, so a filter matching only a later membership row
+  leaves the member out. The Laravel adapter differs: it renders a duplicate member
+  once per association row. To render every membership, model the
   membership as its own resource instead.
 
 See

@@ -1708,7 +1708,10 @@ member. The page returns one row per distinct member, the total is `COUNT(DISTIN
 the rendered `meta.pivot` is that representative membership row (pivot meta is one value
 set per member, not a list). The query needs no `GROUP BY`, so a strict engine (MySQL's
 `ONLY_FULL_GROUP_BY`, PostgreSQL) accepts its pivot columns in the select list, the
-`ORDER BY` and a cursor. A pivot filter tests the representative row. An association
+`ORDER BY` and a cursor. A pivot filter, sort or cursor reads only the representative
+row: a member listed at positions 1 and 3, its position-1 row the lower id, matches
+`filter[position]=1` and not `filter[position]=3`. The Laravel adapter differs here: it
+renders a duplicate member once per association row. An association
 entity keyed by its parent and far member holds one row per pair already; one keyed by
 any other composite key falls back to grouping by the far id.
 
