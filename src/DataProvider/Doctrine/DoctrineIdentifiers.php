@@ -188,10 +188,55 @@ final class DoctrineIdentifiers
      */
     public static function path(ClassMetadata $metadata, string $alias): string
     {
-        $field = $metadata->getSingleIdentifierFieldName();
+        return self::fieldPath($metadata, $alias, $metadata->getSingleIdentifierFieldName());
+    }
+
+    /**
+     * The DQL for `$field` of `$alias`: `IDENTITY(alias.field)` when the field is an
+     * association, which DQL can't select or compare by its bare path, and `alias.field`
+     * otherwise.
+     *
+     * @param ClassMetadata<object> $metadata
+     */
+    public static function fieldPath(ClassMetadata $metadata, string $alias, string $field): string
+    {
         $path = $alias . '.' . $field;
 
         return $metadata->hasAssociation($field) ? 'IDENTITY(' . $path . ')' : $path;
+    }
+
+    /**
+     * Narrows `$builder` to the entities under `$alias` whose ids `$ids` give, each a map
+     * of identifier field to value: `IN (…)` over a single id, OR'd tuples over a
+     * composite one.
+     *
+     * @param ClassMetadata<object>      $metadata
+     * @param list<array<string, mixed>> $ids
+     */
+    public function whereIdsAre(QueryBuilder $builder, ClassMetadata $metadata, string $alias, array $ids): void
+    {
+        if (!$metadata->isIdentifierComposite) {
+            $builder->andWhere(self::path($metadata, $alias) . ' IN (:jsonapi_load_ids)');
+            $this->bindList($builder, 'jsonapi_load_ids', $metadata, \array_map(static fn(array $id): mixed => \reset($id), $ids));
+
+            return;
+        }
+
+        $conditions = [];
+        foreach ($ids as $index => $id) {
+            $parts = [];
+            foreach ($id as $field => $value) {
+                $name = \sprintf('jsonapi_load_%d_%s', $index, $field);
+                $parts[] = \sprintf('%s = :%s', self::fieldPath($metadata, $alias, $field), $name);
+                $type = $this->fieldType($metadata, $field);
+                $database = $this->fieldToDatabase($metadata, $field, $value);
+                $type === null
+                    ? $builder->setParameter($name, $database)
+                    : $builder->setParameter($name, $database, $type->getBindingType());
+            }
+            $conditions[] = '(' . \implode(' AND ', $parts) . ')';
+        }
+        $builder->andWhere(\implode(' OR ', $conditions));
     }
 
     /**

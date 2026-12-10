@@ -8,6 +8,10 @@ use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Mapping\ClassMetadata;
 use Doctrine\ORM\Query\Expr;
 use Doctrine\ORM\QueryBuilder;
+use haddowg\JsonApi\Collection\CollectionResult;
+use haddowg\JsonApi\Collection\WindowExecutor;
+use haddowg\JsonApi\Pagination\OffsetWindow;
+use haddowg\JsonApi\Pagination\WindowInterface;
 
 /**
  * Runs a list read as two queries: an ids query, then a load by id.
@@ -27,7 +31,7 @@ use Doctrine\ORM\QueryBuilder;
  * The load query is a fresh builder the caller roots on the entity with its extensions
  * applied, narrowed to the ids `IN (…)`, or by OR'd tuples for a composite id, at most
  * {@see LOAD_CHUNK} ids a query. The rows come back in the ids query's order. A row
- * deleted between the two queries is left out.
+ * deleted between the two queries holds null in place of its entity.
  *
  * @internal
  */
@@ -44,94 +48,126 @@ final class IdsFirstQuery
      */
     public const int LOAD_CHUNK = 1000;
 
+    /**
+     * @var \WeakMap<Expr\Join, true>|null the joins {@see ownJoin()} marked
+     */
+    private static ?\WeakMap $ownJoins = null;
+
     public function __construct(
         private readonly EntityManagerInterface $entityManager,
         private readonly DoctrineIdentifiers $ids,
     ) {}
 
     /**
-     * The entities `$builder` reads, each once, in its order.
+     * Every row `$builder` reads, in its order: the entity at index 0, null when it didn't
+     * load, beside the scalars the builder selects, as Doctrine returns a mixed result.
      *
      * @param \Closure(): QueryBuilder $loader a fresh builder rooted on the entity, its extensions applied for the load
      *
-     * @return list<object>
-     */
-    public function entities(QueryBuilder $builder, \Closure $loader): array
-    {
-        $entities = [];
-        foreach ($this->rows($builder, $loader, once: true) as $row) {
-            $entity = $row[0];
-            \assert(\is_object($entity));
-            $entities[] = $entity;
-        }
-
-        return $entities;
-    }
-
-    /**
-     * The rows `$builder` reads, each the entity at index 0 beside the scalars the
-     * builder selects, as Doctrine returns a mixed result. With `$once`, a row for an
-     * entity an earlier row holds is left out.
-     *
-     * @param \Closure(): QueryBuilder $loader   a fresh builder rooted on the entity, its extensions applied for the load
-     * @param list<string>             $ownJoins the aliases of joins known to give each root row once
-     *
      * @return list<array<int|string, mixed>>
      */
-    public function rows(QueryBuilder $builder, \Closure $loader, bool $once = false, array $ownJoins = []): array
+    public function rows(QueryBuilder $builder, \Closure $loader): array
     {
         $metadata = $this->rootMetadata($builder);
-        $aliases = $this->idAliases($metadata);
 
         /** @var list<array<int|string, mixed>> $idRows */
-        $idRows = $this->idsQuery($builder, $ownJoins)->getQuery()->getResult();
+        $idRows = $this->idsQuery($builder)->getQuery()->getResult();
 
-        return $this->attach($idRows, $metadata, $aliases, $loader, $once, strip: true);
+        return $this->attach($idRows, $metadata, $this->idAliases($metadata), $loader);
     }
 
     /**
      * The first `$limit` rows of `$builder`, which reads up to `$limit + 1`, as
      * {@see rows()} returns them, and whether a further row exists. Both are decided by the
      * ids query, so a row deleted before its load shortens the page without hiding the
-     * rows after it.
+     * rows after it. The surplus row's entity isn't loaded.
      *
      * @param \Closure(): QueryBuilder $loader
-     * @param list<string>             $ownJoins the aliases of joins known to give each root row once
      *
      * @return array{list<array<int|string, mixed>>, bool}
      */
-    public function probe(QueryBuilder $builder, \Closure $loader, int $limit, bool $once = false, bool $keepMissing = false, array $ownJoins = []): array
+    public function probe(QueryBuilder $builder, \Closure $loader, int $limit): array
     {
         $metadata = $this->rootMetadata($builder);
 
         /** @var list<array<int|string, mixed>> $idRows */
-        $idRows = $this->idsQuery($builder, $ownJoins)->getQuery()->getResult();
-        $hasMore = \count($idRows) > $limit;
+        $idRows = $this->idsQuery($builder)->getQuery()->getResult();
 
-        return [$this->attach(\array_slice($idRows, 0, $limit), $metadata, $this->idAliases($metadata), $loader, $once, strip: true, keepMissing: $keepMissing), $hasMore];
+        return [$this->attach(\array_slice($idRows, 0, $limit), $metadata, $this->idAliases($metadata), $loader), \count($idRows) > $limit];
+    }
+
+    /**
+     * The items `$builder`, already filtered and sorted, reads through `$window`: the whole
+     * set, a counted page, or a count-free page read one row past it, whose `hasMore` the
+     * ids query decides. `$map` turns the rows, as {@see rows()} returns them, into items.
+     *
+     * @template T of object
+     *
+     * @param \Closure(): QueryBuilder                          $loader
+     * @param \Closure(): int                                   $count  the filtered total
+     * @param \Closure(list<array<int|string, mixed>>): list<T> $map
+     *
+     * @return CollectionResult<T>
+     */
+    public function window(QueryBuilder $builder, \Closure $loader, ?WindowInterface $window, bool $countable, \Closure $count, \Closure $map): CollectionResult
+    {
+        if ($window instanceof OffsetWindow && !$countable) {
+            [$rows, $hasMore] = $this->probe((clone $builder)->setFirstResult($window->offset)->setMaxResults($window->limit + 1), $loader, $window->limit);
+
+            return new CollectionResult($map($rows), total: null, windowed: true, hasMore: $hasMore);
+        }
+
+        $page = fn(int $offset, int $limit): array => $map($this->rows((clone $builder)->setFirstResult($offset)->setMaxResults($limit), $loader));
+
+        // The executor probes only a count-free page, which is read above.
+        return (new WindowExecutor())->run(
+            $window,
+            $countable,
+            all: fn(): array => $map($this->rows($builder, $loader)),
+            count: $count,
+            page: $page,
+            probe: $page,
+        );
     }
 
     /**
      * `$builder` as its ids query: the root's id in place of the entity selects, and
-     * `DISTINCT` rows when a join other than `$ownJoins` can repeat one.
-     *
-     * @param list<string> $ownJoins the aliases of joins known to give each root row once
+     * `DISTINCT` rows when a join not marked with {@see ownJoin()} can repeat one.
      */
-    public function idsQuery(QueryBuilder $builder, array $ownJoins = []): QueryBuilder
+    public function idsQuery(QueryBuilder $builder): QueryBuilder
     {
         $metadata = $this->rootMetadata($builder);
         $alias = $builder->getRootAliases()[0] ?? throw new \LogicException('The list query has no root alias.');
 
         $selects = [];
         foreach ($this->idAliases($metadata) as $field => $resultAlias) {
-            $selects[$resultAlias] = $metadata->hasAssociation($field) ? \sprintf('IDENTITY(%s.%s)', $alias, $field) : $alias . '.' . $field;
+            $selects[$resultAlias] = DoctrineIdentifiers::fieldPath($metadata, $alias, $field);
         }
 
         $ids = clone $builder;
         $this->tiebreakById($ids);
-        $this->selectScalars($ids, $selects, $ownJoins);
+        $this->selectScalars($ids, $selects);
 
         return $ids;
+    }
+
+    /**
+     * Marks `$builder`'s join under `$alias` as one its caller knows gives each root row
+     * once, so {@see selectScalars()} doesn't select `DISTINCT` rows for it.
+     */
+    public static function ownJoin(QueryBuilder $builder, string $alias): void
+    {
+        /** @var array<string, list<Expr\Join>> $joins */
+        $joins = $builder->getDQLPart('join');
+        foreach ($joins as $list) {
+            foreach ($list as $join) {
+                if ($join->getAlias() === $alias) {
+                    // Keyed by the join object, which a clone of the builder shares.
+                    self::$ownJoins ??= new \WeakMap();
+                    self::$ownJoins[$join] = true;
+                }
+            }
+        }
     }
 
     /**
@@ -151,16 +187,15 @@ final class IdsFirstQuery
 
         $paths = [];
         foreach ($metadata->getIdentifierFieldNames() as $field) {
-            $paths[] = $metadata->hasAssociation($field) ? \sprintf('IDENTITY(%s.%s)', $alias, $field) : $alias . '.' . $field;
+            $paths[] = DoctrineIdentifiers::fieldPath($metadata, $alias, $field);
         }
 
         /** @var list<Expr\OrderBy> $orderBy */
         $orderBy = $builder->getDQLPart('orderBy');
         $last = $orderBy === [] ? [] : $orderBy[\array_key_last($orderBy)]->getParts();
-        $lastTerm = $last === [] ? '' : \trim((string) $last[\array_key_last($last)]);
-        $expression = \preg_match('/^(.*?)(?:\s+(?:ASC|DESC))?$/is', $lastTerm, $match) === 1 ? \strtolower(\str_replace(' ', '', $match[1])) : '';
+        $expression = $last === [] ? '' : self::squash(self::splitOrderTerm((string) $last[\array_key_last($last)])[0]);
         foreach ($paths as $path) {
-            if ($expression === \strtolower(\str_replace(' ', '', $path))) {
+            if ($expression === self::squash($path)) {
                 return;
             }
         }
@@ -172,13 +207,12 @@ final class IdsFirstQuery
 
     /**
      * Replaces `$builder`'s entity selects with `$selects` (result variable => DQL),
-     * keeping every scalar it selects, and selects `DISTINCT` rows when a join other than
-     * `$ownJoins` can repeat one and the builder doesn't group its rows.
+     * keeping every scalar it selects, and selects `DISTINCT` rows when a join not marked
+     * with {@see ownJoin()} can repeat one and the builder doesn't group its rows.
      *
      * @param array<string, string> $selects
-     * @param list<string>          $ownJoins the aliases of joins the caller made and knows the rows of
      */
-    public function selectScalars(QueryBuilder $builder, array $selects, array $ownJoins = []): void
+    public function selectScalars(QueryBuilder $builder, array $selects): void
     {
         $entityAliases = $builder->getAllAliases();
         $kept = [];
@@ -203,7 +237,7 @@ final class IdsFirstQuery
             $builder->addSelect($part);
         }
 
-        if ($builder->getDQLPart('groupBy') === [] && $this->repeatsRows($builder, $ownJoins)) {
+        if ($builder->getDQLPart('groupBy') === [] && $this->repeatsRows($builder)) {
             $builder->distinct();
             $this->selectOrder($builder, [...\array_keys($selects), ...$kept]);
         }
@@ -212,9 +246,7 @@ final class IdsFirstQuery
     /**
      * Each row of `$idRows` with its entity at index 0, in order, the entities loaded by
      * the ids under `$idAliases` in queries `$loader` builds. A row whose entity didn't
-     * load is left out, or with `$keepMissing` kept with null at index 0, and with `$once`
-     * a row for an entity an earlier row holds is left out. With `$strip` the id columns
-     * are dropped from the rows.
+     * load holds null at index 0.
      *
      * @param list<array<int|string, mixed>> $idRows
      * @param ClassMetadata<object>          $metadata
@@ -223,74 +255,51 @@ final class IdsFirstQuery
      *
      * @return list<array<int|string, mixed>>
      */
-    public function attach(array $idRows, ClassMetadata $metadata, array $idAliases, \Closure $loader, bool $once = false, bool $strip = false, bool $keepMissing = false): array
+    public function attach(array $idRows, ClassMetadata $metadata, array $idAliases, \Closure $loader): array
     {
-        $loaded = $this->load($idRows, $metadata, $idAliases, $loader);
+        $keys = [];
+        $wanted = [];
+        foreach ($idRows as $index => $row) {
+            $key = $keys[$index] = $this->rowKey($metadata, $row, $idAliases);
+            if ($key !== null) {
+                $wanted[$key] ??= \array_map(static fn(string $resultAlias): mixed => $row[$resultAlias] ?? null, $idAliases);
+            }
+        }
+
+        $loaded = $this->load($wanted, $metadata, $loader);
 
         $rows = [];
-        $seen = [];
-        foreach ($idRows as $row) {
-            $key = $this->rowKey($metadata, $row, $idAliases);
-            $entity = $key === null ? null : ($loaded[$key] ?? null);
-            if (($entity === null && !$keepMissing) || ($once && $key !== null && isset($seen[$key]))) {
-                continue;
-            }
-            if ($key !== null) {
-                $seen[$key] = true;
-            }
-
-            if ($strip) {
-                foreach ($idAliases as $resultAlias) {
-                    unset($row[$resultAlias]);
-                }
-            }
-            $rows[] = [0 => $entity] + $row;
+        foreach ($idRows as $index => $row) {
+            $key = $keys[$index];
+            $rows[] = [0 => $key === null ? null : ($loaded[$key] ?? null)] + $row;
         }
 
         return $rows;
     }
 
     /**
-     * The entities whose ids `$idRows` hold under `$idAliases`, loaded in queries
-     * `$loader` builds, keyed by {@see rowKey()}.
+     * {@see attach()} over groups of rows in one load, each group's rows kept in order.
      *
-     * @param list<array<int|string, mixed>> $idRows
-     * @param ClassMetadata<object>          $metadata
-     * @param array<string, string>          $idAliases
-     * @param \Closure(): QueryBuilder       $loader
+     * @template K of array-key
      *
-     * @return array<string, object>
+     * @param array<K, list<array<int|string, mixed>>> $groups
+     * @param ClassMetadata<object>                    $metadata
+     * @param array<string, string>                    $idAliases
+     * @param \Closure(): QueryBuilder                 $loader
+     *
+     * @return array<K, list<array<int|string, mixed>>>
      */
-    public function load(array $idRows, ClassMetadata $metadata, array $idAliases, \Closure $loader): array
+    public function attachGroups(array $groups, ClassMetadata $metadata, array $idAliases, \Closure $loader): array
     {
-        $wanted = [];
-        foreach ($idRows as $row) {
-            $key = $this->rowKey($metadata, $row, $idAliases);
-            if ($key !== null) {
-                $wanted[$key] ??= \array_map(static fn(string $resultAlias): mixed => $row[$resultAlias] ?? null, $idAliases);
-            }
+        $attached = $this->attach(\array_merge(...\array_values($groups)), $metadata, $idAliases, $loader);
+
+        $offset = 0;
+        foreach ($groups as $key => $rows) {
+            $groups[$key] = \array_slice($attached, $offset, \count($rows));
+            $offset += \count($rows);
         }
 
-        $loaded = [];
-        foreach (\array_chunk($wanted, self::LOAD_CHUNK, true) as $chunk) {
-            $builder = $loader();
-            $this->whereIdsAre($builder, $metadata, \array_values($chunk));
-
-            /** @var list<mixed> $result */
-            $result = $builder->getQuery()->getResult();
-            foreach ($result as $entity) {
-                $entity = \is_array($entity) ? ($entity[0] ?? null) : $entity;
-                if (!\is_object($entity)) {
-                    continue;
-                }
-                $key = $this->entityKey($metadata, $entity);
-                if ($key !== null) {
-                    $loaded[$key] = $entity;
-                }
-            }
-        }
-
-        return $loaded;
+        return $groups;
     }
 
     /**
@@ -312,49 +321,91 @@ final class IdsFirstQuery
     }
 
     /**
-     * Narrows `$builder`'s root to the ids `$values` give, each a list of identifier field
-     * values in `$metadata`'s order: `IN (…)` over a single id, OR'd tuples over a
-     * composite one.
+     * Each entity of `$items` once, where it first falls: a null is left out, and so is a
+     * repeat an extension's join makes.
      *
-     * @param ClassMetadata<object> $metadata
-     * @param list<array<string, mixed>> $values
+     * @param iterable<mixed> $items
+     *
+     * @return list<object>
      */
-    private function whereIdsAre(QueryBuilder $builder, ClassMetadata $metadata, array $values): void
+    public static function firstOccurrences(iterable $items): array
     {
-        $alias = $builder->getRootAliases()[0] ?? throw new \LogicException('The load query has no root alias.');
-
-        if (!$metadata->isIdentifierComposite) {
-            $builder->andWhere(DoctrineIdentifiers::path($metadata, $alias) . ' IN (:jsonapi_load_ids)');
-            $this->ids->bindList($builder, 'jsonapi_load_ids', $metadata, \array_map(static fn(array $id): mixed => \reset($id), $values));
-
-            return;
-        }
-
-        $conditions = [];
-        foreach ($values as $index => $id) {
-            $parts = [];
-            foreach ($id as $field => $value) {
-                $name = \sprintf('jsonapi_load_%d_%s', $index, $field);
-                $path = $metadata->hasAssociation($field) ? \sprintf('IDENTITY(%s.%s)', $alias, $field) : $alias . '.' . $field;
-                $parts[] = \sprintf('%s = :%s', $path, $name);
-                $type = $this->ids->fieldType($metadata, $field);
-                $database = $this->ids->fieldToDatabase($metadata, $field, $value);
-                $type === null
-                    ? $builder->setParameter($name, $database)
-                    : $builder->setParameter($name, $database, $type->getBindingType());
+        $kept = [];
+        foreach ($items as $item) {
+            if (\is_object($item)) {
+                $kept[\spl_object_id($item)] ??= $item;
             }
-            $conditions[] = '(' . \implode(' AND ', $parts) . ')';
         }
-        $builder->andWhere(\implode(' OR ', $conditions));
+
+        return \array_values($kept);
+    }
+
+    /**
+     * The entities at index 0 of `$rows` grouped by the wire id `$wireIdOf` reads off each
+     * row, each once in its group where it first falls. A row with no entity or no wire
+     * id is left out.
+     *
+     * @param iterable<array<int|string, mixed>>           $rows
+     * @param \Closure(array<int|string, mixed>): ?string $wireIdOf
+     *
+     * @return array<string, list<object>>
+     */
+    public static function firstOccurrencesBy(iterable $rows, \Closure $wireIdOf): array
+    {
+        $groups = [];
+        foreach ($rows as $row) {
+            $entity = $row[0] ?? null;
+            $wireId = \is_object($entity) ? $wireIdOf($row) : null;
+            if ($wireId !== null) {
+                \assert(\is_object($entity));
+                $groups[$wireId][\spl_object_id($entity)] ??= $entity;
+            }
+        }
+
+        return \array_map(\array_values(...), $groups);
+    }
+
+    /**
+     * The entities `$wanted` names, each a map of identifier field to value keyed by
+     * {@see rowKey()}, loaded in queries `$loader` builds and keyed the same way.
+     *
+     * @param array<string, array<string, mixed>> $wanted
+     * @param ClassMetadata<object>               $metadata
+     * @param \Closure(): QueryBuilder            $loader
+     *
+     * @return array<string, object>
+     */
+    private function load(array $wanted, ClassMetadata $metadata, \Closure $loader): array
+    {
+        $loaded = [];
+        foreach (\array_chunk($wanted, self::LOAD_CHUNK, true) as $chunk) {
+            $builder = $loader();
+            $this->ids->whereIdsAre($builder, $metadata, $builder->getRootAliases()[0] ?? throw new \LogicException('The load query has no root alias.'), \array_values($chunk));
+
+            /** @var list<mixed> $result */
+            $result = $builder->getQuery()->getResult();
+            foreach ($result as $entity) {
+                $entity = \is_array($entity) ? ($entity[0] ?? null) : $entity;
+                if (!\is_object($entity)) {
+                    continue;
+                }
+                $key = $this->entityKey($metadata, $entity);
+                if ($key !== null) {
+                    $loaded[$key] = $entity;
+                }
+            }
+        }
+
+        return $loaded;
     }
 
     /**
      * A string naming the entity whose id a row holds under `$idAliases`, the same for
      * every form of the id, or null when the row holds none.
      *
-     * @param ClassMetadata<object>      $metadata
-     * @param array<int|string, mixed>   $row
-     * @param array<string, string>      $idAliases
+     * @param ClassMetadata<object>    $metadata
+     * @param array<int|string, mixed> $row
+     * @param array<string, string>    $idAliases
      */
     private function rowKey(ClassMetadata $metadata, array $row, array $idAliases): ?string
     {
@@ -381,31 +432,20 @@ final class IdsFirstQuery
      */
     private function entityKey(ClassMetadata $metadata, object $entity): ?string
     {
-        if (!$metadata->isIdentifierComposite) {
-            return $this->ids->key($metadata, $this->ids->valueOf($metadata, $entity));
-        }
+        $fields = $metadata->getIdentifierFieldNames();
+        $values = $metadata->isIdentifierComposite
+            ? $metadata->getIdentifierValues($entity)
+            : [$fields[0] => $this->ids->valueOf($metadata, $entity)];
 
-        $parts = [];
-        $values = $metadata->getIdentifierValues($entity);
-        foreach ($metadata->getIdentifierFieldNames() as $field) {
-            $part = $this->ids->fieldKey($metadata, $field, $values[$field] ?? null);
-            if ($part === null) {
-                return null;
-            }
-            $parts[] = $part;
-        }
-
-        return \implode("\0", $parts);
+        return $this->rowKey($metadata, $values, \array_combine($fields, $fields));
     }
 
     /**
-     * Whether a join of `$builder` other than `$ownJoins` can give one root row more than
-     * once: a join to a to-many association, or an entity joined by a condition of its
-     * own, whose rows it can't count, unless that condition can hold for no row.
-     *
-     * @param list<string> $ownJoins
+     * Whether a join of `$builder` not marked with {@see ownJoin()} can give one root row
+     * more than once: a join to a to-many association, or an entity joined by a condition
+     * of its own, whose rows it can't count, unless that condition can hold for no row.
      */
-    private function repeatsRows(QueryBuilder $builder, array $ownJoins): bool
+    private function repeatsRows(QueryBuilder $builder): bool
     {
         /** @var array<string, ClassMetadata<object>> $metadataOf */
         $metadataOf = [];
@@ -420,7 +460,7 @@ final class IdsFirstQuery
         foreach ($joins as $list) {
             foreach ($list as $join) {
                 $alias = (string) $join->getAlias();
-                $own = \in_array($alias, $ownJoins, true);
+                $own = isset(self::$ownJoins[$join]);
                 $target = $join->getJoin();
 
                 if (\preg_match('/^(\w+)\.(\w+)$/', $target, $match) === 1) {
@@ -478,9 +518,7 @@ final class IdsFirstQuery
         $count = 0;
         foreach ($orderBy as $order) {
             foreach ($order->getParts() as $part) {
-                \preg_match('/^(.*?)(?:\s+(ASC|DESC))?$/is', \trim((string) $part), $match);
-                $expression = $match[1] ?? '';
-                $direction = isset($match[2]) && $match[2] !== '' ? \strtoupper($match[2]) : null;
+                [$expression, $direction] = self::splitOrderTerm((string) $part);
                 if (!isset($variables[\strtolower($expression)])) {
                     $variable = 'jsonapi_order_' . $count++;
                     $builder->addSelect(\sprintf('%s AS HIDDEN %s', $expression, $variable));
@@ -489,6 +527,27 @@ final class IdsFirstQuery
                 $builder->addOrderBy($expression, $direction);
             }
         }
+    }
+
+    /**
+     * An `ORDER BY` term's expression and its direction, upper-cased, or null when it
+     * names none.
+     *
+     * @return array{string, ?string}
+     */
+    private static function splitOrderTerm(string $term): array
+    {
+        \preg_match('/^(.*?)(?:\s+(ASC|DESC))?$/is', \trim($term), $match);
+
+        return [$match[1] ?? '', isset($match[2]) && $match[2] !== '' ? \strtoupper($match[2]) : null];
+    }
+
+    /**
+     * `$dql` lower-cased without spaces, to compare two spellings of one expression.
+     */
+    private static function squash(string $dql): string
+    {
+        return \strtolower(\str_replace(' ', '', $dql));
     }
 
     /**

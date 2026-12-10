@@ -85,25 +85,25 @@ final readonly class RelatedExtensions
     }
 
     /**
-     * Applies the extensions to the query that loads the related rows by id.
+     * Builds the query that loads the related rows by id: a fresh builder rooted on
+     * `$relatedClass` under `$alias`, with the extensions applied for `$purpose`, the
+     * purpose the read's ids query reported or {@see QueryPurpose::IncludeHydration} for
+     * the pair shape's load.
+     *
+     * @param class-string $relatedClass
+     *
+     * @return \Closure(): QueryBuilder
      */
-    public function hydrate(QueryBuilder $loader): QueryBuilder
+    public function loader(string $relatedClass, QueryPurpose $purpose, string $alias): \Closure
     {
-        return $this->load($loader, QueryPurpose::IncludeHydration);
-    }
+        return function () use ($relatedClass, $purpose, $alias): QueryBuilder {
+            $loader = $this->entityManager->getRepository($relatedClass)->createQueryBuilder($alias);
+            $context = new ExtensionContext($this->relatedType, $purpose, $this->request, aliases: ExtensionAliases::of($loader), phase: ExtensionPhase::Load);
+            foreach ($this->extensions as $extension) {
+                $loader = $extension->apply($loader, $context);
+            }
 
-    /**
-     * Applies the extensions for `$purpose` to the query that loads the related rows by
-     * id: the purpose the read's ids query reported, or {@see QueryPurpose::IncludeHydration}
-     * for the pair shape's load.
-     */
-    public function load(QueryBuilder $loader, QueryPurpose $purpose): QueryBuilder
-    {
-        $context = new ExtensionContext($this->relatedType, $purpose, $this->request, aliases: ExtensionAliases::of($loader), phase: ExtensionPhase::Load);
-        foreach ($this->extensions as $extension) {
-            $loader = $extension->apply($loader, $context);
-        }
-
-        return $loader;
+            return $loader;
+        };
     }
 }

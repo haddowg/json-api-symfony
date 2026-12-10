@@ -12,8 +12,6 @@ use haddowg\JsonApi\Collection\LinkRows\InMemoryLinkRows;
 use haddowg\JsonApi\Collection\LinkRows\LinkRowKeysInterface;
 use haddowg\JsonApi\Collection\LinkRows\LinkRowQuery;
 use haddowg\JsonApi\Collection\LinkRows\LinkRowQueryInterface;
-use haddowg\JsonApi\Collection\WindowExecutor;
-use haddowg\JsonApi\Pagination\OffsetWindow;
 use haddowg\JsonApi\Request\JsonApiRequestInterface;
 use haddowg\JsonApi\Resource\Field\MorphToMany;
 use haddowg\JsonApi\Schema\Relationship\IdentifiedMember;
@@ -40,8 +38,6 @@ final class DoctrineLinkRows implements LinkRowQueryInterface, LinkRowKeysInterf
 {
     private const string ALIAS = 'pivot';
 
-    private readonly WindowExecutor $windowExecutor;
-
     private readonly DoctrineIdentifiers $ids;
 
     private readonly IdsFirstQuery $idsFirst;
@@ -51,7 +47,6 @@ final class DoctrineLinkRows implements LinkRowQueryInterface, LinkRowKeysInterf
         private readonly DoctrineFilterHandler $filterHandler,
         private readonly DoctrineSortHandler $sortHandler,
     ) {
-        $this->windowExecutor = new WindowExecutor();
         $this->ids = new DoctrineIdentifiers($entityManager);
         $this->idsFirst = new IdsFirstQuery($entityManager, $this->ids);
     }
@@ -92,30 +87,13 @@ final class DoctrineLinkRows implements LinkRowQueryInterface, LinkRowKeysInterf
             $builder->addOrderBy(\sprintf('%s.%s', self::ALIAS, $field), 'ASC');
         }
 
-        $load = fn(): QueryBuilder => $this->entityManager->createQueryBuilder()->select(self::ALIAS)->from($through, self::ALIAS);
-        $members = fn(QueryBuilder $page): array => $this->members($this->idsFirst->rows($page, $load, once: true), $query);
-
-        // A count-free page decides hasMore from the ids query's rows, so a row deleted
-        // before its load shortens the page without hiding the pages after it.
-        $window = $query->window;
-        if ($window instanceof OffsetWindow && !$query->countable) {
-            [$rows, $hasMore] = $this->idsFirst->probe(
-                (clone $builder)->setFirstResult($window->offset)->setMaxResults($window->limit + 1),
-                $load,
-                $window->limit,
-                once: true,
-            );
-
-            return new CollectionResult($this->members($rows, $query), total: null, windowed: true, hasMore: $hasMore);
-        }
-
-        return $this->windowExecutor->run(
-            $window,
+        return $this->idsFirst->window(
+            $builder,
+            fn(): QueryBuilder => $this->entityManager->createQueryBuilder()->select(self::ALIAS)->from($through, self::ALIAS),
+            $query->window,
             $query->countable,
-            all: fn(): array => $members($builder),
             count: fn(): int => $this->count($builder),
-            page: fn(int $offset, int $limit): array => $members((clone $builder)->setFirstResult($offset)->setMaxResults($limit)),
-            probe: fn(int $offset, int $limit): array => $members((clone $builder)->setFirstResult($offset)->setMaxResults($limit)),
+            map: fn(array $rows): array => $this->members($rows, $query),
         );
     }
 
@@ -319,7 +297,7 @@ final class DoctrineLinkRows implements LinkRowQueryInterface, LinkRowKeysInterf
     }
 
     /**
-     * The member each row's link-row entity, at index 0, maps to.
+     * The member each row's link-row entity, at index 0, maps to, each entity once.
      *
      * @param list<array<int|string, mixed>> $rows
      *
@@ -328,11 +306,7 @@ final class DoctrineLinkRows implements LinkRowQueryInterface, LinkRowKeysInterf
     private function members(array $rows, LinkRowQuery $query): array
     {
         $members = [];
-        foreach ($rows as $row) {
-            $entity = $row[0] ?? null;
-            if (!\is_object($entity)) {
-                continue;
-            }
+        foreach (IdsFirstQuery::firstOccurrences(\array_column($rows, 0)) as $entity) {
             $member = $query->member($entity);
             if ($member !== null) {
                 $members[] = $member;

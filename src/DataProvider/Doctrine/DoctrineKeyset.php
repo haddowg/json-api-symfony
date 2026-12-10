@@ -8,9 +8,11 @@ use Doctrine\DBAL\Types\Type;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Mapping\ClassMetadata;
 use Doctrine\ORM\QueryBuilder;
+use haddowg\JsonApi\Collection\CursorCollectionResult;
 use haddowg\JsonApi\Collection\Keyset\CursorTokenMinter;
 use haddowg\JsonApi\Collection\Keyset\KeysetColumn;
 use haddowg\JsonApi\Pagination\CursorBoundary;
+use haddowg\JsonApi\Pagination\CursorWindow;
 use haddowg\JsonApi\Resource\DateTimeParser;
 use haddowg\JsonApi\Resource\Sort\UnsupportedSort;
 
@@ -59,7 +61,7 @@ use haddowg\JsonApi\Resource\Sort\UnsupportedSort;
  * flag and ordered by those result variables, and its null tests compare it with itself,
  * which only a null fails, since DQL accepts `IS NULL` after little more than a path or a
  * function call. An expression that reads its cursor value from the query is selected
- * as a visible column, which {@see readSelected()} reads off each row.
+ * as a visible column, which {@see mint()} reads off each row.
  */
 final class DoctrineKeyset
 {
@@ -139,7 +141,7 @@ final class DoctrineKeyset
      *
      * @return array<string, string>
      */
-    public function selectedValues(): array
+    private function selectedValues(): array
     {
         $selected = [];
         foreach ($this->selects as $column => [$value]) {
@@ -149,19 +151,6 @@ final class DoctrineKeyset
         }
 
         return $selected;
-    }
-
-    /**
-     * The cursor value of the custom level `$column` in a mixed result `$row`, converted
-     * with the expression's DBAL type when it declares one.
-     *
-     * @param array<mixed>|\ArrayAccess<mixed, mixed> $row
-     */
-    public function readSelected(array|\ArrayAccess $row, string $column): string|int|float|bool|null
-    {
-        $alias = $this->selectedValues()[$column] ?? throw new \LogicException(\sprintf('The keyset level "%s" does not select its value.', $column));
-
-        return $this->readAs($row, $column, $alias);
     }
 
     /**
@@ -190,16 +179,47 @@ final class DoctrineKeyset
     }
 
     /**
-     * The cursor value of the level `$column` in a row of a query
-     * {@see selectCursorValues()} selected it on.
-     *
-     * @param array<mixed>|\ArrayAccess<mixed, mixed> $row
+     * The result variable a window selects the value of the keyset level at `$position`
+     * under, for its `ROW_NUMBER` to order by and its cursors to mint from.
      */
-    public function readCursorValue(array|\ArrayAccess $row, string $column): string|int|float|bool|null
+    public static function windowAlias(int $position): string
     {
-        $alias = $this->cursorValues[$column] ?? throw new \LogicException(\sprintf('The keyset level "%s" does not select its cursor value.', $column));
+        return \sprintf('jsonapi_sort_%d', $position);
+    }
 
-        return $this->readAs($row, $column, $alias);
+    /**
+     * Mints the cursors of a page from its rows, in natural forward order, each level's
+     * value read off the row: under the result variable {@see selectCursorValues()}
+     * selected it as, or with `$windowed` under its {@see windowAlias()}. A row whose
+     * entity didn't load still mints, from the values it was ordered by. The result's items
+     * are the rows; the caller builds its page from the cursors and flags.
+     *
+     * @param list<KeysetColumn>             $columns
+     * @param list<array<int|string, mixed>> $rows
+     *
+     * @return CursorCollectionResult<object>
+     */
+    public function mint(CursorTokenMinter $minter, CursorWindow $window, array $columns, array $rows, bool $hasSurplus, bool $windowed = false, ?int $total = null): CursorCollectionResult
+    {
+        $aliasOf = [];
+        foreach ($columns as $position => $column) {
+            $aliasOf[$column->column] = $windowed ? self::windowAlias($position) : ($this->cursorValues[$column->column] ?? null);
+        }
+
+        return $minter->mint(
+            $window,
+            // A custom level reads the value the query selected, not one off the entity.
+            \array_map(static fn(KeysetColumn $c): KeysetColumn => new KeysetColumn($c->column, $c->descending), $columns),
+            \array_map(static fn(array $row): \ArrayObject => new \ArrayObject($row), $rows),
+            $hasSurplus,
+            function (object $row, string $column) use ($aliasOf): string|int|float|bool|null {
+                \assert($row instanceof \ArrayObject);
+                $alias = $aliasOf[$column] ?? throw new \LogicException(\sprintf('The keyset level "%s" does not select its cursor value.', $column));
+
+                return $this->readAs($row, $column, $alias);
+            },
+            $total,
+        );
     }
 
     /**
@@ -209,7 +229,7 @@ final class DoctrineKeyset
      *
      * @param array<mixed>|\ArrayAccess<mixed, mixed> $row
      */
-    public function readAs(array|\ArrayAccess $row, string $column, string $alias): string|int|float|bool|null
+    private function readAs(array|\ArrayAccess $row, string $column, string $alias): string|int|float|bool|null
     {
         $value = $row[$alias] ?? null;
         if ($value === null) {
@@ -459,8 +479,8 @@ final class DoctrineKeyset
 
     /**
      * Selects the value a keyset column orders by on `$builder` as `$alias`, so a window
-     * can order by the same value. A custom level that reads its cursor value from the
-     * query is then read off each row by {@see readSelected()}.
+     * can order by the same value, which {@see mint()} then reads off each row with
+     * `$windowed`.
      */
     public function selectAs(QueryBuilder $builder, KeysetColumn $column, string $alias): void
     {
