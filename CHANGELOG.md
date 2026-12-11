@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.29.0](https://github.com/haddowg/json-api-symfony/compare/v2.28.0...v2.29.0) (2026-12-10)
+
+
+### Features
+
+* read Doctrine list pages as ids, then load the rows by id, so a sort never carries whole rows past MySQL's sort buffer; each list page runs one more query, and query extensions can tell the two queries apart through ExtensionContext::$phase ([e225b47](https://github.com/haddowg/json-api-symfony/commit/e225b470c61a6e0b30652521fc9e04ece9ec122c))
+
+
+### Bug Fixes
+
+* list a pivot member that an extension's to-many join repeats once, with its first row's pivot values, on pivot cursor and include batch pages as on offset pages ([307363d](https://github.com/haddowg/json-api-symfony/commit/307363dbe78607b54900cb354789e68e0fa383f4))
+* mint every cursor value from the ids query, so a custom keyset sort's cursor carries its SQL expression's value ([e225b47](https://github.com/haddowg/json-api-symfony/commit/e225b470c61a6e0b30652521fc9e04ece9ec122c))
+* return a Doctrine list with no sort in id order, and order rows with equal sort values by id on offset pages ([e225b47](https://github.com/haddowg/json-api-symfony/commit/e225b470c61a6e0b30652521fc9e04ece9ec122c))
+* serve pivot reads on MySQL with ONLY_FULL_GROUP_BY and on PostgreSQL; a member listed more than once now reads its lowest-id association row for its pivot values, pivot filters, sorts and cursors ([e225b47](https://github.com/haddowg/json-api-symfony/commit/e225b470c61a6e0b30652521fc9e04ece9ec122c))
+* tiebreak in-memory reads by id under any default sort, as the Doctrine provider does ([307363d](https://github.com/haddowg/json-api-symfony/commit/307363dbe78607b54900cb354789e68e0fa383f4))
+
 ## [2.28.0](https://github.com/haddowg/json-api-symfony/compare/v2.27.0...v2.28.0) (2026-12-08)
 
 
