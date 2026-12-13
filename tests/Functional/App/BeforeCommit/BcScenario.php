@@ -27,6 +27,13 @@ final class BcScenario
     public static array $checked = [];
 
     /**
+     * The path of the request each check's context carried, in order.
+     *
+     * @var list<string>
+     */
+    public static array $checkedPaths = [];
+
+    /**
      * What the kernel logged.
      *
      * @var list<string>
@@ -39,5 +46,6 @@ final class BcScenario
         self::$nameParents = true;
         self::$queueFromHook = false;
         self::$checked = [];
+        self::$checkedPaths = [];
     }
 }

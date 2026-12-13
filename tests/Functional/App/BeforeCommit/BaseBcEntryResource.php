@@ -29,7 +29,7 @@ abstract class BaseBcEntryResource extends AbstractResource implements NamesPare
             Id::make(),
             Str::make('kind'),
             Str::make('label'),
-            BelongsTo::make('parent', 'bcParents'),
+            BelongsTo::make('parent', 'bcParents')->nullable(),
         ];
     }
 

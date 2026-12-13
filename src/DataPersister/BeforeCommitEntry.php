@@ -38,5 +38,13 @@ final class BeforeCommitEntry
 
     public bool $deleted = false;
 
+    /**
+     * The request, and the name of its server, in force when it joined the entities to
+     * check: in a batch, the request of the operation that added it.
+     */
+    public ?\haddowg\JsonApi\Request\JsonApiRequestInterface $request = null;
+
+    public ?string $serverName = null;
+
     public function __construct(public readonly object $entity) {}
 }

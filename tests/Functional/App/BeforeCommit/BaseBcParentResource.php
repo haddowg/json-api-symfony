@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\Tests\Functional\App\BeforeCommit;
 
 use haddowg\JsonApi\Resource\AbstractResource;
+use haddowg\JsonApi\Resource\Field\HasMany;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\Str;
 use haddowg\JsonApi\Schema\Error\Error;
@@ -27,6 +28,7 @@ abstract class BaseBcParentResource extends AbstractResource implements Validate
         return [
             Id::make(),
             Str::make('name'),
+            HasMany::make('entries', 'bcEntries', 'parent'),
         ];
     }
 
@@ -39,6 +41,7 @@ abstract class BaseBcParentResource extends AbstractResource implements Validate
     {
         \assert($entity instanceof BcParent);
         BcScenario::$checked[] = $entity->name;
+        BcScenario::$checkedPaths[] = $context->request->getUri()->getPath();
 
         $errors = [];
         if ($entity->name === 'invalid') {

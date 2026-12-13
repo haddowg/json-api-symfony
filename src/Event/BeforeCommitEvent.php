@@ -22,8 +22,8 @@ use haddowg\JsonApiBundle\Hook\HookContext;
 final class BeforeCommitEvent
 {
     public function __construct(
-        public readonly object $entity,
         public readonly string $type,
+        public readonly object $entity,
         public readonly HookContext $context,
     ) {}
 }

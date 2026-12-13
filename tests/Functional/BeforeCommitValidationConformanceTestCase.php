@@ -117,6 +117,150 @@ abstract class BeforeCommitValidationConformanceTestCase extends JsonApiFunction
     }
 
     #[Test]
+    public function aToManyAddOnTheParentChecksTheMembersFormerParent(): void
+    {
+        $response = $this->handle('/bcParents/1/relationships/entries', 'POST', ['data' => [['type' => 'bcEntries', 'id' => '3']]]);
+
+        self::assertSame(422, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame(['beta', 'alpha'], BcScenario::$checked);
+        $errors = $this->errors($response);
+        self::assertSame([['type' => 'bcParents', 'id' => '2'], ['type' => 'bcParents', 'id' => '1']], \array_map($this->metaResource(...), $errors));
+        // A relationship endpoint's document is linkage, so neither error keeps a pointer.
+        self::assertSame([null, null], \array_map($this->pointer(...), $errors));
+        self::assertSame('2', $this->entries()[3]['parent']);
+    }
+
+    #[Test]
+    public function aToManyAddOfAMemberAlreadyThereMovesNothing(): void
+    {
+        $response = $this->handle('/bcParents/1/relationships/entries', 'POST', ['data' => [['type' => 'bcEntries', 'id' => '1']]]);
+
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame(['alpha'], BcScenario::$checked);
+    }
+
+    #[Test]
+    public function aToManyRemoveChecksTheParentOnce(): void
+    {
+        $response = $this->handle('/bcParents/1/relationships/entries', 'DELETE', ['data' => [['type' => 'bcEntries', 'id' => '2']]]);
+
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame(['alpha'], BcScenario::$checked);
+        self::assertNull($this->entries()[2]['parent']);
+    }
+
+    #[Test]
+    public function aCreateWithAToManyChecksTheParentTheMemberLeft(): void
+    {
+        $response = $this->handle('/bcParents', 'POST', ['data' => ['type' => 'bcParents', 'attributes' => ['name' => 'delta'], 'relationships' => ['entries' => ['data' => [['type' => 'bcEntries', 'id' => '3']]]]]]);
+
+        self::assertSame(422, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame(['beta', 'delta'], BcScenario::$checked);
+        $errors = $this->errors($response);
+        self::assertCount(1, $errors);
+        self::assertNull($this->pointer($errors[0]));
+        self::assertSame(['type' => 'bcParents', 'id' => '2'], $this->metaResource($errors[0]));
+        self::assertSame(['alpha', 'beta', 'gamma'], $this->parentNames());
+        self::assertSame('2', $this->entries()[3]['parent']);
+    }
+
+    #[Test]
+    public function aToManyAddKeepingBothParentsValidCommits(): void
+    {
+        $response = $this->handle('/bcParents/2/relationships/entries', 'POST', ['data' => [['type' => 'bcEntries', 'id' => '2']]]);
+
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame(['alpha', 'beta'], BcScenario::$checked);
+        self::assertSame('2', $this->entries()[2]['parent']);
+    }
+
+    #[Test]
+    public function aToManyReplacementChecksTheFormerParentOfWhatItAddsAndWhatItDrops(): void
+    {
+        // Entry 1 leaves alpha for beta, and entry 3 leaves beta; entry 2 stays put.
+        $response = $this->handle('/bcParents/2/relationships/entries', 'PATCH', ['data' => [['type' => 'bcEntries', 'id' => '1']]]);
+
+        self::assertSame(422, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame(['alpha', 'beta'], BcScenario::$checked);
+        $errors = $this->errors($response);
+        self::assertCount(1, $errors);
+        self::assertSame(['type' => 'bcParents', 'id' => '1'], $this->metaResource($errors[0]));
+        self::assertSame(['1', '1', '2'], \array_column($this->entries(), 'parent'));
+    }
+
+    #[Test]
+    public function aToManyInAnUpdateBodyChecksTheMembersFormerParent(): void
+    {
+        $response = $this->handle('/bcParents/2', 'PATCH', ['data' => ['type' => 'bcParents', 'id' => '2', 'relationships' => ['entries' => ['data' => [['type' => 'bcEntries', 'id' => '1'], ['type' => 'bcEntries', 'id' => '3']]]]]]);
+
+        self::assertSame(422, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame(['alpha', 'beta'], BcScenario::$checked);
+        $errors = $this->errors($response);
+        self::assertSame([['type' => 'bcParents', 'id' => '1'], ['type' => 'bcParents', 'id' => '2']], \array_map($this->metaResource(...), $errors));
+        // Beta is the resource the request sent, so its error keeps its pointer.
+        self::assertNull($this->pointer($errors[0]));
+        self::assertSame('/data/relationships/entries', $this->pointer($errors[1]));
+        self::assertSame('1', $this->entries()[1]['parent']);
+    }
+
+    #[Test]
+    public function anAtomicToManyAddChecksTheMembersFormerParent(): void
+    {
+        $response = $this->atomic([
+            ['op' => 'add', 'ref' => ['type' => 'bcParents', 'id' => '1', 'relationship' => 'entries'], 'data' => [['type' => 'bcEntries', 'id' => '3']]],
+        ]);
+
+        self::assertSame(422, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame(['beta', 'alpha'], BcScenario::$checked);
+        self::assertSame(
+            [['/atomic:operations/0', ['type' => 'bcParents', 'id' => '2']], ['/atomic:operations/0/data/relationships/entries', ['type' => 'bcParents', 'id' => '1']]],
+            \array_map(fn(array $error): array => [$this->pointer($error), $this->metaResource($error)], $this->errors($response)),
+        );
+        self::assertSame('2', $this->entries()[3]['parent']);
+    }
+
+    #[Test]
+    public function anAtomicToManyReplacementChecksTheFormerParentOfWhatItAddsAndWhatItDrops(): void
+    {
+        $response = $this->atomic([
+            ['op' => 'update', 'ref' => ['type' => 'bcParents', 'id' => '2', 'relationship' => 'entries'], 'data' => [['type' => 'bcEntries', 'id' => '1']]],
+        ]);
+
+        self::assertSame(422, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame(['alpha', 'beta'], BcScenario::$checked);
+        $errors = $this->errors($response);
+        self::assertCount(1, $errors);
+        self::assertSame('/atomic:operations/0', $this->pointer($errors[0]));
+        self::assertSame(['type' => 'bcParents', 'id' => '1'], $this->metaResource($errors[0]));
+        self::assertSame(['1', '1', '2'], \array_column($this->entries(), 'parent'));
+    }
+
+    #[Test]
+    public function aBatchReportsFailuresInTheOrderTheirEntitiesJoined(): void
+    {
+        $response = $this->atomic([
+            // Alpha loses its main entry.
+            ['op' => 'update', 'ref' => ['type' => 'bcEntries', 'id' => '1'], 'data' => $this->entry(id: '1', kind: 'side')['data']],
+            // Beta's main entry moves to gamma, which is then valid.
+            ['op' => 'add', 'ref' => ['type' => 'bcParents', 'id' => '3', 'relationship' => 'entries'], 'data' => [['type' => 'bcEntries', 'id' => '3']]],
+        ]);
+
+        self::assertSame(422, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame(['alpha', 'beta', 'gamma'], BcScenario::$checked);
+        // Each check sees the request of the operation that added its entity.
+        self::assertSame(['/bcEntries/1', '/bcParents/3/relationships/entries', '/bcParents/3/relationships/entries'], BcScenario::$checkedPaths);
+        self::assertSame(
+            [
+                ['ONE_MAIN_ENTRY', '/atomic:operations/0', ['type' => 'bcParents', 'id' => '1']],
+                ['ONE_MAIN_ENTRY', '/atomic:operations/1', ['type' => 'bcParents', 'id' => '2']],
+            ],
+            \array_map(fn(array $error): array => [$error['code'] ?? null, $this->pointer($error), $this->metaResource($error)], $this->errors($response)),
+        );
+        self::assertSame(['main', 'side', 'main'], \array_column($this->entries(), 'kind'));
+        self::assertSame(['1', '1', '2'], \array_column($this->entries(), 'parent'));
+    }
+
+    #[Test]
     public function aBatchBuildingAParentChecksItOnceAtTheEnd(): void
     {
         $response = $this->atomic([

@@ -151,7 +151,7 @@ final class BeforeCommitValidation implements ResetInterface
         }
 
         if ($this->types->resourceFor($server, $type) instanceof ValidatesBeforeCommitInterface) {
-            $this->join($id);
+            $this->join($id, $request, self::serverNameOf($request));
         }
     }
 
@@ -209,12 +209,13 @@ final class BeforeCommitValidation implements ResetInterface
             ));
         }
 
+        $serverName ??= self::serverNameOf($request);
         $this->remember($request, null, $serverName);
         $id = $this->entry($entity);
         if ($this->operation !== null) {
             $this->entries[$id]->namedBy ??= $this->operation;
         }
-        $this->join($id);
+        $this->join($id, $request, $serverName);
     }
 
     /**
@@ -235,9 +236,6 @@ final class BeforeCommitValidation implements ResetInterface
         }
 
         $server = $this->server ?? $this->servers->get($this->serverName);
-        $request = $this->request;
-        \assert($request !== null);
-        $serverName = $this->serverName ?? ServerProvider::DEFAULT_SERVER;
 
         // An entity a check queues is checked too, as having been named by no operation.
         $operation = $this->operation;
@@ -256,9 +254,12 @@ final class BeforeCommitValidation implements ResetInterface
 
                 $type = $entry->type ?? $this->typeOf($server, $entry->entity);
                 $entry->type = $type;
+                $request = $entry->request ?? $this->request;
+                \assert($request !== null);
+                $context = new HookContext($request, $entry->serverName ?? $this->serverName ?? ServerProvider::DEFAULT_SERVER, $type, beforeCommit: $this);
 
                 try {
-                    $this->dispatcher?->dispatch(new BeforeCommitEvent($entry->entity, $type, new HookContext($request, $serverName, $type, beforeCommit: $this)));
+                    $this->dispatcher?->dispatch(new BeforeCommitEvent($type, $entry->entity, $context));
                 } catch (JsonApiExceptionInterface $exception) {
                     \array_push($errors, ...$this->locate($exception, $server, $type, $entry)->getErrors());
                     $failed ??= $exception;
@@ -358,11 +359,13 @@ final class BeforeCommitValidation implements ResetInterface
         return $id;
     }
 
-    private function join(int $id): void
+    private function join(int $id, JsonApiRequestInterface $request, string $serverName): void
     {
         if (!isset($this->joined[$id])) {
             $this->joined[$id] = true;
             $this->set[] = $id;
+            $this->entries[$id]->request = $request;
+            $this->entries[$id]->serverName = $serverName;
         }
     }
 

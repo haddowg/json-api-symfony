@@ -328,6 +328,14 @@ and again as it is, so moving an entry from one playlist to another checks both.
 update the first call gets the same snapshot `beforeUpdate()` receives as `$original`. A
 delete calls it once, before the entry is deleted.
 
+A write to the playlist's own to-many moves entries too, so it calls `parentsToValidate()`
+the same way on each entry it adds or removes: at the `entries` relationship endpoint, in
+an atomic relationship operation, or with `entries` in a create or update body. Adding an
+entry that belonged to another playlist checks that playlist as well. An entry counts only
+when the write changes its membership: the bundle compares the linkage with the playlist's
+current entries, and reads them only when the related type implements
+`NamesParentsToValidateInterface`.
+
 A hook or an action can also queue an entity the bundle didn't write itself:
 `$context->validateBeforeCommit($playlist)` on the `HookContext` a before hook receives,
 or on the [`ActionContext`](actions.md#checking-before-the-commit) of a writing action.
@@ -341,7 +349,11 @@ The rules:
 - On Doctrine the `EntityManager` is flushed first, so a query in the check sees every
   row the request wrote.
 - Each entity is checked once per request or batch, however often it was written or
-  named, in the order it was first added. An entity the request deleted is never checked.
+  named, in the order it was first added. A write adds the parents named before its change
+  first, then the entity it wrote, then the parents named after the change. An entity the
+  request deleted is never checked.
+- The `HookContext` a check receives carries the request in force when its entity was
+  added: in a batch, the request of the operation that added it.
 - Every check runs even after one fails. The client gets one error document with every
   failure, and the whole request rolls back.
 - Point errors at the entity's own resource document, as `/data/attributes/title` or
@@ -358,7 +370,7 @@ The rules:
   a `GET` action, fails the request with a `\LogicException`.
 
 `ValidatesBeforeCommitInterface` is sugar over `haddowg\JsonApiBundle\Event\BeforeCommitEvent`,
-dispatched once for each entity to check with the entity, its type and a `HookContext`. A
+dispatched once for each entity to check with its type, the entity and a `HookContext`. A
 subscriber sees the entities a write changed whose type implements the interface, and
 every entity named or queued, whatever its type. A named or queued entity is checked as
 the type that serves its class, resolved as a polymorphic relationship's target is. A
