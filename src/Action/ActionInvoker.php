@@ -34,6 +34,7 @@ use haddowg\JsonApi\Response\SeeOtherResponse;
 use haddowg\JsonApi\Server\ResolvingServerInterface;
 use haddowg\JsonApi\Server\Server;
 use haddowg\JsonApiBundle\DataPersister\AfterCommit;
+use haddowg\JsonApiBundle\DataPersister\BeforeCommitValidation;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterInterface;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterRegistry;
 use haddowg\JsonApiBundle\DataPersister\WriteTransaction;
@@ -102,6 +103,7 @@ final readonly class ActionInvoker
         private ?ScopedLinkageGuard $linkageGuard = null,
         private ?RelatedReadRouter $readRouter = null,
         private ?RequestMetaResolver $requestMeta = null,
+        private ?BeforeCommitValidation $beforeCommit = null,
     ) {}
 
     public function invoke(CustomActionOperation $operation): DataResponse|MetaResponse|NoContentResponse|AcceptedResponse|SeeOtherResponse|ErrorResponse|RawResponse
@@ -162,6 +164,7 @@ final readonly class ActionInvoker
             $operation->queryParameters(),
             $filtered,
             $this->afterCommit,
+            $this->beforeCommit,
         );
 
         // An action called with a writing method runs from its before gate to its after event
@@ -170,7 +173,7 @@ final readonly class ActionInvoker
         // it registered once it returns.
         $persister = $this->writes($operation) ? $this->persisterFor($descriptor) : null;
 
-        return WriteTransaction::run($persister, $this->txContext, afterCommit: $this->afterCommit, write: function () use ($type, $descriptor, $entity, $handler, $context): DataResponse|MetaResponse|NoContentResponse|AcceptedResponse|SeeOtherResponse|ErrorResponse|RawResponse {
+        return WriteTransaction::run($persister, $this->txContext, afterCommit: $this->afterCommit, beforeCommit: $this->beforeCommit, write: function () use ($type, $descriptor, $entity, $handler, $context): DataResponse|MetaResponse|NoContentResponse|AcceptedResponse|SeeOtherResponse|ErrorResponse|RawResponse {
             // Per-action before-gate: the security expression is evaluated against the
             // subject (the entity for resource scope, null for collection scope) by the
             // security subscriber, which throws to deny with a 403; a lifecycle consumer

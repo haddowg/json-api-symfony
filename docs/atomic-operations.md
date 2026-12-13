@@ -202,6 +202,36 @@ runs once both headers have named it.
     the transaction opens. One operation the token can't perform refuses the whole batch
     with a `403` pointing at it.
 
+## Checks before the batch commits
+
+The [before-commit checks](lifecycle-hooks.md#checking-before-the-commit) run once for the
+whole batch, after its last operation and before any persister commits. A parent built by
+one operation and filled by the next is checked once, as the batch leaves it. Every check
+runs, and when any fails the batch rolls back and the error document carries every
+failure.
+
+Each error points at the operation the client can fix. For an entity an operation created
+or updated, the error moves below the last operation that wrote it, so
+`/data/attributes/name` from the check becomes `/atomic:operations/0/data/attributes/name`.
+For an entity the batch only named, as a parent of the children it changed, the error
+points at the first operation that named it, as `/atomic:operations/2`. `meta.resource`
+names the entity by the `lid` the batch created it with, or by its `id`:
+
+```json
+{
+  "errors": [
+    {
+      "status": "422",
+      "title": "A playlist needs exactly one featured entry",
+      "source": { "pointer": "/atomic:operations/0/data/relationships/entries" },
+      "meta": { "resource": { "type": "playlists", "lid": "new-playlist" } }
+    }
+  ]
+}
+```
+
+A hook that queues an entity during the batch adds it to the batch's checks.
+
 ## Lifecycle hooks under a batch
 
 The per-operation [lifecycle hooks](lifecycle-hooks.md) still fire, with one

@@ -17,6 +17,11 @@ namespace haddowg\JsonApiBundle\DataPersister;
  * Every write gets an {@see AfterCommit} scope, with or without a transaction: the
  * callbacks registered during it run once it commits, or once it returns when there was
  * nothing to commit, and are dropped when it throws.
+ *
+ * It also gets a {@see BeforeCommitValidation} scope: once the write has applied
+ * everything, the entities it collected are checked before the transaction commits, and
+ * a failed check rolls the write back. A write without a transaction that leaves entities
+ * to check is refused, since nothing could undo it.
  */
 final class WriteTransaction
 {
@@ -27,16 +32,19 @@ final class WriteTransaction
      *
      * @return T
      */
-    public static function run(?DataPersisterInterface $persister, ?WriteTransactionContext $context, \Closure $write, ?AfterCommit $afterCommit = null): mixed
+    public static function run(?DataPersisterInterface $persister, ?WriteTransactionContext $context, \Closure $write, ?AfterCommit $afterCommit = null, ?BeforeCommitValidation $beforeCommit = null): mixed
     {
         $afterCommit?->open();
+        $beforeCommit?->open();
         try {
-            $result = self::transact($persister, $context, $write);
+            $result = self::transact($persister, $context, $write, $beforeCommit);
         } catch (\Throwable $throwable) {
+            $beforeCommit?->close();
             $afterCommit?->discard();
 
             throw $throwable;
         }
+        $beforeCommit?->close();
         $afterCommit?->commit();
 
         return $result;
@@ -49,15 +57,24 @@ final class WriteTransaction
      *
      * @return T
      */
-    private static function transact(?DataPersisterInterface $persister, ?WriteTransactionContext $context, \Closure $write): mixed
+    private static function transact(?DataPersisterInterface $persister, ?WriteTransactionContext $context, \Closure $write, ?BeforeCommitValidation $beforeCommit): mixed
     {
-        if (!$persister instanceof TransactionalDataPersisterInterface || ($context?->isActive() ?? false)) {
+        // Inside a batch the batch checks everything before it commits.
+        if ($context?->isActive() ?? false) {
             return $write();
+        }
+
+        if (!$persister instanceof TransactionalDataPersisterInterface) {
+            $result = $write();
+            $beforeCommit?->refuseWithoutTransaction();
+
+            return $result;
         }
 
         $persister->beginTransaction();
         try {
             $result = $write();
+            $beforeCommit?->validate();
             $persister->commit();
         } catch (\Throwable $throwable) {
             $persister->rollback();

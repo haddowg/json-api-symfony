@@ -206,6 +206,9 @@ step and commits once the persister has written:
 | delete | `BeforeDelete`, then the persister's `delete()` or the resource's [`DeletesEntityInterface::delete()`](doctrine.md#deleting-without-the-persister) |
 | relationship endpoints | `BeforeApplyRelationship`, the linkage checks, `BeforeMemberMove`, `BeforeRelationshipMutate`, the apply, entity validation, `BeforeRelationshipCommit` |
 
+Once the write has been applied, the [before-commit checks](#checking-before-the-commit)
+run, still inside the transaction.
+
 A before hook that writes joins the transaction. A flush it makes on the same connection
 is undone if a later hook, a validation or the persister's own write throws, so a hook
 that has to flush early, for example to give a new row its id, needs no transaction of
@@ -261,6 +264,106 @@ queue, an email sent or an HTTP call made from a before hook has already happene
 that work until the write commits with [`AfterCommit`](#running-code-after-the-commit), or
 send messages through a transport that writes to the same database connection, such as
 Symfony Messenger's Doctrine transport, so the rollback discards them too.
+
+## Checking before the commit
+
+Some rules hold only for the state a whole request leaves behind. A parent with "exactly
+one entry whose kind is `main`" is broken halfway through a batch that adds its entries
+one by one, and a before hook on any one entry sees only that halfway state. A
+before-commit check runs once every write of the request has been applied, inside the
+transaction, so a failure rolls all of it back.
+
+Implement `haddowg\JsonApiBundle\Hook\ValidatesBeforeCommitInterface` on the resource
+whose rule it is, and throw any `JsonApiExceptionInterface` to fail the request:
+
+```php
+use haddowg\JsonApi\Resource\AbstractResource;
+use haddowg\JsonApi\Schema\Error\Error;
+use haddowg\JsonApi\Schema\Error\ErrorSource;
+use haddowg\JsonApiBundle\Hook\HookContext;
+use haddowg\JsonApiBundle\Hook\ValidatesBeforeCommitInterface;
+use haddowg\JsonApiBundle\Validation\ValidationFailed;
+
+final class PlaylistResource extends AbstractResource implements ValidatesBeforeCommitInterface
+{
+    public function __construct(private readonly PlaylistEntries $entries) {}
+
+    public function validateBeforeCommit(object $playlist, HookContext $context): void
+    {
+        \assert($playlist instanceof Playlist);
+
+        if ($this->entries->countFeatured($playlist) !== 1) {
+            throw new ValidationFailed([new Error(
+                status: '422',
+                title: 'A playlist needs exactly one featured entry',
+                source: ErrorSource::fromPointer('/data/relationships/entries'),
+            )]);
+        }
+    }
+}
+```
+
+The check runs for every playlist a create, an update or a relationship write changed. A
+rule about a parent usually breaks when a child changes, so the child's resource names
+the parents to check by implementing `NamesParentsToValidateInterface`:
+
+```php
+use haddowg\JsonApiBundle\Hook\HookContext;
+use haddowg\JsonApiBundle\Hook\NamesParentsToValidateInterface;
+
+final class PlaylistEntryResource extends AbstractResource implements NamesParentsToValidateInterface
+{
+    public function parentsToValidate(object $entry, HookContext $context): iterable
+    {
+        \assert($entry instanceof PlaylistEntry);
+
+        return $entry->playlist !== null ? [$entry->playlist] : [];
+    }
+}
+```
+
+`parentsToValidate()` is called whenever an entry is created, updated, deleted or has a
+relationship written. An update or a relationship write calls it with the entry as it was
+and again as it is, so moving an entry from one playlist to another checks both. On an
+update the first call gets the same snapshot `beforeUpdate()` receives as `$original`. A
+delete calls it once, before the entry is deleted.
+
+A hook or an action can also queue an entity the bundle didn't write itself:
+`$context->validateBeforeCommit($playlist)` on the `HookContext` a before hook receives,
+or on the [`ActionContext`](actions.md#checking-before-the-commit) of a writing action.
+
+The rules:
+
+- The checks run after the write's last step and before its transaction commits: in a
+  single write once the persister has written, in an
+  [Atomic Operations](atomic-operations.md#checks-before-the-batch-commits) batch once
+  every operation has run.
+- On Doctrine the `EntityManager` is flushed first, so a query in the check sees every
+  row the request wrote.
+- Each entity is checked once per request or batch, however often it was written or
+  named, in the order it was first added. An entity the request deleted is never checked.
+- Every check runs even after one fails. The client gets one error document with every
+  failure, and the whole request rolls back.
+- Point errors at the entity's own resource document, as `/data/attributes/title` or
+  `/data/relationships/entries`. The bundle keeps the pointer when the entity is the
+  resource a create or update sent, and drops it otherwise, since the request has no
+  document for it. Each error gains `meta.resource` naming the entity as
+  `{"type": "playlists", "id": "7"}`.
+- The check only validates. A change it makes to the entity is not written.
+- A throw that isn't a `JsonApiExceptionInterface` rolls back and answers `500`, as from
+  any other hook.
+- The check needs a transaction to roll back. A type that implements either interface on
+  a persister that doesn't implement `TransactionalDataPersisterInterface` fails
+  `cache:warmup`. An entity queued during a write that runs without a transaction, such as
+  a `GET` action, fails the request with a `\LogicException`.
+
+`ValidatesBeforeCommitInterface` is sugar over `haddowg\JsonApiBundle\Event\BeforeCommitEvent`,
+dispatched once for each entity to check with the entity, its type and a `HookContext`. A
+subscriber sees the entities a write changed whose type implements the interface, and
+every entity named or queued, whatever its type. A named or queued entity is checked as
+the type that serves its class, resolved as a polymorphic relationship's target is. A
+class that backs several types and can't be told apart by their resources' `getType()`
+fails with a `\LogicException` naming the class.
 
 ## Running code after the commit
 

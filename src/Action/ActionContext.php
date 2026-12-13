@@ -15,6 +15,7 @@ use haddowg\JsonApi\Response\SeeOtherResponse;
 use haddowg\JsonApi\Serializer\SerializerInterface;
 use haddowg\JsonApi\Server\ResolvingServerInterface;
 use haddowg\JsonApiBundle\DataPersister\AfterCommit;
+use haddowg\JsonApiBundle\DataPersister\BeforeCommitValidation;
 
 /**
  * The resolved context handed to an {@see ActionHandlerInterface::handle()}.
@@ -30,8 +31,9 @@ use haddowg\JsonApiBundle\DataPersister\AfterCommit;
  * so the handler returns a response in one call.
  *
  * {@see filtered()} hands a collection-scope action that takes its type's filters the
- * rows those filters select, and {@see afterCommit()} defers work until the action's
- * writes have committed.
+ * rows those filters select, {@see afterCommit()} defers work until the action's
+ * writes have committed, and {@see validateBeforeCommit()} checks an entity the action
+ * changed before they commit.
  */
 final readonly class ActionContext
 {
@@ -65,7 +67,24 @@ final readonly class ActionContext
         private QueryParameters $queryParameters,
         private ?\Closure $filtered = null,
         private ?AfterCommit $afterCommit = null,
+        private ?BeforeCommitValidation $beforeCommit = null,
     ) {}
+
+    /**
+     * Checks `$entity` before the action's transaction commits, through its type's
+     * {@see \haddowg\JsonApiBundle\Hook\ValidatesBeforeCommitInterface} and the
+     * {@see \haddowg\JsonApiBundle\Event\BeforeCommitEvent}, once the handler has returned.
+     * A failed check rolls back everything the action wrote. Only an action called with
+     * `POST`, `PATCH`, `PUT` or `DELETE` on a transactional persister has a transaction to
+     * roll back; from any other, a queued entity fails the request with a `\LogicException`.
+     *
+     * A context built by hand, as in a unit test of the handler, has no write to wait for,
+     * so the call does nothing.
+     */
+    public function validateBeforeCommit(object $entity): void
+    {
+        $this->beforeCommit?->queue($entity, $this->request);
+    }
 
     /**
      * Runs the callback once the action's transaction commits, after `AfterActionEvent`;
