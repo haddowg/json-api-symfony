@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.30.0](https://github.com/haddowg/json-api-symfony/compare/v2.29.0...v2.30.0) (2026-12-13)
+
+
+### Features
+
+* check entities against the whole request before it commits ([#485](https://github.com/haddowg/json-api-symfony/issues/485)) ([415f887](https://github.com/haddowg/json-api-symfony/commit/415f887f6416b8dec4c01c9c217fec07ae32b6df))
+
 ## [2.29.0](https://github.com/haddowg/json-api-symfony/compare/v2.28.0...v2.29.0) (2026-12-10)
 
 
