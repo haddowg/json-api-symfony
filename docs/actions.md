@@ -641,6 +641,7 @@ exposes both the resolved request state and pre-wired response factories:
 | `accepted($url, $job)` | an `AcceptedResponse` (`202`) — an async accept pointing at the poll URL, with the job as `data` when given (chain `->withRetryAfter()`) |
 | `seeOther($url, $expiresAt)` | a `SeeOtherResponse` (`303`): an async-completion redirect, or the URL a download action hands out, with an optional expiry |
 | `afterCommit($callback)` | nothing; runs `$callback` once the action's transaction commits (see [running code after the commit](#running-code-after-the-commit)) |
+| `validateBeforeCommit($entity)` | nothing; checks `$entity` before the action's transaction commits (see [checking before the commit](#checking-before-the-commit)) |
 
 `request()` is the request as the client sent it, so its body keeps each value as written,
 a whole number sent as `5.0` included. The typed, normalised values come from the hydrated
@@ -969,6 +970,34 @@ A collection action that works through many rows, like the
 [`archive` example above](#taking-the-types-filters), holds one transaction for all of
 them, along with the row locks it takes. Flushing each batch, as the example does, keeps
 memory down but commits nothing until the action returns.
+
+### Checking before the commit
+
+`$context->validateBeforeCommit($entity)` queues an entity for the
+[before-commit checks](lifecycle-hooks.md#checking-before-the-commit). The bundle doesn't
+know what a handler wrote, so a handler that changes an entity some rule covers queues it,
+or queues the parent whose rule the change can break:
+
+```php
+public function handle(ActionContext $context): NoContentResponse
+{
+    $entry = $context->entity();
+    \assert($entry instanceof PlaylistEntry);
+
+    $entry->featured = false;
+    $this->entityManager->flush();
+    $context->validateBeforeCommit($entry->playlist);
+
+    return $context->noContent();
+}
+```
+
+The checks run once the handler has returned and `AfterActionEvent` has run, before the
+transaction commits. A failed check rolls back everything the action wrote and answers
+with its errors. The entity isn't the document the action received, so each error loses
+its pointer and keeps `meta.resource`. Only an action with a transaction to roll back can
+queue one: from a `GET` action, or one whose persister can't transact, it fails the
+request with a `\LogicException`.
 
 ### Running code after the commit
 

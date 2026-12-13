@@ -43,6 +43,7 @@ use haddowg\JsonApiBundle\Action\ActionDescriptor;
 use haddowg\JsonApiBundle\Action\ActionRegistry;
 use haddowg\JsonApiBundle\Action\ActionScope;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterRegistry;
+use haddowg\JsonApiBundle\DataPersister\TransactionalDataPersisterInterface;
 use haddowg\JsonApiBundle\DataProvider\DataProviderRegistry;
 use haddowg\JsonApiBundle\DataProvider\KeysCursorSortsInterface;
 use haddowg\JsonApiBundle\DataProvider\PivotAwareProviderInterface;
@@ -50,6 +51,8 @@ use haddowg\JsonApiBundle\DataProvider\PivotFields;
 use haddowg\JsonApiBundle\DataProvider\PivotRowRelationRouter;
 use haddowg\JsonApiBundle\DataProvider\ReadsByForeignKeyInterface;
 use haddowg\JsonApiBundle\DataProvider\RelationCriteriaFactory;
+use haddowg\JsonApiBundle\Hook\NamesParentsToValidateInterface;
+use haddowg\JsonApiBundle\Hook\ValidatesBeforeCommitInterface;
 use haddowg\JsonApiBundle\OpenApi\Metadata\ActionMetadata;
 use haddowg\JsonApiBundle\OpenApi\Metadata\MetadataSource;
 use haddowg\JsonApiBundle\Operation\DocumentMetaResolver;
@@ -130,6 +133,10 @@ use Symfony\Component\HttpKernel\CacheWarmer\CacheWarmerInterface;
  *    takes a {@see SortByField} or a {@see KeysetSortInterface}, and on a provider that
  *    implements {@see KeysCursorSortsInterface} one it can order by. A sort family
  *    resolves its sorts per request, so it is checked then.
+ *  - **A before-commit check needs a transaction to roll back.** A type whose resource
+ *    implements {@see ValidatesBeforeCommitInterface} or {@see NamesParentsToValidateInterface}
+ *    must be written through a {@see TransactionalDataPersisterInterface}, or a failed
+ *    check would leave the write stored.
  *
  * Gating is on the per-type operation allow-list, so an embedded-only standalone
  * serializer (no operations) and a relationship-only target (served through its
@@ -178,6 +185,7 @@ final class ServableResourceWarmer implements CacheWarmerInterface
      * @throws \LogicException                 when a to-many's default read order names a sort it does not accept
      * @throws \LogicException                 when a relation drops the default of a filter its related type doesn't default, or can't drop
      * @throws \LogicException                 when a relation's foreign key holds no parent id, or its related type's provider can't read through one
+     * @throws \LogicException                 when a type checked before commit is written through a persister that can't transact
      */
     public function warmUp(string $cacheDir, ?string $buildDir = null): array
     {
@@ -198,6 +206,7 @@ final class ServableResourceWarmer implements CacheWarmerInterface
                 $this->guardDocumentMeta($serverName, $type);
                 $this->guardDeclaredMeta($serverName, $type);
                 $this->guardCursorSorts($serverName, $type);
+                $this->guardBeforeCommitTransaction($serverName, $type);
             }
 
             $this->guardRelatedEndpointTargets($serverName);
@@ -314,6 +323,32 @@ final class ServableResourceWarmer implements CacheWarmerInterface
                 }
             }
         }
+    }
+
+    /**
+     * Fails when a type checked before commit, or naming parents to check, is written
+     * through a persister that can't transact, so a failed check would have nothing to roll
+     * back. A type with no persister is never written directly, so it passes.
+     */
+    private function guardBeforeCommitTransaction(string $serverName, string $type): void
+    {
+        $resource = $this->typeMetadata->resourceFor($this->servers->get($serverName), $type);
+        if (!$resource instanceof ValidatesBeforeCommitInterface && !$resource instanceof NamesParentsToValidateInterface) {
+            return;
+        }
+
+        if (!$this->persisters->supportsType($type) || $this->persisters->forType($type) instanceof TransactionalDataPersisterInterface) {
+            return;
+        }
+
+        throw new \LogicException(\sprintf(
+            'The JSON:API type "%s" is checked before commit (%s implements %s), but its persister %s does not implement %s, so a failed check would have nothing to roll back. Back the type with a transactional persister.',
+            $type,
+            $resource::class,
+            $resource instanceof ValidatesBeforeCommitInterface ? 'ValidatesBeforeCommitInterface' : 'NamesParentsToValidateInterface',
+            $this->persisters->forType($type)::class,
+            TransactionalDataPersisterInterface::class,
+        ));
     }
 
     /**

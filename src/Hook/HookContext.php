@@ -7,6 +7,7 @@ namespace haddowg\JsonApiBundle\Hook;
 use haddowg\JsonApi\Request\JsonApiRequestInterface;
 use haddowg\JsonApi\Resource\Field\Mode;
 use haddowg\JsonApi\Resource\Field\RelationInterface;
+use haddowg\JsonApiBundle\DataPersister\BeforeCommitValidation;
 
 /**
  * The immutable context a per-type lifecycle hook
@@ -37,7 +38,25 @@ final readonly class HookContext
         public ?RelationInterface $relation = null,
         public ?object $linkage = null,
         public ?Mode $mode = null,
+        private ?BeforeCommitValidation $beforeCommit = null,
     ) {}
+
+    /**
+     * Checks `$entity` before the write commits, through its type's
+     * {@see ValidatesBeforeCommitInterface} and the
+     * {@see \haddowg\JsonApiBundle\Event\BeforeCommitEvent}, as it checks the entities the
+     * write changed. Call it from a before hook for an entity the write changes some other
+     * way; inside an Atomic Operations batch it is checked with the rest of the batch.
+     *
+     * A context built by hand, as in a unit test of a hook, has no write to wait for, so
+     * the call does nothing.
+     *
+     * @throws \LogicException when no write is running, as from an after hook
+     */
+    public function validateBeforeCommit(object $entity): void
+    {
+        $this->beforeCommit?->queue($entity, $this->request, $this->serverName);
+    }
 
     /**
      * The typed `meta` the write sent: its top-level `meta` and its resource object's

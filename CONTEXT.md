@@ -54,6 +54,9 @@ The transaction a single create, update, delete, relationship write, or action c
 A callable registered on the `AfterCommit` service that runs once the current write transaction commits, before the after hooks; a rollback drops it, an Atomic Operations batch holds it until the batch commits, and outside any write it runs at once.
 _Avoid_: post-commit hook (the deferred After* hooks of a batch)
 
+**Before-commit check**:
+A check of one entity against the state the whole request leaves behind, run once every write of a single write or an Atomic Operations batch has been applied and before its transaction commits, through `ValidatesBeforeCommitInterface` or a `BeforeCommitEvent` subscriber. It covers the entities a write changed whose type implements the interface, the parents a `NamesParentsToValidateInterface` child named, and the entities a hook or action queued; a failure rolls the request back.
+
 **Reference data layer**:
 The Doctrine ORM provider and persister the bundle ships as the default implementation for entity-mapped types.
 

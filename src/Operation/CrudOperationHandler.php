@@ -86,6 +86,7 @@ use haddowg\JsonApiBundle\Atomic\AtomicLoopBackend;
 use haddowg\JsonApiBundle\DataPersister\AcceptedForProcessing;
 use haddowg\JsonApiBundle\DataPersister\AfterCommit;
 use haddowg\JsonApiBundle\DataPersister\AsyncWriteNotAllowedInAtomicOperation;
+use haddowg\JsonApiBundle\DataPersister\BeforeCommitValidation;
 use haddowg\JsonApiBundle\DataPersister\BuildsPivotRowsInterface;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterInterface;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterRegistry;
@@ -140,6 +141,7 @@ use haddowg\JsonApiBundle\Hook\DeletesEntityInterface;
 use haddowg\JsonApiBundle\Hook\HookContext;
 use haddowg\JsonApiBundle\Hook\InstantiatesEntityInterface;
 use haddowg\JsonApiBundle\Hook\InstantiatesPivotInterface;
+use haddowg\JsonApiBundle\Hook\NamesParentsToValidateInterface;
 use haddowg\JsonApiBundle\Serializer\BatchedRelationshipCount;
 use haddowg\JsonApiBundle\Serializer\PivotLinkageParentSerializer;
 use haddowg\JsonApiBundle\Serializer\PivotMapBatch;
@@ -311,6 +313,8 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         private readonly bool $debug = false,
         // Checks each written value's JSON type when no validator is wired.
         private readonly WireTypeValidator $wireTypes = new WireTypeValidator(),
+        // Collects the entities each write checks before it commits.
+        private readonly ?BeforeCommitValidation $beforeCommit = null,
     ) {}
 
     public function handle(\haddowg\JsonApi\Operation\JsonApiOperationInterface $operation): DataResponse|RelatedResponse|IdentifierResponse|MetaResponse|NoContentResponse|AcceptedResponse|SeeOtherResponse|AtomicResultsResponse|ErrorResponse|RawResponse
@@ -564,6 +568,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             $this->afterCommit,
             $this->singletons,
             $this->debug ? $this->documentMeta : null,
+            $this->beforeCommit,
         );
 
         return (new AtomicLoop())->run($operation->descriptors(), $backend);
@@ -1895,7 +1900,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         // pass its entity-level constraints, and the update gate judges it too, so a caller
         // can't hand it to someone the gate would refuse them as. A violation or a refusal
         // rolls the change back, with anything a before hook flushed.
-        $parent = WriteTransaction::run($persister, $this->txContext, afterCommit: $this->afterCommit, write: $this->withForeignKeyTransactions($server, $persister, [$relation], function () use ($server, $persister, $type, $parent, $relation, $linkage, $mode, $request, $body): object {
+        $parent = WriteTransaction::run($persister, $this->txContext, afterCommit: $this->afterCommit, beforeCommit: $this->beforeCommit, write: $this->withForeignKeyTransactions($server, $persister, [$relation], function () use ($server, $persister, $type, $parent, $relation, $linkage, $mode, $request, $body): object {
             // The gate on the parent as stored runs before any related id is looked up, so a
             // refused caller learns nothing about which of them exist.
             $this->dispatch(new BeforeApplyRelationshipEvent($type, $request, $parent, $relation, $linkage, $mode, $this->serverName($request)));
@@ -1909,6 +1914,12 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
 
             $this->dispatch(new BeforeRelationshipMutateEvent($type, $request, $parent, $relation, $linkage, $mode, $this->serverName($request)));
 
+            // The parents the entity, and each member a to-many write adds or removes, name as
+            // they were, before the change applies.
+            $this->beforeCommit?->nameParentsOf($server, $type, $parent, $request);
+            $members = $this->changedMembers($server, $type, $parent, $relation, $scopedLinkage, $mode, $request);
+            $this->nameParentsOfMembers($server, $members, $request);
+
             // A relation that declares fillUsing() owns how it is written: run it, then
             // save the parent, rather than having the persister write its column.
             if (!$this->fillsThroughHook($relation)) {
@@ -1919,7 +1930,14 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             $this->validateEntity($server, $type, $parent, creating: false);
             $this->dispatch(new BeforeRelationshipCommitEvent($type, $request, $parent, $relation, $scopedLinkage, $mode, $this->serverName($request)));
 
-            return $this->fillsThroughHook($relation) ? $persister->update($type, $parent) : $parent;
+            $parent = $this->fillsThroughHook($relation) ? $persister->update($type, $parent) : $parent;
+            if (!$parent instanceof AcceptedForProcessing) {
+                $this->beforeCommit?->written($server, $type, $parent, $request);
+                $this->beforeCommit?->nameParentsOf($server, $type, $parent, $request);
+                $this->nameParentsOfMembers($server, $members, $request);
+            }
+
+            return $parent;
         }));
         if ($parent instanceof AcceptedForProcessing) {
             return $this->accepted($parent, $server);
@@ -2758,7 +2776,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
 
         // From the first association applied to the persister's write, everything runs in
         // one transaction, so a flush a before hook makes is undone when a later step throws.
-        $entity = WriteTransaction::run($persister, $this->txContext, afterCommit: $this->afterCommit, write: $this->withForeignKeyTransactions($server, $persister, \array_column($relationships, 'relation'), function () use ($server, $persister, $type, $entity, $relationships, $body, $request): object {
+        $entity = WriteTransaction::run($persister, $this->txContext, afterCommit: $this->afterCommit, beforeCommit: $this->beforeCommit, write: $this->withForeignKeyTransactions($server, $persister, \array_column($relationships, 'relation'), function () use ($server, $persister, $type, $entity, $relationships, $body, $request): object {
             return $this->createWrite($server, $persister, $type, $entity, $relationships, $body, $request);
         }));
         // The write may have changed whether a related row is readable.
@@ -2838,6 +2856,9 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         // hydrateRelationships() stays a no-op (no scalar-id assignment).
         // A foreign key holds the parent's id, which a new parent has only once it is
         // created, so those relations are written after it.
+        $members = $this->changedBodyMembers($server, $type, $entity, $relationships, $request, creating: true);
+        $this->nameParentsOfMembers($server, $members, $request);
+
         $deferred = \array_values(\array_filter($relationships, fn(array $relationship): bool => $this->readRouter?->readsByForeignKey($relationship['relation']) === true));
         $relationships = \array_values(\array_filter($relationships, fn(array $relationship): bool => $this->readRouter?->readsByForeignKey($relationship['relation']) !== true));
         $entity = $this->applyRelationships($server, $persister, $type, $entity, $relationships, $body, $request, creating: true);
@@ -2864,10 +2885,19 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         $this->dispatch(new BeforeCreateEvent($type, $request, $entity, $this->serverName($request)));
 
         $entity = $persister->create($type, $this->unionsForStorage($this->types->resourceFor($server, $type), $persister, $entity, $body, creating: true));
+        if ($entity instanceof AcceptedForProcessing) {
+            return $entity;
+        }
 
-        return $deferred === [] || $entity instanceof AcceptedForProcessing
-            ? $entity
-            : $this->applyRelationships($server, $persister, $type, $entity, $deferred, $body, $request, creating: true);
+        if ($deferred !== []) {
+            $entity = $this->applyRelationships($server, $persister, $type, $entity, $deferred, $body, $request, creating: true);
+        }
+
+        $this->beforeCommit?->written($server, $type, $entity, $request, creating: true, primary: true);
+        $this->beforeCommit?->nameParentsOf($server, $type, $entity, $request);
+        $this->nameParentsOfMembers($server, $members, $request);
+
+        return $entity;
     }
 
     private function update(UpdateResourceOperation $operation): DataResponse|AcceptedResponse|ErrorResponse
@@ -2892,7 +2922,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         // leaves nothing behind. The write's typed meta, validated after the update gate,
         // comes back for the hooks that run after it.
         $written = new WrittenMeta();
-        $entity = WriteTransaction::run($persister, $this->txContext, afterCommit: $this->afterCommit, write: $this->withForeignKeyTransactions($server, $persister, $this->types->relationsFor($server, $type), function () use ($server, $persister, $type, $entity, $body, $request, &$written): object {
+        $entity = WriteTransaction::run($persister, $this->txContext, afterCommit: $this->afterCommit, beforeCommit: $this->beforeCommit, write: $this->withForeignKeyTransactions($server, $persister, $this->types->relationsFor($server, $type), function () use ($server, $persister, $type, $entity, $body, $request, &$written): object {
             return $this->updateWrite($server, $persister, $type, $entity, $body, $request, $written);
         }));
         $request = $written->on($request);
@@ -2978,6 +3008,12 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         // from the hydrate body, so core's hydrateRelationships() stays a no-op.
         $relationships = $this->extractRelationships($server, $type, $body, creating: false);
 
+        // The parents the entity, and each member a to-many in the body adds or removes,
+        // name as they were.
+        $this->beforeCommit?->nameParentsOf($server, $type, $original, $request);
+        $members = $this->changedBodyMembers($server, $type, $entity, $relationships, $request, creating: false);
+        $this->nameParentsOfMembers($server, $members, $request);
+
         $entity = $this->applyRelationships($server, $persister, $type, $entity, $relationships, $body, $request, creating: false);
 
         // An `on()` attribute writes onto the target its relation's related endpoint
@@ -3007,7 +3043,15 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         $this->dispatch(new BeforeSaveEvent($type, $request, $entity, false, $this->serverName($request)));
         $this->dispatch(new BeforeUpdateEvent($type, $request, $entity, $original, $this->serverName($request)));
 
-        return $persister->update($type, $this->unionsForStorage($this->types->resourceFor($server, $type), $persister, $entity, $body, creating: false));
+        $entity = $persister->update($type, $this->unionsForStorage($this->types->resourceFor($server, $type), $persister, $entity, $body, creating: false));
+        if (!$entity instanceof AcceptedForProcessing) {
+            // A child moved from one parent to another names both.
+            $this->beforeCommit?->written($server, $type, $entity, $request, primary: true);
+            $this->beforeCommit?->nameParentsOf($server, $type, $entity, $request);
+            $this->nameParentsOfMembers($server, $members, $request);
+        }
+
+        return $entity;
     }
 
     /**
@@ -3440,6 +3484,117 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
     }
 
     /**
+     * The members each to-many relationship of a create or update body adds or removes,
+     * whose type names parents to check before commit.
+     *
+     * @param list<array{relation: RelationInterface, linkage: ToOneRelationship|ToManyRelationship}> $relationships
+     *
+     * @return list<array{0: string, 1: object}>
+     */
+    private function changedBodyMembers(Server $server, string $type, object $entity, array $relationships, JsonApiRequestInterface $request, bool $creating): array
+    {
+        $members = [];
+        foreach ($relationships as $relationship) {
+            \array_push($members, ...$this->changedMembers($server, $type, $entity, $relationship['relation'], $relationship['linkage'], Mode::Replace, $request, $creating));
+        }
+
+        return $members;
+    }
+
+    /**
+     * The members a to-many write on `$parent` adds or removes, as `[type, member]` pairs,
+     * when their type names parents to check before commit: the linked members an add adds
+     * or a remove removes, and of a replacement the members it adds and the current ones it
+     * drops. Nothing is read when no related type names parents. Only the changed members
+     * are loaded, in the order the linkage, then the current members, list them.
+     *
+     * @return list<array{0: string, 1: object}>
+     */
+    private function changedMembers(Server $server, string $type, object $parent, RelationInterface $relation, ToOneRelationship|ToManyRelationship $linkage, Mode $mode, JsonApiRequestInterface $request, bool $creating = false): array
+    {
+        if ($this->beforeCommit === null || !$linkage instanceof ToManyRelationship) {
+            return [];
+        }
+
+        $naming = \array_values(\array_filter(
+            $relation->relatedTypes(),
+            fn(string $relatedType): bool => $this->types->resourceFor($server, $relatedType) instanceof NamesParentsToValidateInterface,
+        ));
+        if ($naming === []) {
+            return [];
+        }
+
+        /** @var array<string, array{0: string, 1: string, 2: ?object}> $linked */
+        $linked = [];
+        foreach ($linkage->resourceIdentifiers as $identifier) {
+            if ($identifier->id !== null) {
+                $linked[$identifier->type . "\0" . $identifier->id] = [$identifier->type, $identifier->id, null];
+            }
+        }
+
+        $current = [];
+        if (!$creating) {
+            if ($this->readRouter?->readsByForeignKey($relation) === true) {
+                foreach ($this->foreignKeyMembers($server, $type, $parent, $relation, $request) as [$memberType, $id]) {
+                    $current[$memberType . "\0" . $id] = [$memberType, $id, null];
+                }
+            } else {
+                $value = $relation->readValue($parent, $request);
+                foreach (\is_iterable($value) ? $value : [] as $member) {
+                    $serializer = \is_object($member) ? $relation->resolveSerializer($member, $server) : null;
+                    if ($serializer === null || !\is_object($member)) {
+                        continue;
+                    }
+                    $memberType = $serializer->getType($member);
+                    $id = $serializer->getId($member);
+                    $current[$memberType . "\0" . $id] = [$memberType, $id, $member];
+                }
+            }
+        }
+
+        $changed = match ($mode) {
+            Mode::Add => \array_diff_key($linked, $current),
+            Mode::Remove => \array_intersect_key($current, $linked),
+            default => \array_diff_key($linked, $current) + \array_diff_key($current, $linked),
+        };
+
+        $toLoad = [];
+        foreach ($changed as [$memberType, $id, $member]) {
+            if ($member === null && \in_array($memberType, $naming, true)) {
+                $toLoad[$memberType][] = $id;
+            }
+        }
+
+        $loaded = [];
+        foreach ($toLoad as $memberType => $ids) {
+            $serializer = $server->serializerFor($memberType);
+            foreach ($this->rowsById($memberType, $ids, $request) as $row) {
+                $loaded[$memberType . "\0" . $serializer->getId($row)] = $row;
+            }
+        }
+
+        $members = [];
+        foreach ($changed as $key => [$memberType, , $member]) {
+            $member ??= $loaded[$key] ?? null;
+            if ($member !== null && \in_array($memberType, $naming, true)) {
+                $members[] = [$memberType, $member];
+            }
+        }
+
+        return $members;
+    }
+
+    /**
+     * @param list<array{0: string, 1: object}> $members
+     */
+    private function nameParentsOfMembers(Server $server, array $members, JsonApiRequestInterface $request): void
+    {
+        foreach ($members as [$memberType, $member]) {
+            $this->beforeCommit?->nameParentsOf($server, $memberType, $member, $request);
+        }
+    }
+
+    /**
      * `$write` run inside a transaction on the persister of each related type a relation
      * among `$relations` writes through its foreign key, when that isn't `$persister`, so
      * the rows it writes commit or roll back with the parent's write.
@@ -3845,17 +4000,22 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         // the delete, in one transaction: a write the gate made is undone when the delete fails.
         $persister = $this->persisters->forType($type);
         $deletes = $this->types->resourceFor($server, $type);
-        WriteTransaction::run($persister, $this->txContext, afterCommit: $this->afterCommit, write: function () use ($type, &$request, $entity, $persister, $deletes, $validatesMeta): void {
+        WriteTransaction::run($persister, $this->txContext, afterCommit: $this->afterCommit, beforeCommit: $this->beforeCommit, write: function () use ($server, $type, &$request, $entity, $persister, $deletes, $validatesMeta): void {
             $event = new BeforeDeleteEvent($type, $request, $entity, $this->serverName($request), $validatesMeta);
             $this->dispatch($event);
             $event->validateMeta();
             $request = $event->request;
 
+            // The parents are named while the entity is still loaded.
+            $this->beforeCommit?->nameParentsOf($server, $type, $entity, $request);
+
             if ($deletes instanceof DeletesEntityInterface) {
-                $deletes->delete($entity, new HookContext($request, $this->serverName($request), $type));
+                $deletes->delete($entity, new HookContext($request, $this->serverName($request), $type, beforeCommit: $this->beforeCommit));
             } else {
                 $persister->delete($type, $entity);
             }
+
+            $this->beforeCommit?->deleted($entity);
         });
 
         // A type that declares a meta-only 200 and its members answers with them, else 204.

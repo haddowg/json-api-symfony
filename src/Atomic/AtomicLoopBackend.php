@@ -35,6 +35,7 @@ use haddowg\JsonApi\Scope\ScopeEnforcer;
 use haddowg\JsonApi\Serializer\UriTypeAwareInterface;
 use haddowg\JsonApi\Server\Server;
 use haddowg\JsonApiBundle\DataPersister\AfterCommit;
+use haddowg\JsonApiBundle\DataPersister\BeforeCommitValidation;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterRegistry;
 use haddowg\JsonApiBundle\DataPersister\TransactionalDataPersisterInterface;
 use haddowg\JsonApiBundle\DataPersister\WriteTransactionContext;
@@ -68,7 +69,9 @@ use Symfony\Component\Routing\RouterInterface;
  * shared {@see WriteTransactionContext}. The whole batch runs inside one transaction
  * opened on every participating persister, committed together on success or rolled
  * back together on the first failure. It also holds one {@see AfterCommit} scope, so the
- * callbacks the operations register run once the batch commits and not before.
+ * callbacks the operations register run once the batch commits and not before, and one
+ * {@see BeforeCommitValidation} scope, whose checks run across the whole batch at the
+ * start of {@see commit()}, before any persister commits.
  *
  * **Decoration is batch-scoped.** A handler decorator therefore wraps the batch as a
  * whole (it sees the single {@see \haddowg\JsonApi\Operation\AtomicOperationsOperation}),
@@ -119,6 +122,11 @@ final class AtomicLoopBackend implements AtomicLoopBackendInterface
      * Whether the batch's {@see AfterCommit} scope is open, so it is closed exactly once.
      */
     private bool $scoped = false;
+
+    /**
+     * Whether the batch's {@see BeforeCommitValidation} scope is open, so it is closed exactly once.
+     */
+    private bool $validates = false;
 
     private readonly LoggerInterface $logger;
 
@@ -171,6 +179,8 @@ final class AtomicLoopBackend implements AtomicLoopBackendInterface
         ?SingletonIdResolver $singletons = null,
         // Set in debug mode only: checks each result's meta against its declaration.
         private readonly ?DocumentMetaResolver $documentMeta = null,
+        // Collects the entities the batch checks before it commits.
+        private readonly ?BeforeCommitValidation $beforeCommit = null,
     ) {
         $this->logger = $logger ?? new NullLogger();
         $this->singletons = $singletons ?? new SingletonIdResolver();
@@ -226,6 +236,10 @@ final class AtomicLoopBackend implements AtomicLoopBackendInterface
         // nothing registered during the batch runs before the batch commits.
         $this->afterCommit?->open();
         $this->scoped = $this->afterCommit !== null;
+
+        // Each operation's own scope nests inside it too, so the checks wait for the batch.
+        $this->beforeCommit?->open($this->request, $this->server, batch: true);
+        $this->validates = $this->beforeCommit !== null;
     }
 
     public function executeOne(OperationDescriptor $op, LocalIdRegistry $lids): AtomicResult
@@ -271,6 +285,7 @@ final class AtomicLoopBackend implements AtomicLoopBackendInterface
         // CRUD arms IN-PROCESS (handle(), never Server::dispatch — serving already fired
         // once for the batch).
         $operation = WireNumbers::operation($this->buildOperation($op->opCode, $target, $data, $op->index, $op->meta), $this->server, atomic: true);
+        $this->beforeCommit?->atOperation($op->index, $op->opCode === AtomicOperationCode::Add && !$target->hasRelationship() && \is_array($data) && \is_string($data['lid'] ?? null) ? $data['lid'] : null);
         $response = $this->handler->handle($operation);
 
         // A sub-operation that resolved to a 404/400 (a missing update/delete target, an
@@ -299,6 +314,12 @@ final class AtomicLoopBackend implements AtomicLoopBackendInterface
 
     public function commit(): void
     {
+        // Every operation has run: check what the batch changed before anything commits. A
+        // failure leaves the transactions open for the loop's rollback().
+        if ($this->validates) {
+            $this->beforeCommit?->validate();
+        }
+
         // Commit each participating persister in turn. With a SINGLE persister (the default
         // — one shared Doctrine EntityManager, or the in-memory store) this is genuinely
         // atomic. With MULTIPLE distinct persisters there is no two-phase commit across
@@ -323,6 +344,11 @@ final class AtomicLoopBackend implements AtomicLoopBackendInterface
             }
 
             throw $throwable;
+        }
+
+        if ($this->validates) {
+            $this->validates = false;
+            $this->beforeCommit?->close();
         }
 
         // The data is durable: run the callbacks the batch's writes registered, then
@@ -372,6 +398,11 @@ final class AtomicLoopBackend implements AtomicLoopBackendInterface
         if ($this->scoped) {
             $this->scoped = false;
             $this->afterCommit?->discard();
+        }
+
+        if ($this->validates) {
+            $this->validates = false;
+            $this->beforeCommit?->close();
         }
     }
 

@@ -180,6 +180,7 @@ return static function (ContainerConfigurator $container): void {
         ->arg('$filterValues', \Symfony\Component\DependencyInjection\Loader\Configurator\service(FilterValueValidator::class)->nullOnInvalid())
         ->arg('$txContext', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\WriteTransactionContext::class))
         ->arg('$afterCommit', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\AfterCommit::class))
+        ->arg('$beforeCommit', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\BeforeCommitValidation::class))
         ->arg('$requestMeta', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\Operation\RequestMetaResolver::class))
         // Narrows the rows an action filter's in-memory walk reaches through a relation to
         // those the related type's provider admits.
@@ -281,7 +282,9 @@ return static function (ContainerConfigurator $container): void {
         // operation's Server so pivot meta renders in the server's zone.
         ->arg('$outputTimezone', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\Serializer\RequestScopedOutputTimezone::class))
         // Runs the callbacks registered during a write once it commits.
-        ->arg('$afterCommit', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\AfterCommit::class));
+        ->arg('$afterCommit', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\AfterCommit::class))
+        // Checks the entities each write collected before it commits.
+        ->arg('$beforeCommit', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\BeforeCommitValidation::class));
 
     // The per-request write-transaction context + post-commit-hook queue the Atomic
     // Operations executor drives (the next slice). It is DORMANT on the single-op
@@ -295,6 +298,14 @@ return static function (ContainerConfigurator $container): void {
     // and a callback that throws is logged. Reset between requests (kernel.reset).
     $services->set(\haddowg\JsonApiBundle\DataPersister\AfterCommit::class)
         ->arg('$logger', \Symfony\Component\DependencyInjection\Loader\Configurator\service('logger')->nullOnInvalid());
+
+    // The entities each write checks before it commits, collected per request and reset
+    // between requests (kernel.reset). It flushes the default EntityManager first when
+    // Doctrine holds a transaction open, so the checks read what the write left pending.
+    $services->set(\haddowg\JsonApiBundle\DataPersister\BeforeCommitValidation::class)
+        ->arg('$dispatcher', \Symfony\Component\DependencyInjection\Loader\Configurator\service('event_dispatcher')->nullOnInvalid())
+        ->arg('$entityClassByType', '%haddowg_json_api.entity_class_by_type%')
+        ->arg('$entityManager', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\Doctrine\ORM\EntityManagerInterface::class)->nullOnInvalid());
 
     // The ?withCount count seam: a stable per-request holder
     // threaded into the memoized Server (in loadExtension) and a batcher that fills
