@@ -122,6 +122,26 @@ abstract class IdentifiedMorphToConformanceTestCase extends JsonApiFunctionalTes
 
     #[Test]
     #[Group('spec:fetching-includes')]
+    public function theRelatedEndpointHoldsTheTargetToItsOwnTypesSafeguards(): void
+    {
+        // Advertisers exclude `region` from their own includes, and agencies cap the depth at one.
+        $this->assertRefused('/campaigns/1/target?include=region', 'INCLUSION_NOT_ALLOWED');
+        $this->assertRefused('/campaigns/6/target?include=client.region', 'INCLUSION_DEPTH_EXCEEDED');
+
+        self::assertSame(['regions:2'], $this->included($this->document('/campaigns/6/target?include=region')));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function aSegmentAnyTargetTypeForbidsIsRefusedWhereOnlyTheAllowingTypeIsReached(): void
+    {
+        // Advertisers forbid including `home` and agencies allow it. Campaign 2 targets an agency.
+        $this->assertRefused('/campaigns/2?include=target.home', 'INCLUSION_NOT_ALLOWED');
+        $this->assertRefused('/campaigns/2/target?include=home', 'INCLUSION_NOT_ALLOWED');
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
     public function aNestedIncludeNoTargetTypeDeclaresIsStillUnrecognized(): void
     {
         foreach (['/campaigns?include=target.nothing', '/campaigns/1/target?include=nothing'] as $path) {
@@ -253,6 +273,13 @@ abstract class IdentifiedMorphToConformanceTestCase extends JsonApiFunctionalTes
         \sort($members);
 
         return $members;
+    }
+
+    protected function assertRefused(string $path, string $code): void
+    {
+        $response = $this->handle($path);
+        self::assertSame(Response::HTTP_BAD_REQUEST, $response->getStatusCode(), $path . ': ' . $response->getContent());
+        self::assertSame($code, $this->at($this->decode($response), 'errors', 0, 'code'), $path);
     }
 
     /**

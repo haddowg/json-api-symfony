@@ -1968,10 +1968,14 @@ that doesn't come back renders as `data: null` and stays out of `included`. Incl
 beneath the target, such as `target.region`, follow the usual walk. A nested include only
 some of the types declare, such as `target.client` when only agencies have a `client`,
 loads for the targets whose type declares it, and the others render without it.
-`GET /campaigns/{id}/target?include=client` answers the same way whichever type the target
-has, since a target of a relation over several types renders as a member of their union:
-the include paths it takes follow the relation, not the target type's own allowed and
-excluded include paths or maximum depth.
+`GET /campaigns/{id}/target?include=client` recognises `client` whichever type the target
+has, since a target of a relation over several types renders as a member of their union.
+The target is still held to its own type's allowed and excluded include paths and maximum
+include depth, as at `GET /advertisers/{id}`. A segment any of the types declares
+`cannotBeIncluded()` is refused below the relation, even where only a type that allows it
+is reached, and a page that may mix types, such as a `MorphToMany`'s related endpoint,
+applies every type's safeguards: each type's allowed and excluded paths judge the paths it
+can serve, and the smallest of the types' depth caps holds.
 `GET /campaigns/{id}/target` loads the one target and renders `data: null` when it is
 hidden or missing. A stored type the relation doesn't declare throws a `\LogicException`,
 which renders as a `500`.

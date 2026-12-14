@@ -31,6 +31,12 @@ class AgencyResource extends AbstractResource
             BelongsTo::make('region', 'regions'),
             // Advertisers declare no `client`, so `target.client` reaches agencies only.
             BelongsTo::make('client', 'advertisers'),
+            BelongsTo::make('home', 'regions')->storedAs('region'),
         ];
+    }
+
+    public function maxIncludeDepth(): int
+    {
+        return 1;
     }
 }

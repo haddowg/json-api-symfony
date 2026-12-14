@@ -29,6 +29,17 @@ class AdvertiserResource extends AbstractResource
             Id::make(),
             Str::make('name'),
             BelongsTo::make('region', 'regions'),
+            // Agencies let `home` be included, so a nested `target.home` is refused either way.
+            BelongsTo::make('home', 'regions')->storedAs('region')->cannotBeIncluded(),
         ];
+    }
+
+    /**
+     * Refused on an advertiser's own endpoints, and on `/campaigns/{id}/target` when the
+     * target is an advertiser.
+     */
+    public function getExcludedIncludePaths(): array
+    {
+        return ['region'];
     }
 }
