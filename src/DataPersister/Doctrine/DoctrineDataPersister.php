@@ -23,6 +23,7 @@ use haddowg\JsonApi\Resource\Field\AbstractFieldValue;
 use haddowg\JsonApi\Resource\Field\BelongsToMany;
 use haddowg\JsonApi\Resource\Field\FieldInterface;
 use haddowg\JsonApi\Resource\Field\ForeignKey;
+use haddowg\JsonApi\Resource\Field\HookedRelationInterface;
 use haddowg\JsonApi\Resource\Field\Mode;
 use haddowg\JsonApi\Resource\Field\MorphColumns;
 use haddowg\JsonApi\Resource\Field\MorphTo;
@@ -585,11 +586,14 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
      * without the parent its NOT NULL foreign key requires, as
      * {@see refuseOrphaningRequiredMembers()} decides from the mapping: an inverse,
      * non-pivot to-many with no `orphanRemoval` whose owning side has a non-nullable join
-     * column.
+     * column. A relation this persister never writes through that check, an identified
+     * `MorphToMany` or one with a `fillUsing()` hook, can't be refused.
      */
     public function canRefuseDetachment(string $type, RelationInterface $relation): bool
     {
-        if (!$relation->isToMany() || ($this->pivotAssociations?->isPivotRelation($relation) ?? false)) {
+        if (!$relation->isToMany() || ($this->pivotAssociations?->isPivotRelation($relation) ?? false)
+            || ($relation instanceof MorphToMany && $relation->storesIdentifiers())
+            || ($relation instanceof HookedRelationInterface && $relation->fillsValue())) {
             return false;
         }
 
