@@ -90,6 +90,7 @@ use haddowg\JsonApiBundle\DataPersister\BeforeCommitValidation;
 use haddowg\JsonApiBundle\DataPersister\BuildsPivotRowsInterface;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterInterface;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterRegistry;
+use haddowg\JsonApiBundle\DataPersister\DefersRelationshipWritesInterface;
 use haddowg\JsonApiBundle\DataPersister\LinkRowPivots;
 use haddowg\JsonApiBundle\DataPersister\PositionTargets;
 use haddowg\JsonApiBundle\DataPersister\ReportsMovedMembersInterface;
@@ -1932,16 +1933,23 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             $this->nameParentsOfMembers($server, $members, $request);
 
             // A relation that declares fillUsing() owns how it is written: run it, then
-            // save the parent, rather than having the persister write its column.
+            // save the parent, rather than having the persister write its column. A persister
+            // that defers relationship writes holds the change in memory until the
+            // BeforeRelationshipCommit subscribers have run.
+            $defers = $persister instanceof DefersRelationshipWritesInterface;
             if (!$this->fillsThroughHook($relation)) {
-                $parent = $this->mutateMembers($server, $persister, $type, $parent, $relation, $scopedLinkage, $mode, $request, flush: true);
+                $parent = $this->mutateMembers($server, $persister, $type, $parent, $relation, $scopedLinkage, $mode, $request, flush: !$defers);
             } else {
                 $parent = $this->fillRelationship($server, $persister, $relation, $parent, $scopedLinkage, $mode, $request, endpoint: true);
             }
             $this->validateEntity($server, $type, $parent, creating: false);
             $this->dispatch(new BeforeRelationshipCommitEvent($type, $request, $parent, $relation, $scopedLinkage, $mode, $this->serverName($request)));
 
-            $parent = $this->fillsThroughHook($relation) ? $persister->update($type, $parent) : $parent;
+            if ($this->fillsThroughHook($relation)) {
+                $parent = $persister->update($type, $parent);
+            } elseif ($persister instanceof DefersRelationshipWritesInterface) {
+                $persister->writeDeferred();
+            }
             if (!$parent instanceof AcceptedForProcessing) {
                 $this->beforeCommit?->written($server, $type, $parent, $request);
                 $this->beforeCommit?->nameParentsOf($server, $type, $parent, $request);
@@ -2905,6 +2913,9 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
 
         if ($deferred !== []) {
             $entity = $this->applyRelationships($server, $persister, $type, $entity, $deferred, $body, $request, creating: true);
+            if ($persister instanceof DefersRelationshipWritesInterface) {
+                $persister->writeDeferred();
+            }
         }
 
         $this->beforeCommit?->written($server, $type, $entity, $request, creating: true, primary: true);
@@ -3356,13 +3367,15 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         JsonApiRequestInterface $request,
         bool $flush,
     ): object {
-        // A foreign key is written on the related rows by their own persister.
+        // A foreign key is written on the related rows by their own persister. It waits for
+        // the parent's write only when that persister is the parent's, whose write flushes it.
         if ($this->readRouter?->readsByForeignKey($relation) === true) {
             $plan = $this->foreignKeyPlan($server, $type, $entity, $relation, $linkage, $mode, $request);
+            $flush = $flush || $plan['writer'] !== $persister || !$persister instanceof DefersRelationshipWritesInterface;
             if ($plan['writer'] instanceof WritesPolymorphicForeignKeysInterface && $plan['foreignKey']->morphColumns() !== null) {
-                $plan['writer']->writePolymorphicForeignKey($relation->relatedTypes()[0], $plan['foreignKey'], $type, $plan['parentKey'], $plan['attach'], $plan['detach']);
+                $plan['writer']->writePolymorphicForeignKey($relation->relatedTypes()[0], $plan['foreignKey'], $type, $plan['parentKey'], $plan['attach'], $plan['detach'], $flush);
             } else {
-                $plan['writer']->writeForeignKey($relation->relatedTypes()[0], $plan['foreignKey'], $entity, $plan['parentKey'], $plan['attach'], $plan['detach']);
+                $plan['writer']->writeForeignKey($relation->relatedTypes()[0], $plan['foreignKey'], $entity, $plan['parentKey'], $plan['attach'], $plan['detach'], $flush);
             }
 
             return $entity;

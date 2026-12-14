@@ -265,6 +265,14 @@ Optional interfaces extend a persister:
   [doctrine](doctrine.md#what-a-rollback-leaves-managed)). A persister that has to queue
   work only once the write is durable registers it on
   [`AfterCommit`](lifecycle-hooks.md#running-code-after-the-commit).
+- [`DefersRelationshipWritesInterface`](../src/DataPersister/DefersRelationshipWritesInterface.php)
+  (`writeDeferred()`) keeps the relationship writes it is handed with `$flush = false` in
+  memory until the write's before hooks have run (see
+  [lifecycle hooks](lifecycle-hooks.md#relationship-writes-reach-the-database-after-the-before-hooks)).
+  The relationship endpoints then hand it `$flush = false` too and call `writeDeferred()`
+  after `BeforeRelationshipCommit`; a create or update writes what is held in its own
+  `create()` or `update()`. Both shipped persisters implement it. Without it, the
+  relationship endpoints hand the persister `$flush = true`.
 - [`WritesForeignKeysInterface`](../src/DataPersister/WritesForeignKeysInterface.php)
   (`writeForeignKey()`, `requiresForeignKey()`) writes the foreign key a relation declared
   with one reads through, on the rows of the related type it serves: the handler hands it

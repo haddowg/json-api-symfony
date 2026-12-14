@@ -602,21 +602,24 @@ relation's default read order, ascending, unless it declares a
 it; the OpenAPI document lists that sort.
 
 A position column is normally unique per owner, so writing positions in place would
-collide with rows that haven't moved yet. The Doctrine persister writes them in passes,
-flushing after each inside the write's transaction: the removed members go and any new
-member is written at a temporary position past every one in use, then each member that
-moves takes a temporary position, then everything takes its final one. A parent being
-created holds no positions yet, so it takes them in one write. A unique key over the
-owner and the position is safe.
+collide with rows that haven't moved yet. The Doctrine persister sets every member's final
+position on the models when the write applies, so the before hooks see the new order, and
+writes nothing until those hooks have run. Then it writes in passes, flushing after each
+inside the write's transaction: the removed members go and any new member is written at a
+position parked past every one in use, then each member that moves takes a temporary
+position, then everything takes its final one. A parent being created holds no positions
+yet, so it takes them in one write. A unique key over the owner and the position is safe.
 
 A `MorphToMany` declared with `identifiedByRows()` and no `fillUsing()` takes its
-positions from the plan core computes for every write: the persister deletes the removed rows, moves the rows
-that change to temporary positions, updates the kept rows, then inserts the new rows
-already at their final positions, flushing after each pass. Since no row is ever written
-without its position, the position column can be `NOT NULL`. A `MorphToMany` whose `fillUsing()` hook writes it,
-read through an `identifiedBy()` closure or declared with `identifiedByRows()`, has its
-rows decided by the hook, and the bundle writes their positions afterwards in the passes
-above, a new row starting at a temporary position. The in-memory provider
+positions from the plan core computes for every write. When the write applies, the
+persister removes the rows that go, sets the kept rows' final positions and pivot values,
+and adds the new rows, all in memory. After the before hooks it writes the same passes: the
+deletes and the new rows parked past every position in use, then the rows that move at
+their temporary positions, then every row at its final one. Since no row is ever written
+without a position, the position column can be `NOT NULL`. A `MorphToMany` whose
+`fillUsing()` hook writes it, read through an `identifiedBy()` closure or declared with
+`identifiedByRows()`, has its rows decided by the hook, and the bundle sets their positions
+afterwards and writes them in the same passes. The in-memory provider
 writes a `hasMany`'s positions onto its members; it holds no pivot rows, so a positioned
 `belongsToMany` is Doctrine-only, and the warm-up refuses one whose related type the
 in-memory provider serves. A custom persister writes positions by implementing
@@ -2168,8 +2171,9 @@ Without `fillUsing()`, core plans every write as a `LinkRowWritePlan` and the pe
 applies it: the rows to
 delete, then the rows that move to a temporary position, then the updated rows, then a
 new `through()` entity for each added member, its owner set through the association and
-each value converted to its column's form. Doctrine flushes after each pass inside the
-write's transaction. A replace keeps the members the scope hides, after the members the
+each value converted to its column's form. Doctrine applies the plan to the parent's
+collection when the write applies, and flushes the passes, one after another inside the
+write's transaction, only once the before hooks have run. A replace keeps the members the scope hides, after the members the
 client sent, in their current order. As on every relation, each member a write names is
 checked against its type's provider first. A custom persister applies plans by implementing
 `WritesLinkRowsInterface`, and a custom provider serves the key read by implementing
@@ -2200,8 +2204,8 @@ of a scoped type still run over the declared rows. The hook changes the parent's
 collection of rows without flushing it, so a before-update hook can compare a Doctrine
 `PersistentCollection`'s `getSnapshot()` with its current members to see which rows the
 write adds and removes. Pivot values and positions are written onto the rows the hook
-leaves, as for a relation read through an `identifiedBy()` closure, and writing positions
-flushes its passes before the before-update hooks run.
+leaves, as for a relation read through an `identifiedBy()` closure, and the positions
+reach the database only after the before-update hooks have run.
 
 #### Pivot fields on a `MorphToMany`'s link rows
 

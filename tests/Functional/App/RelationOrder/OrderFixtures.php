@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace haddowg\JsonApiBundle\Tests\Functional\App\RelationOrder;
 
+use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Tools\SchemaTool;
 use haddowg\JsonApiBundle\DataPersister\InMemoryDataPersister;
 use haddowg\JsonApiBundle\DataProvider\InMemoryDataProvider;
 
@@ -91,6 +93,40 @@ final class OrderFixtures
         }
 
         return ['shelves' => \array_values($shelves), 'books' => \array_values($books), 'picks' => $picks, 'magazines' => $magazines];
+    }
+
+    /**
+     * Creates the schema and stores the graph through Doctrine, one flush per row so each
+     * generated id is the fixture's.
+     */
+    public static function seed(EntityManagerInterface $entityManager): void
+    {
+        (new SchemaTool($entityManager))->createSchema($entityManager->getMetadataFactory()->getAllMetadata());
+
+        // One flush per row keeps each generated id the fixture's.
+        $shelves = [];
+        foreach (self::SHELVES as $id => $name) {
+            $entityManager->persist($shelves[$id] = new OrderShelf(name: $name));
+            $entityManager->flush();
+        }
+        $books = [];
+        foreach (self::BOOKS as $id => [$title, $year, $shelf, $position]) {
+            $entityManager->persist($books[$id] = new OrderBook(title: $title, year: $year, shelf: $shelves[$shelf], position: $position));
+            $entityManager->flush();
+        }
+        foreach (self::PICKS as $position => [$shelf, $book, $rank]) {
+            $entityManager->persist(new OrderPick(shelf: $shelves[$shelf], book: $books[$book] ?? throw new \LogicException('No book ' . $book), rank: $rank, position: $position));
+            $entityManager->flush();
+        }
+        foreach (self::MAGAZINES as $title) {
+            $entityManager->persist(new OrderMagazine(title: $title));
+            $entityManager->flush();
+        }
+        foreach (self::ITEMS as $position => [$shelf, $itemType, $itemId, $rank, $note]) {
+            $entityManager->persist(new OrderShelfItem(shelf: $shelves[$shelf], itemType: $itemType, itemId: $itemId, rank: $rank, note: $note, position: $position));
+            $entityManager->flush();
+        }
+        $entityManager->clear();
     }
 
     public function provider(string $type): InMemoryDataProvider

@@ -77,6 +77,7 @@ abstract class AbstractOrderKernel extends Kernel
         $container->extension('json_api', [
             'base_uri' => 'https://example.test',
             'version' => '1.1',
+            'atomic_operations' => ['enabled' => true],
         ]);
 
         $services = $container->services()
@@ -85,6 +86,7 @@ abstract class AbstractOrderKernel extends Kernel
             ->autoconfigure();
 
         $services->set('logger', CollectingLogger::class)->public();
+        $services->set(OrderWriteWatcher::class);
 
         $services->set($this->shelfResource());
         $services->set(OrderBookResource::class);

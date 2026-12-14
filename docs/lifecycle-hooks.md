@@ -158,6 +158,30 @@ action's `requestMeta()` is, and `->resource` is empty for a write whose type de
 `resourceMeta()` for it. The `meta` and `data.meta` as sent stay on the request's parsed
 body.
 
+## Relationship writes reach the database after the before hooks
+
+A write applies its relationships to the models before the before hooks run, so a
+`BeforeSave`, `BeforeCreate`, `BeforeUpdate` or `BeforeRelationshipCommit` hook sees the
+new members. Hooks run before any relationship write reaches the database. On Doctrine the
+rows a write adds, removes or moves change in the parent's collections and the unit of
+work, and nothing is flushed, so a hook can compare a `PersistentCollection`'s
+`getSnapshot()` with its current members, or read a row's original data, to see what the
+write changes. A query the hook runs against the database reads the rows as they were.
+
+The writes go out after the last before hook: in the persister's `update()` or `create()`,
+or after `BeforeRelationshipCommit` on the relationship endpoints, inside the write's
+transaction and before the [before-commit checks](#checking-before-the-commit). Positions
+are written in passes that keep a unique owner and position key, as
+[positioned relations](relationships.md#members-kept-in-position-order-positionedby)
+describe. In an [Atomic Operations](atomic-operations.md) batch each operation writes its
+own before the next starts, so a later operation reads what an earlier one wrote.
+
+A hook that flushes the `EntityManager` itself writes the pending changes in that flush,
+with no passes. Leave the flush to the persister when the write moves positioned members.
+A custom persister takes part by implementing `DefersRelationshipWritesInterface`; one that
+doesn't is handed `$flush = true` on the relationship endpoints and writes the change as it
+applies it.
+
 ## Two semantics: *before* aborts, *after* replaces
 
 - A **before** hook (`serving`, `BeforeSave`, `BeforeCreate`, `BeforeUpdate`,

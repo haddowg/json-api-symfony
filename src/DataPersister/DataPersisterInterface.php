@@ -93,7 +93,10 @@ interface DataPersisterInterface
      * but a whole-resource write that embeds relationships in `data.relationships` applies each
      * relationship with `$flush = false` and lets the
      * subsequent {@see create()}/{@see update()} own the single commit — so a
-     * not-yet-persisted create target is never flushed mid-association.
+     * not-yet-persisted create target is never flushed mid-association. A persister that
+     * implements {@see DefersRelationshipWritesInterface} is handed `$flush = false` on the
+     * relationship endpoints too, and writes the change in its
+     * {@see DefersRelationshipWritesInterface::writeDeferred()}.
      *
      * @param ToOneRelationship|ToManyRelationship $linkage the parsed relationship-endpoint linkage
      */

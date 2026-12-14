@@ -47,8 +47,16 @@ use haddowg\JsonApiBundle\Validation\RelationshipTypeUnacceptable;
  *
  * @template-covariant TModel of object = object
  */
-final class InMemoryDataPersister implements DataPersisterInterface, DeclaresWriteRefusalsInterface, TransactionalDataPersisterInterface, WritesLinkRowsInterface, WritesPositionsInterface, WritesPolymorphicForeignKeysInterface
+final class InMemoryDataPersister implements DataPersisterInterface, DeclaresWriteRefusalsInterface, DefersRelationshipWritesInterface, TransactionalDataPersisterInterface, WritesLinkRowsInterface, WritesPositionsInterface, WritesPolymorphicForeignKeysInterface
 {
+    /**
+     * The parents a relationship write changed with `$flush = false`, saved by
+     * {@see writeDeferred()}, keyed by object id.
+     *
+     * @var array<int, object>
+     */
+    private array $held = [];
+
     /**
      * @param InMemoryStore<TModel>                    $store           the store shared with the read provider
      * @param \Closure(): TModel                       $factory         builds a fresh, unpopulated instance for create
@@ -61,6 +69,31 @@ final class InMemoryDataPersister implements DataPersisterInterface, DeclaresWri
         private readonly \Closure $factory,
         private readonly ?\Closure $relatedResolver = null,
     ) {}
+
+    /**
+     * Saves the parents the relationship writes since the last write changed. The store
+     * keeps no unique position key, so the rows already hold their final positions.
+     */
+    public function writeDeferred(): void
+    {
+        $held = $this->held;
+        $this->held = [];
+        foreach ($held as $parent) {
+            $this->store->save($parent);
+        }
+    }
+
+    private function hold(object $parent, bool $flush): void
+    {
+        if ($flush) {
+            $this->writeDeferred();
+            $this->store->save($parent);
+
+            return;
+        }
+
+        $this->held[\spl_object_id($parent)] = $parent;
+    }
 
     public function supports(string $type): bool
     {
@@ -109,6 +142,7 @@ final class InMemoryDataPersister implements DataPersisterInterface, DeclaresWri
      */
     public function rollback(): void
     {
+        $this->held = [];
         $this->store->restore();
     }
 
@@ -127,6 +161,7 @@ final class InMemoryDataPersister implements DataPersisterInterface, DeclaresWri
             throw new ClientGeneratedIdAlreadyExists($id);
         }
 
+        $this->writeDeferred();
         $this->store->save($entity);
 
         return $entity;
@@ -134,6 +169,7 @@ final class InMemoryDataPersister implements DataPersisterInterface, DeclaresWri
 
     public function update(string $type, object $entity): object
     {
+        $this->writeDeferred();
         $this->store->save($entity);
 
         return $entity;
@@ -253,9 +289,7 @@ final class InMemoryDataPersister implements DataPersisterInterface, DeclaresWri
             }
         }
 
-        if ($flush) {
-            $this->store->save($entity);
-        }
+        $this->hold($entity, $flush);
 
         return $entity;
     }
@@ -300,9 +334,7 @@ final class InMemoryDataPersister implements DataPersisterInterface, DeclaresWri
     {
         PositionTargets::writeFinal($target, $rows, $column);
 
-        if ($flush) {
-            $this->store->save($parent);
-        }
+        $this->hold($parent, $flush);
     }
 
     /**
@@ -348,9 +380,7 @@ final class InMemoryDataPersister implements DataPersisterInterface, DeclaresWri
         );
         $parent = \is_object($written) ? $written : $parent;
 
-        if ($flush) {
-            $this->store->save($parent);
-        }
+        $this->hold($parent, $flush);
 
         return $parent;
     }
