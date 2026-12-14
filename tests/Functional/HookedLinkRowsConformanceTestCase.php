@@ -8,6 +8,9 @@ use haddowg\JsonApi\Resource\Field\Mode;
 use haddowg\JsonApiBundle\Tests\Functional\App\IdentifiedMorphMany\HookedRowsMtmUserResource;
 use haddowg\JsonApiBundle\Tests\Functional\App\IdentifiedMorphMany\NamingMtmAdvertiserResource;
 use PHPUnit\Framework\Attributes\Test;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\HttpKernelInterface;
 
 /**
  * A MorphToMany declared with identifiedByRows() and fillUsing(): the declared link rows
@@ -64,7 +67,7 @@ abstract class HookedLinkRowsConformanceTestCase extends JsonApiFunctionalTestCa
         ]]);
         self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
 
-        self::assertSame([['companies', null, ['publishers:1', 'advertisers:2']]], HookedRowsMtmUserResource::$fills);
+        self::assertSame([['companies', Mode::Replace, ['publishers:1', 'advertisers:2']]], HookedRowsMtmUserResource::$fills);
         self::assertSame(['publishers:1', 'advertisers:2'], $this->storedCompanies(3));
 
         self::assertCount(1, HookedRowsMtmUserResource::$updates);
@@ -126,6 +129,68 @@ abstract class HookedLinkRowsConformanceTestCase extends JsonApiFunctionalTestCa
         self::assertSame([['rankedCompanies', Mode::Replace, ['advertisers:1', 'publishers:1']]], HookedRowsMtmUserResource::$fills);
         self::assertSame(['advertisers:1' => 0, 'publishers:1' => 1], $this->storedPositions(3));
         self::assertSame(['advertisers:1', 'publishers:1'], $this->keys($this->at($this->get('/users/3/relationships/rankedCompanies'), 'data')));
+    }
+
+    #[Test]
+    public function anAtomicBatchAddsAParentByLidAndWritesItsRowsThroughTheHook(): void
+    {
+        $response = $this->atomic([
+            ['op' => 'add', 'data' => [
+                'type' => 'users',
+                'lid' => 'new',
+                'attributes' => ['name' => 'Eve'],
+                'relationships' => ['companies' => ['data' => [['type' => 'publishers', 'id' => '1']]]],
+            ]],
+            ['op' => 'update', 'ref' => ['type' => 'users', 'lid' => 'new'], 'data' => [
+                'type' => 'users',
+                'lid' => 'new',
+                'relationships' => ['companies' => ['data' => [['type' => 'publishers', 'id' => '1'], ['type' => 'agencies', 'id' => '3']]]],
+            ]],
+        ]);
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+
+        $id = $this->at($this->decode($response), 'atomic:results', '0', 'data', 'id');
+        self::assertIsString($id);
+        self::assertSame(['publishers:1', 'agencies:3'], $this->storedCompanies((int) $id));
+        self::assertSame([
+            ['companies', Mode::Replace, ['publishers:1']],
+            ['companies', Mode::Replace, ['publishers:1', 'agencies:3']],
+        ], HookedRowsMtmUserResource::$fills);
+    }
+
+    #[Test]
+    public function anAtomicBatchUpdatesAParentsRowsThroughTheHook(): void
+    {
+        $response = $this->atomic([
+            ['op' => 'update', 'ref' => ['type' => 'users', 'id' => '3'], 'data' => [
+                'type' => 'users',
+                'id' => '3',
+                'relationships' => ['companies' => ['data' => [['type' => 'advertisers', 'id' => '2']]]],
+            ]],
+            ['op' => 'add', 'ref' => ['type' => 'users', 'id' => '3', 'relationship' => 'companies'], 'data' => [['type' => 'agencies', 'id' => '1']]],
+        ]);
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+
+        self::assertSame(['advertisers:2', 'agencies:1'], $this->storedCompanies(3));
+        self::assertSame([
+            ['companies', Mode::Replace, ['advertisers:2']],
+            ['companies', Mode::Add, ['agencies:1']],
+        ], HookedRowsMtmUserResource::$fills);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $operations
+     */
+    private function atomic(array $operations): Response
+    {
+        $kernel = static::$kernel;
+        self::assertNotNull($kernel);
+        $ext = 'application/vnd.api+json; ext="https://jsonapi.org/ext/atomic"';
+        $request = Request::create('/operations', 'POST', server: ['CONTENT_TYPE' => $ext, 'HTTP_ACCEPT' => $ext], content: \json_encode(['atomic:operations' => $operations], \JSON_THROW_ON_ERROR));
+        $response = $kernel->handle($request, HttpKernelInterface::MAIN_REQUEST, true);
+        $this->restoreHandlers();
+
+        return $response;
     }
 
     /**

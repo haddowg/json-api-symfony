@@ -1498,9 +1498,10 @@ MorphTo::make('target', ['advertisers', 'agencies'])
 ```
 
 The hook runs on a create, an update, the relationship endpoints and Atomic
-Operations, with the arguments core's own hydration passes. A whole-resource write
-calls it with an empty `$data` array. The relationship endpoints pass a to-many's
-mode as `$data['mode']`, so a `POST` adds and a `DELETE` removes. Everything else
+Operations, with the arguments core's own hydration passes. A to-many's hook always finds the
+write's mode in `$data['mode']`: `Mode::Replace` for a create or update body, and on the
+relationship endpoints the endpoint's mode, so a `POST` adds and a `DELETE` removes. A
+to-one's `$data` is empty. Everything else
 around the write still applies. The linkage is
 [checked against the related types' providers](#written-linkage-is-checked-against-the-related-types-provider)
 before the hook runs, so an id no row holds or the caller can't see is a `404`. The mutability and update
