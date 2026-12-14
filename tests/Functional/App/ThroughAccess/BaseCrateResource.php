@@ -70,7 +70,9 @@ abstract class BaseCrateResource extends AbstractResource
             WhereAny::make('anyCode', Where::make('name'), WhereThrough::make('code', 'vault.code')),
             WhereMorph::make('subject'),
             WhereMorph::make('marked', 'marks'),
-            WhereAny::make('nameOrSubject', Where::make('name'), WhereMorph::make('subject')),
+            // A group fanning `[type]`/`[id]` to a single-value child would be refused, so the
+            // morph filter is the only child that reads the value.
+            WhereAny::make('nameOrSubject', WhereMorph::make('subject')),
         ];
     }
 }
