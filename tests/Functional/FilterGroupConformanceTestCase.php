@@ -28,6 +28,8 @@ use PHPUnit\Framework\Attributes\Test;
  */
 abstract class FilterGroupConformanceTestCase extends JsonApiFunctionalTestCase
 {
+    use RefusesListForSingleValueFilter;
+
     #[Test]
     #[Group('spec:fetching-filtering')]
     public function whereAnyFansOneValueAcrossColumnsAsAMultiColumnSearch(): void
@@ -86,6 +88,17 @@ abstract class FilterGroupConformanceTestCase extends JsonApiFunctionalTestCase
 
         // Omitting the key does NOT apply it (contrast ->default()).
         self::assertSame(['1', '2', '3', '4', '5'], $this->sortedIds('/articles'));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-filtering')]
+    #[Group('spec:errors')]
+    public function aGroupFanningASingleValueRefusesAnArray(): void
+    {
+        $this->assertListRefused('/articles', 'filter[search][]=nd', 'search');
+        $this->assertListRefused('/articles', 'filter[search][x]=nd', 'search');
+        $this->assertListRefused('/articles', 'filter[scoped][]=a', 'scoped');
+        $this->assertListRefused('/articles', 'filter[hotNews][]=1', 'hotNews');
     }
 
     /**

@@ -78,6 +78,7 @@ abstract class InboxFilterConformanceTestCase extends JsonApiFunctionalTestCase
     {
         $malformed = [
             'filter[subject]=inbRfps' => 'filter[subject]',
+            'filter[subject][]=inbRfps' => 'filter[subject]',
             'filter[subject][inbRfps]=812' => 'filter[subject]',
             'filter[subject][id]=812' => 'filter[subject][type]',
             'filter[subject][type]=inbFolders' => 'filter[subject][type]',
