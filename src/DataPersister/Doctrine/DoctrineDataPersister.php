@@ -36,6 +36,7 @@ use haddowg\JsonApi\Schema\ResourceIdentifier;
 use haddowg\JsonApiBundle\DataPersister\BuildsPivotRowsInterface;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterInterface;
 use haddowg\JsonApiBundle\DataPersister\DeclaresWriteRefusalsInterface;
+use haddowg\JsonApiBundle\DataPersister\DefersRelationshipWritesInterface;
 use haddowg\JsonApiBundle\DataPersister\MovedMember;
 use haddowg\JsonApiBundle\DataPersister\PositionTargets;
 use haddowg\JsonApiBundle\DataPersister\ReportsMovedMembersInterface;
@@ -91,7 +92,7 @@ use Symfony\Contracts\Service\ResetInterface;
  * (`404`), rather than passing the raw wire string to `getReference` (which would
  * build a proxy that errors on initialization, surfacing as a `500`).
  */
-final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWriteRefusalsInterface, BuildsPivotRowsInterface, TransactionalDataPersisterInterface, ReportsMovedMembersInterface, StoresDateTimesInterface, StoresDecimalsInterface, WritesLinkRowsInterface, WritesPositionsInterface, WritesPolymorphicForeignKeysInterface, ResetInterface
+final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWriteRefusalsInterface, DefersRelationshipWritesInterface, BuildsPivotRowsInterface, TransactionalDataPersisterInterface, ReportsMovedMembersInterface, StoresDateTimesInterface, StoresDecimalsInterface, WritesLinkRowsInterface, WritesPositionsInterface, WritesPolymorphicForeignKeysInterface, ResetInterface
 {
     private readonly DoctrineIdentifiers $ids;
 
@@ -105,12 +106,34 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
     private ?\Closure $pivotRowFactory = null;
 
     /**
-     * The connection's nesting level before each transaction this persister opened, and the
-     * entities the `EntityManager` managed then, innermost last.
+     * The connection's nesting level before each transaction this persister opened, the
+     * entities the `EntityManager` managed then, and how many position writes and handed-over
+     * writes were held, innermost last.
      *
-     * @var list<array{int, UnitOfWorkSnapshot}>
+     * @var list<array{int, UnitOfWorkSnapshot, int, int}>
      */
     private array $openedAt = [];
+
+    /**
+     * The position writes set in memory and not yet written, in the order they were made.
+     *
+     * @var list<PendingPositions>
+     */
+    private array $pending = [];
+
+    /**
+     * Whether a relationship write left changes in the unit of work for
+     * {@see writeDeferred()} to flush.
+     */
+    private bool $holding = false;
+
+    /**
+     * The writes the handler made through other persisters and handed to this one to hold,
+     * in order.
+     *
+     * @var list<\Closure(): void>
+     */
+    private array $deferred = [];
 
     /**
      * How many client-id create savepoints this persister has opened, to name the next one.
@@ -149,7 +172,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
         $level = $this->entityManager->getConnection()->getTransactionNestingLevel();
         $managed = UnitOfWorkSnapshot::beforeTransaction($this->entityManager);
         $this->entityManager->beginTransaction();
-        $this->openedAt[] = [$level, $managed];
+        $this->openedAt[] = [$level, $managed, \count($this->pending), \count($this->deferred)];
     }
 
     /**
@@ -164,6 +187,10 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
     public function commit(): void
     {
         $this->forgetClosedLevels();
+        $opened = \end($this->openedAt);
+        if ($opened !== false && (\count($this->pending) > $opened[2] || \count($this->deferred) > $opened[3])) {
+            throw new \LogicException('Relationship positions set during the write were never written: call writeDeferred() before the transaction commits.');
+        }
         $this->entityManager->commit();
         \array_pop($this->openedAt);
     }
@@ -189,7 +216,10 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
     public function rollback(): void
     {
         $this->forgetClosedLevels();
-        [$level, $managed] = \array_pop($this->openedAt) ?? [0, null];
+        [$level, $managed, $pending, $deferred] = \array_pop($this->openedAt) ?? [0, null, 0, 0];
+        // The rolled-back writes' positions are never written.
+        $this->pending = \array_slice($this->pending, 0, $pending);
+        $this->deferred = \array_slice($this->deferred, 0, $deferred);
         $connection = $this->entityManager->getConnection();
         while ($connection->getTransactionNestingLevel() > $level) {
             $connection->rollBack();
@@ -215,6 +245,8 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
         while ($this->openedAt !== []) {
             $this->rollback();
         }
+        $this->pending = [];
+        $this->deferred = [];
     }
 
     /**
@@ -275,7 +307,9 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
         $this->entityManager->persist($entity);
         $savepoint = $clientId ? $this->openRaceSavepoint() : null;
         try {
+            $this->writePending();
             $this->entityManager->flush();
+            $this->holding = false;
         } catch (UniqueConstraintViolationException $exception) {
             // A concurrent create can take the id between the lookup above and the insert.
             if ($savepoint !== null) {
@@ -366,9 +400,95 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
     {
         // The target was loaded through the provider's EntityManager, so it is a
         // managed instance the hydrator mutated in place; flushing commits it.
+        $this->writePending();
         $this->entityManager->flush();
+        $this->holding = false;
 
         return $entity;
+    }
+
+    /**
+     * Writes the position passes the write's relationships left pending, then flushes
+     * everything else the unit of work holds. With nothing held since the last write it
+     * does nothing, so it is safe to call after {@see update()} or {@see create()}.
+     */
+    public function writeDeferred(): void
+    {
+        if (!$this->holding && $this->pending === [] && $this->deferred === []) {
+            return;
+        }
+
+        $this->writePending();
+        $this->entityManager->flush();
+        $this->holding = false;
+    }
+
+    private function flushOrHold(bool $flush): void
+    {
+        if ($flush) {
+            $this->entityManager->flush();
+        } else {
+            $this->holding = true;
+        }
+    }
+
+    /**
+     * Writes every pending position write in passes, a flush after each, so no two rows
+     * share an owner and position at any flush: first each row that moves back at the
+     * position it holds in storage and each new row parked past every position in use,
+     * which flushes the removed rows and the new ones; then the moving rows at their
+     * temporary positions; then every row at its final position, which the caller's flush
+     * writes. Doctrine runs a flush's inserts before its updates and deletes, so a new row
+     * waits at its parked position until the rows it would collide with have gone or moved.
+     */
+    public function defer(\Closure $write): void
+    {
+        $this->deferred[] = $write;
+    }
+
+    private function writePending(): void
+    {
+        $deferred = $this->deferred;
+        $this->deferred = [];
+        foreach ($deferred as $write) {
+            $write();
+        }
+
+        $pending = $this->pending;
+        $this->pending = [];
+        if ($pending === []) {
+            return;
+        }
+
+        foreach ($pending as $write) {
+            foreach ($write->final as $key => $position) {
+                if (isset($write->rows[$key])) {
+                    $this->property($write->rows[$key], $write->column)->setValue($write->rows[$key], $write->stored[$key] ?? $write->parked + $position);
+                }
+            }
+        }
+        $this->entityManager->flush();
+
+        $moved = false;
+        foreach ($pending as $write) {
+            foreach ($write->temporary as $key => $position) {
+                if (isset($write->rows[$key])) {
+                    $this->property($write->rows[$key], $write->column)->setValue($write->rows[$key], $position);
+                    $moved = true;
+                }
+            }
+        }
+        if ($moved) {
+            $this->entityManager->flush();
+        }
+
+        foreach ($pending as $write) {
+            foreach ($write->final as $key => $position) {
+                if (isset($write->rows[$key])) {
+                    $this->property($write->rows[$key], $write->column)->setValue($write->rows[$key], $position);
+                }
+            }
+        }
     }
 
     public function delete(string $type, object $entity): void
@@ -398,9 +518,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
             $relatedType = $relation->relatedTypes()[0] ?? '';
             $this->mutatePivot($entity, $relation, $relatedType, $this->entityClassFor($relatedType), $linkage, $mode);
 
-            if ($flush) {
-                $this->entityManager->flush();
-            }
+            $this->flushOrHold($flush);
 
             return $entity;
         }
@@ -422,9 +540,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
             }
         }
 
-        if ($flush) {
-            $this->entityManager->flush();
-        }
+        $this->flushOrHold($flush);
 
         return $entity;
     }
@@ -494,9 +610,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
             $metadata->setFieldValue($row, $column, $value);
         }
 
-        if ($flush) {
-            $this->entityManager->flush();
-        }
+        $this->flushOrHold($flush);
     }
 
     /**
@@ -521,9 +635,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
             $metadata->setFieldValue($row, $morph->id, $key);
         }
 
-        if ($flush) {
-            $this->entityManager->flush();
-        }
+        $this->flushOrHold($flush);
     }
 
     /**
@@ -613,8 +725,8 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
     /**
      * Mutates a positioned to-many and writes its members' positions: on each pivot row
      * of a pivot relation, on each member otherwise. A parent already stored writes them
-     * through {@see writePositions()}'s passes, so a unique owner and position key holds
-     * throughout.
+     * through {@see writePositions()}'s passes once the before hooks have run, so a unique
+     * owner and position key holds throughout.
      */
     public function mutatePositioned(
         string $type,
@@ -652,35 +764,16 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
     }
 
     /**
-     * Writes positions in core's {@see Positions::plan()} order, a flush after each
-     * pass, so no two rows share an owner and position at any flush: the removed members
-     * go and any new row is written at a temporary position past every one in use, then
-     * the rows that move take their temporary positions, then everything takes its final
-     * one. A parent not yet stored holds no positions to collide with, so it takes its
-     * final positions in one write. The last pass is flushed only with `$flush`.
+     * Sets each row's final position in memory. On a stored parent with positions in use,
+     * the write waits for core's {@see Positions::plan()} passes, which run before the
+     * next {@see update()}, {@see create()} or {@see writeDeferred()} flushes, so a before
+     * hook still reads the rows as stored. A parent not yet stored holds no positions to
+     * collide with, so its rows go in at their final positions. With `$flush` the passes
+     * run and flush now.
      */
     public function writePositions(object $parent, array $current, array $target, array $rows, string $column, bool $flush = true): void
     {
         $plan = Positions::plan($current, $target);
-
-        if ($current !== [] && $this->entityManager->getUnitOfWork()->isInIdentityMap($parent)) {
-            $offset = \max([-1, ...\array_values($current), ...\array_values($target)]) + 1;
-            foreach ($plan->final as $key => $position) {
-                if (!\array_key_exists($key, $current) && isset($rows[$key])) {
-                    $this->property($rows[$key], $column)->setValue($rows[$key], $offset + $position);
-                }
-            }
-            $this->entityManager->flush();
-
-            if ($plan->temporary !== []) {
-                foreach ($plan->temporary as $key => $position) {
-                    if (isset($rows[$key])) {
-                        $this->property($rows[$key], $column)->setValue($rows[$key], $position);
-                    }
-                }
-                $this->entityManager->flush();
-            }
-        }
 
         foreach ($plan->final as $key => $position) {
             if (isset($rows[$key])) {
@@ -688,8 +781,20 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
             }
         }
 
+        if ($current !== [] && $plan->final !== [] && $this->entityManager->getUnitOfWork()->isInIdentityMap($parent)) {
+            $this->pending[] = new PendingPositions(
+                $column,
+                \array_intersect_key($rows, $plan->final),
+                $plan->final,
+                \array_intersect_key($current, $plan->final),
+                $plan->temporary,
+                PendingPositions::parkingOffset($current, $target, $plan->temporary),
+            );
+        }
+
+        $this->holding = true;
         if ($flush) {
-            $this->entityManager->flush();
+            $this->writeDeferred();
         }
     }
 
@@ -716,13 +821,18 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
     }
 
     /**
-     * Applies a declared `MorphToMany`'s link-row plan, flushing after each pass that
-     * writes anything so no two rows share an owner and position at any flush: the
-     * deletes, the temporary positions, the updates, then the inserts. A new row is a
+     * Applies a declared `MorphToMany`'s link-row plan in memory: each deleted row leaves
+     * the collection and is removed, each kept row takes its final position and pivot
+     * values, and each new row joins the collection and is persisted. A new row is a
      * `through()` entity, constructed when it can be so its defaults apply, with its owner
-     * set through the association and each value converted to the field's storage form. An open
-     * pivot's extra members go to its entry's fill hook with each row written. A parent not yet stored has no rows to
-     * delete or move, so its inserts wait for the caller's flush.
+     * set through the association and each value converted to the field's storage form. An
+     * open pivot's extra members go to its entry's fill hook with each row written.
+     *
+     * Nothing is flushed until the next {@see update()}, {@see create()} or
+     * {@see writeDeferred()}, so a before hook still finds the stored rows in the
+     * collection's snapshot. On a stored parent of a positioned relation the positions then
+     * go in passes ({@see writePending()}), so no two rows share an owner and position at
+     * any flush. With `$flush` they run and flush now.
      */
     public function writeLinkRows(object $parent, MorphToMany $relation, LinkRowWritePlan $plan, bool $flush = true): object
     {
@@ -733,16 +843,24 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
         }
         $metadata = $this->entityManager->getClassMetadata($fields->through);
         $rows = $this->toManyCollection($parent, $relation->column() ?? $relation->name());
-        $stored = $this->entityManager->getUnitOfWork()->isInIdentityMap($parent);
+        $column = LinkRowWritePlan::positionColumn($relation);
+
+        // The positions in storage now, the removed rows' included, before any changes.
+        $stored = [];
+        if ($column !== null && $this->entityManager->getUnitOfWork()->isInIdentityMap($parent)) {
+            foreach ($rows?->toArray() ?? [] as $row) {
+                $position = \is_object($row) ? $this->positionOf($row, $column) : null;
+                if ($position !== null) {
+                    $stored[(string) \spl_object_id($row)] = $position;
+                }
+            }
+        }
 
         foreach ($plan->deletes as $deleted) {
             if (\is_object($deleted->row)) {
                 $rows?->removeElement($deleted->row);
                 $this->entityManager->remove($deleted->row);
             }
-        }
-        if ($plan->deletes !== [] && $stored) {
-            $this->entityManager->flush();
         }
 
         $unions = [];
@@ -752,15 +870,24 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
             }
         }
 
-        foreach ([$plan->temporary, $plan->updates] as $pass) {
-            foreach ($pass as $write) {
-                if (\is_object($write->member->row)) {
-                    $this->writeRowValues($metadata, $write->member->row, $write->values, $fields->owner, $parent, $unions);
-                    $write->fillAdditional($relation, $write->member->row);
-                }
+        $moving = [];
+        $temporary = [];
+        foreach ($plan->temporary as $write) {
+            $position = $column !== null ? ($write->values[$column] ?? null) : null;
+            if (\is_object($write->member->row) && \is_int($position)) {
+                $temporary[(string) \spl_object_id($write->member->row)] = $position;
             }
-            if ($pass !== [] && $stored) {
-                $this->entityManager->flush();
+        }
+
+        $final = [];
+        foreach ($plan->updates as $write) {
+            if (\is_object($write->member->row)) {
+                $this->writeRowValues($metadata, $write->member->row, $write->values, $fields->owner, $parent, $unions);
+                $write->fillAdditional($relation, $write->member->row);
+                if ($column !== null && \is_int($write->values[$column] ?? null)) {
+                    $moving[(string) \spl_object_id($write->member->row)] = $write->member->row;
+                    $final[(string) \spl_object_id($write->member->row)] = $write->values[$column];
+                }
             }
         }
 
@@ -771,13 +898,42 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
             $row = \is_object($filled) ? $filled : $row;
             $rows?->add($row);
             $this->entityManager->persist($row);
+            $position = $column !== null ? $this->positionOf($row, $column) : null;
+            if ($position !== null) {
+                $moving[(string) \spl_object_id($row)] = $row;
+                $final[(string) \spl_object_id($row)] = $position;
+            }
         }
 
+        // A parent not yet stored has no rows to collide with, so its rows go in as they are.
+        if ($column !== null && $stored !== [] && $final !== []) {
+            $this->pending[] = new PendingPositions(
+                $column,
+                $moving,
+                $final,
+                \array_intersect_key($stored, $final),
+                $temporary,
+                PendingPositions::parkingOffset($stored, $final, $temporary),
+            );
+        }
+
+        $this->holding = true;
         if ($flush) {
-            $this->entityManager->flush();
+            $this->writeDeferred();
         }
 
         return $parent;
+    }
+
+    /**
+     * The position `$row` holds in `$column`, or `null` when it holds none.
+     */
+    private function positionOf(object $row, string $column): ?int
+    {
+        $property = $this->property($row, $column);
+        $position = $property->isInitialized($row) ? $property->getValue($row) : null;
+
+        return \is_int($position) || (\is_string($position) && \ctype_digit($position)) ? (int) $position : null;
     }
 
     /**

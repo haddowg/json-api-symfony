@@ -24,7 +24,9 @@ interface WritesLinkRowsInterface
 {
     /**
      * Applies `$plan` to `$parent`'s link rows and returns the parent. The last pass is
-     * committed only with `$flush`.
+     * committed only with `$flush`. A persister that implements
+     * {@see DefersRelationshipWritesInterface} applies the plan to the rows in memory and
+     * writes the passes after the before hooks, unless `$flush` asks for them now.
      */
     public function writeLinkRows(object $parent, MorphToMany $relation, LinkRowWritePlan $plan, bool $flush = true): object;
 }

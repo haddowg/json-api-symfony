@@ -21,6 +21,9 @@ use haddowg\JsonApi\Resource\Field\RelationInterface;
  * normally unique per owner, a persister writes them in the order core's
  * {@see \haddowg\JsonApi\Resource\Field\Positions::plan()} gives: the removed members
  * first, then a temporary position for every row that moves, then the final positions.
+ * A persister that implements {@see DefersRelationshipWritesInterface} sets the final
+ * positions in memory and writes those passes after the before hooks, unless `$flush`
+ * asks for them now.
  */
 interface WritesPositionsInterface
 {

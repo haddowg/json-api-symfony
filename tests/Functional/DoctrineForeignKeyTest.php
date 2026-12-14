@@ -42,6 +42,20 @@ final class DoctrineForeignKeyTest extends ForeignKeyConformanceTestCase
         $entityManager->clear();
     }
 
+    protected function storedTeamOfMemberThree(): ?int
+    {
+        $entityManager = static::getContainer()->get('doctrine.orm.entity_manager');
+        \assert($entityManager instanceof EntityManagerInterface);
+        $team = $entityManager->getConnection()->fetchOne('SELECT team_id FROM fk_member WHERE id = 3');
+
+        return \is_numeric($team) ? (int) $team : null;
+    }
+
+    protected function assertStoredTeamAsBefore(int $expected, mixed $actual): void
+    {
+        self::assertSame($expected, $actual);
+    }
+
     #[Test]
     public function aLazyRelationRendersNoLinkageUntilIncluded(): void
     {
