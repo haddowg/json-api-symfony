@@ -3836,7 +3836,8 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         ToOneRelationship|ToManyRelationship $linkage,
         Mode $mode,
     ): void {
-        if ($this->readRouter?->readsByForeignKey($relation) === true) {
+        // A fill hook writes the relation, so its foreign key is never planned or cleared.
+        if ($this->readRouter?->readsByForeignKey($relation) === true && !$this->fillsThroughHook($relation)) {
             $this->guardForeignKeyMoves($server, $request, $type, $parent, $relation, $linkage, $mode);
 
             return;

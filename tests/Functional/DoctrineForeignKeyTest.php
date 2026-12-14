@@ -137,4 +137,11 @@ final class DoctrineForeignKeyTest extends ForeignKeyConformanceTestCase
             static fn(string $sql): bool => \str_starts_with(\ltrim(\strtolower($sql)), 'select') && \str_contains(\strtolower($sql), 'from ' . $table),
         ));
     }
+
+    #[Test]
+    public function theSameForeignKeyWithoutAHookStillOffersTheDetachmentRefusal(): void
+    {
+        // A note's owner column is NOT NULL.
+        self::assertTrue($this->userRelation('notes')->canRefuseDetachment());
+    }
 }

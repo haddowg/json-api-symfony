@@ -204,6 +204,10 @@ linkage names and clears it on the rows that leave:
 - an add points the linked rows at the parent, taking each from any parent it had;
 - a remove clears the linked rows that are members, and leaves any other row alone.
 
+A relation that also declares `fillUsing()` is written by the hook instead: the foreign key
+is neither set nor cleared, no move is gated through it, and the OpenAPI document offers no
+`REMOVAL_PROHIBITED` or `FULL_REPLACEMENT_PROHIBITED` for it.
+
 A field takes the parent's id as storage holds it, and a to-one relation takes the parent
 itself. The members are the ones the relation's reads serve, so a replace leaves alone a
 row the related type's scope hides. A write that would clear a foreign key storage

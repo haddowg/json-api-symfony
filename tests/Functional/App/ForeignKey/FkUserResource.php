@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace haddowg\JsonApiBundle\Tests\Functional\App\ForeignKey;
 
+use haddowg\JsonApi\Hydrator\Relationship\ToManyRelationship;
 use haddowg\JsonApi\Pagination\CursorPaginator;
 use haddowg\JsonApi\Pagination\PagePaginator;
 use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\HasMany;
 use haddowg\JsonApi\Resource\Field\HasOne;
 use haddowg\JsonApi\Resource\Field\Id;
+use haddowg\JsonApi\Resource\Field\Mode;
 use haddowg\JsonApi\Resource\Field\Str;
 use haddowg\JsonApiBundle\Attribute\AsJsonApiResource;
 use haddowg\JsonApiBundle\Operation\Operation;
@@ -21,13 +23,21 @@ use haddowg\JsonApiBundle\Operation\Operation;
  * `notes`, whose type hides archived notes by a filter default, `secrets`, whose type a
  * Doctrine extension scopes, and the `profile` to-one. `pinned` and `favourite` declare
  * no foreign key, so they read what the model holds. `lockedItems` can't change its members
- * and `readOnlyItems` can't be written at all. A user is updated only through its
+ * and `readOnlyItems` can't be written at all. `hookedNotes` reads the notes through their
+ * foreign key and is written by a fill hook, which records each call and moves nothing. A user is updated only through its
  * relationships.
  */
 #[AsJsonApiResource(operations: [Operation::FetchCollection, Operation::FetchOne, Operation::Update])]
 final class FkUserResource extends AbstractResource
 {
     public static string $type = 'fk-users';
+
+    /**
+     * Each `hookedNotes` fill hook call, as its mode and the sent ids.
+     *
+     * @var list<array{0: ?Mode, 1: list<string|null>}>
+     */
+    public static array $fills = [];
 
     public function fields(): array
     {
@@ -44,6 +54,14 @@ final class FkUserResource extends AbstractResource
             HasMany::make('readOnlyItems', 'fk-items', 'owner')->readOnly(),
             HasMany::make('pinned', 'fk-items')->paginate(PagePaginator::make()->withDefaultPerPage(2)),
             HasOne::make('favourite', 'fk-items'),
+            HasMany::make('hookedNotes', 'fk-notes', foreignKey: 'owner')->withoutPagination()
+                ->fillUsing(static function (mixed $user, mixed $linkage, array $data): mixed {
+                    \assert($linkage instanceof ToManyRelationship);
+                    $mode = $data['mode'] ?? null;
+                    self::$fills[] = [$mode instanceof Mode ? $mode : null, $linkage->getResourceIdentifierIds()];
+
+                    return $user;
+                }),
         ];
     }
 }
