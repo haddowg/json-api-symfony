@@ -133,6 +133,16 @@ abstract class IdentifiedMorphToConformanceTestCase extends JsonApiFunctionalTes
 
     #[Test]
     #[Group('spec:fetching-includes')]
+    public function theTargetsWhitelistJudgesOnlyThePathsItsTypeServes(): void
+    {
+        // Advertisers allow only `region`. They have no `client`, so it isn't theirs to refuse,
+        // but `office` is theirs and left out.
+        $this->document('/campaigns/1/target?include=client');
+        $this->assertRefused('/campaigns/1/target?include=office', 'INCLUSION_NOT_ALLOWED');
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
     public function aSegmentAnyTargetTypeForbidsIsRefusedWhereOnlyTheAllowingTypeIsReached(): void
     {
         // Advertisers forbid including `home` and agencies allow it. Campaign 2 targets an agency.

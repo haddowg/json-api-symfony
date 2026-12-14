@@ -1970,8 +1970,10 @@ some of the types declare, such as `target.client` when only agencies have a `cl
 loads for the targets whose type declares it, and the others render without it.
 `GET /campaigns/{id}/target?include=client` recognises `client` whichever type the target
 has, since a target of a relation over several types renders as a member of their union.
-The target is still held to its own type's allowed and excluded include paths and maximum
-include depth, as at `GET /advertisers/{id}`. A segment any of the types declares
+The target is still held to its own type's excluded include paths and maximum include
+depth, as at `GET /advertisers/{id}`, and to its allowed include paths for the paths its
+type can serve, those whose first segment is a relation it declares, so an advertiser's
+whitelist never refuses `client`. A segment any of the types declares
 `cannotBeIncluded()` is refused below the relation, even where only a type that allows it
 is reached, and a page that may mix types, such as a `MorphToMany`'s related endpoint,
 applies every type's safeguards: each type's allowed and excluded paths judge the paths it

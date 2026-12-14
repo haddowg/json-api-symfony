@@ -31,7 +31,16 @@ class AdvertiserResource extends AbstractResource
             BelongsTo::make('region', 'regions'),
             // Agencies let `home` be included, so a nested `target.home` is refused either way.
             BelongsTo::make('home', 'regions')->storedAs('region')->cannotBeIncluded(),
+            BelongsTo::make('office', 'regions')->storedAs('region'),
         ];
+    }
+
+    /**
+     * Leaves out `office`, and has nothing to say about `client`, which only agencies have.
+     */
+    public function getAllowedIncludePaths(): array
+    {
+        return ['region'];
     }
 
     /**
