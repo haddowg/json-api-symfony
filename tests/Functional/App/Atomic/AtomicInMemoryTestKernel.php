@@ -150,6 +150,15 @@ final class AtomicInMemoryTestKernel extends Kernel
             ->factory([DraftFactory::class, 'createPersister'])
             ->args([service('test.drafts_provider')])
             ->tag(JsonApiBundle::DATA_PERSISTER_TAG);
+        // `memos` may be batched and links to a draft, which may not.
+        $services->set(MemoResource::class);
+        $services->set('test.memos_provider', InMemoryDataProvider::class)
+            ->factory([DraftFactory::class, 'createMemoProvider'])
+            ->tag(JsonApiBundle::DATA_PROVIDER_TAG);
+        $services->set('test.memos_persister', InMemoryDataPersister::class)
+            ->factory([DraftFactory::class, 'createMemoPersister'])
+            ->args([service('test.memos_provider'), service('test.drafts_provider')])
+            ->tag(JsonApiBundle::DATA_PERSISTER_TAG);
     }
 
     protected function configureRoutes(RoutingConfigurator $routes): void

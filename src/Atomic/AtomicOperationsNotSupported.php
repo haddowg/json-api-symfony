@@ -58,7 +58,7 @@ final class AtomicOperationsNotSupported extends \RuntimeException implements De
             context: ['type' => ErrorContextType::Str],
             feature: ErrorFeature::AtomicOperations,
             scope: ErrorScope::kinds(OperationKind::Atomic),
-            description: 'A type in the batch is stored where the server cannot write it inside one transaction, so it cannot promise the batch applies all or nothing. The server applied none of the batch. Write that type in a request of its own.',
+            description: 'A type in the batch cannot be written inside it: either the server stores it where it cannot write it inside one transaction, so it cannot promise the batch applies all or nothing, or its author keeps it out of batches. The server applied none of the batch. Write that type in a request of its own.',
             exampleDetail: 'The JSON:API type "articles" cannot take part in an Atomic Operations batch: its data persister is not transactional. Implement TransactionalDataPersisterInterface on the persister for this type to enable all-or-nothing batched writes.',
         );
     }

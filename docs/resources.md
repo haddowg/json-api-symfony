@@ -259,7 +259,9 @@ fails the container build. A related-only type needs no provider or persister.
 [Atomic Operations](atomic-operations.md#what-a-batch-can-write) batch. A batch naming it is
 refused with a `403` `ATOMIC_OPERATIONS_NOT_SUPPORTED` before any write, and the OpenAPI
 document leaves it out of the batch's schemas. Use it for a type whose persister is
-transactional but whose writes should still run one request at a time.
+transactional but whose writes should still run one request at a time. It governs the type
+only as a batch target: a relation written through a foreign key into such a type still
+writes it inside a batch.
 
 ## Singleton types
 

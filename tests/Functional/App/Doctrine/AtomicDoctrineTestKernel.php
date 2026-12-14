@@ -126,6 +126,8 @@ final class AtomicDoctrineTestKernel extends Kernel
         $services->set('test.tags_persister', NonTransactionalTagPersister::class)
             ->tag(JsonApiBundle::DATA_PERSISTER_TAG);
         $services->set(DoctrineDraftResource::class);
+        // `memos` may be batched and links to a draft, which may not.
+        $services->set(DoctrineMemoResource::class);
     }
 
     protected function configureRoutes(RoutingConfigurator $routes): void

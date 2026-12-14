@@ -647,6 +647,33 @@ abstract class AtomicOperationsConformanceTestCase extends JsonApiFunctionalTest
 
     #[Test]
     #[Group('spec:atomic')]
+    public function aBatchMayLinkToATypeItCannotWrite(): void
+    {
+        $draft = $this->handle('/drafts', 'POST', ['data' => ['type' => 'drafts', 'attributes' => ['title' => 'Linked']]]);
+        self::assertSame(201, $draft->getStatusCode(), (string) $draft->getContent());
+        $draftDocument = \json_decode((string) $draft->getContent(), true, flags: \JSON_THROW_ON_ERROR);
+        self::assertIsArray($draftDocument);
+        /** @var array<string, mixed> $draftDocument */
+        $draftId = $this->member($draftDocument, 'data', 'id');
+        self::assertIsString($draftId);
+
+        $response = $this->atomic([[
+            'op' => 'add',
+            'data' => [
+                'type' => 'memos',
+                'attributes' => ['title' => 'About the draft'],
+                'relationships' => ['draft' => ['data' => ['type' => 'drafts', 'id' => $draftId]]],
+            ],
+        ]]);
+
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        $memoId = $this->member($this->results($response)[0] ?? [], 'data', 'id');
+        self::assertIsString($memoId);
+        self::assertSame(['type' => 'drafts', 'id' => $draftId], $this->linkageOf('/memos/' . $memoId . '/relationships/draft'));
+    }
+
+    #[Test]
+    #[Group('spec:atomic')]
     public function aTypeDeclaredAtomicFalseIsStillWrittenOnItsOwn(): void
     {
         $response = $this->handle('/drafts', 'POST', ['data' => ['type' => 'drafts', 'attributes' => ['title' => 'On its own']]]);
@@ -670,7 +697,7 @@ abstract class AtomicOperationsConformanceTestCase extends JsonApiFunctionalTest
 
         $mapping = $this->member($schemas, 'AtomicAddOperation', 'properties', 'data', 'discriminator', 'mapping');
         self::assertIsArray($mapping);
-        self::assertSame(['articles', 'authors', 'comments'], \array_keys($mapping));
+        self::assertSame(['articles', 'authors', 'comments', 'memos'], \array_keys($mapping));
 
         // A remove of either is refused by `ref`; a relationship operation of `tags`, the
         // one with a relation, too.
