@@ -37,7 +37,7 @@ final class CatalogExportResource extends AbstractResource
     {
         return [
             Id::make()->example('1'),
-            Str::make('format')->example('csv')->required()->maxLength(16),
+            Str::make('format')->example('csv')->required()->guaranteed()->maxLength(16),
             Str::make('status')->example('ready')->readOnly()->guaranteed(),
         ];
     }

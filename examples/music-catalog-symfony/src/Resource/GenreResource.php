@@ -53,7 +53,7 @@ final class GenreResource extends AbstractResource
     {
         return [
             Id::make()->example('rock')->requireClientId()->pattern('^[a-z0-9]+(?:-[a-z0-9]+)*$'),
-            Str::make('name')->example('Rock')->required(),
+            Str::make('name')->example('Rock')->required()->guaranteed(),
         ];
     }
 }

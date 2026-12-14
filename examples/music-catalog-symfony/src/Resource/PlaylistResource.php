@@ -120,7 +120,7 @@ class PlaylistResource extends AbstractResource implements ResourceLifecycleHook
             // the id, and the custom hydrator also accepts a well-formed client UUID
             // (uuid() pins the route shape and validates a wire id).
             Id::make()->example('0b9e3c34-2f4e-4c1a-9a57-6d3b2a1f8c10')->uuid()->generated()->build(),
-            Str::make('title')->example('Road trip')->required(),
+            Str::make('title')->example('Road trip')->required()->guaranteed(),
             // Derived from title by the custom hydrator, so read-only on the wire. The
             // entity column is a non-null string, so a read always carries a value.
             Slug::make('slug')->readOnly()->guaranteed(),
@@ -200,7 +200,7 @@ class PlaylistResource extends AbstractResource implements ResourceLifecycleHook
                     // position is preserved from the MERGED stored row — no false 422 — so a
                     // required field need not be re-sent to
                     // re-assert a member.
-                    Integer::make('position')->example(1)->required()->min(1)->build(),
+                    Integer::make('position')->example(1)->required()->guaranteed()->min(1)->build(),
                     // A second WRITABLE pivot field constrained `weight >= position` —
                     // a cross-pivot-field rule. On a partial update it evaluates over
                     // the MERGED pivot (an incoming `weight` compared against the stored

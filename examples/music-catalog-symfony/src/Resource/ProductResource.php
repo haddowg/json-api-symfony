@@ -49,7 +49,7 @@ final class ProductResource extends AbstractResource
             Id::make()->example('prod-7b')
                 ->encodeUsing(new ProductIdCodec())
                 ->matchAs('prod-[0-9a-f]+'),
-            Str::make('name')->example('Turntable')->required(),
+            Str::make('name')->example('Turntable')->required()->guaranteed(),
 
             // A self-referential to-one: its linkage id is itself an encoded
             // `products` wire id, so a relationship write decodes it (keyed by the

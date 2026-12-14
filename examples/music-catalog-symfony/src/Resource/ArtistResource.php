@@ -53,7 +53,7 @@ final class ArtistResource extends AbstractResource
     {
         return [
             Id::make()->example('1'),
-            Str::make('name')->example('The Beatles')->required()->maxLength(120)->sortable(),
+            Str::make('name')->example('The Beatles')->required()->guaranteed()->maxLength(120)->sortable(),
             // Optional on create (the entity derives it from `name`), but never empty:
             // an empty slug would break the singular `filter[slug]` lookup.
             Str::make('slug')->example('the-beatles')->minLength(1)->sortable()->guaranteed(),
