@@ -204,6 +204,10 @@ linkage names and clears it on the rows that leave:
 - an add points the linked rows at the parent, taking each from any parent it had;
 - a remove clears the linked rows that are members, and leaves any other row alone.
 
+A relation that also declares `fillUsing()` is written by the hook instead: the foreign key
+is neither set nor cleared, no move is gated through it, and the OpenAPI document offers no
+`REMOVAL_PROHIBITED` or `FULL_REPLACEMENT_PROHIBITED` for it.
+
 A field takes the parent's id as storage holds it, and a to-one relation takes the parent
 itself. The members are the ones the relation's reads serve, so a replace leaves alone a
 row the related type's scope hides. A write that would clear a foreign key storage
@@ -605,14 +609,14 @@ moves takes a temporary position, then everything takes its final one. A parent 
 created holds no positions yet, so it takes them in one write. A unique key over the
 owner and the position is safe.
 
-A `MorphToMany` declared with `identifiedByRows()` takes its positions from the plan
-core computes for every write: the persister deletes the removed rows, moves the rows
+A `MorphToMany` declared with `identifiedByRows()` and no `fillUsing()` takes its
+positions from the plan core computes for every write: the persister deletes the removed rows, moves the rows
 that change to temporary positions, updates the kept rows, then inserts the new rows
 already at their final positions, flushing after each pass. Since no row is ever written
-without its position, the position column can be `NOT NULL`. A `MorphToMany` read through
-an `identifiedBy()` closure still has its rows decided by its `fillUsing()` hook, and the
-bundle writes their positions afterwards in the passes above, a new row starting at a
-temporary position. The in-memory provider
+without its position, the position column can be `NOT NULL`. A `MorphToMany` whose `fillUsing()` hook writes it,
+read through an `identifiedBy()` closure or declared with `identifiedByRows()`, has its
+rows decided by the hook, and the bundle writes their positions afterwards in the passes
+above, a new row starting at a temporary position. The in-memory provider
 writes a `hasMany`'s positions onto its members; it holds no pivot rows, so a positioned
 `belongsToMany` is Doctrine-only, and the warm-up refuses one whose related type the
 in-memory provider serves. A custom persister writes positions by implementing
@@ -1498,9 +1502,10 @@ MorphTo::make('target', ['advertisers', 'agencies'])
 ```
 
 The hook runs on a create, an update, the relationship endpoints and Atomic
-Operations, with the arguments core's own hydration passes. A whole-resource write
-calls it with an empty `$data` array. The relationship endpoints pass a to-many's
-mode as `$data['mode']`, so a `POST` adds and a `DELETE` removes. Everything else
+Operations, with the arguments core's own hydration passes. A to-many's hook always finds the
+write's mode in `$data['mode']`: `Mode::Replace` for a create or update body, and on the
+relationship endpoints the endpoint's mode, so a `POST` adds and a `DELETE` removes. A
+to-one's `$data` is empty. Everything else
 around the write still applies. The linkage is
 [checked against the related types' providers](#written-linkage-is-checked-against-the-related-types-provider)
 before the hook runs, so an id no row holds or the caller can't see is a `404`. The mutability and update
@@ -2159,8 +2164,8 @@ provider reads a page's rows by implementing `ReadsLinkRowsInterface`. The page'
 The in-memory provider runs core's `InMemoryLinkRows` over the rows the parent holds, with
 the same rules.
 
-A relation declared this way takes no `fillUsing()`; declaring one fails the build. Core
-plans every write as a `LinkRowWritePlan` and the persister applies it: the rows to
+Without `fillUsing()`, core plans every write as a `LinkRowWritePlan` and the persister
+applies it: the rows to
 delete, then the rows that move to a temporary position, then the updated rows, then a
 new `through()` entity for each added member, its owner set through the association and
 each value converted to its column's form. Doctrine flushes after each pass inside the
@@ -2169,6 +2174,34 @@ client sent, in their current order. As on every relation, each member a write n
 checked against its type's provider first. A custom persister applies plans by implementing
 `WritesLinkRowsInterface`, and a custom provider serves the key read by implementing
 core's `LinkRowKeysInterface`.
+
+Declare `fillUsing()` beside `identifiedByRows()` when the application writes the rows its
+own way and only wants the declared rows for reads, such as a `WhereMorph` filter run in
+SQL:
+
+```php
+MorphToMany::make('companies', ['agencies', 'advertisers', 'publishers'])
+    ->storedAs('userCompanies')
+    ->through(UserCompany::class)
+    ->identifiedByRows(owner: 'user', type: 'companyType', id: 'companyId')
+    ->fillUsing(static function (User $user, ToManyRelationship $linkage, array $data): User {
+        $user->syncCompanies($linkage, $data['mode'] ?? Mode::Replace);
+
+        return $user;
+    }),
+```
+
+The hook then writes the relation on every write path, as it does any
+[relation written by `fillUsing()`](#relations-written-by-fillusing): the `data.relationships`
+of a create or an update, the relationship endpoint's replace, add and remove, and each of
+those in an atomic batch. The persister never plans or writes the rows. Reads don't
+change: the linkage, `WhereMorph`, the pivot sorts and filters, paging and the narrowing
+of a scoped type still run over the declared rows. The hook changes the parent's
+collection of rows without flushing it, so a before-update hook can compare a Doctrine
+`PersistentCollection`'s `getSnapshot()` with its current members to see which rows the
+write adds and removes. Pivot values and positions are written onto the rows the hook
+leaves, as for a relation read through an `identifiedBy()` closure, and writing positions
+flushes its passes before the before-update hooks run.
 
 #### Pivot fields on a `MorphToMany`'s link rows
 
@@ -2184,7 +2217,7 @@ the linkage too.
 A write sends the writable fields in `meta.pivot`, validated like a `belongsToMany`'s: a
 new member in the create context, a member already present merged over its stored values
 in the update context. A relation declared with `identifiedByRows()` writes them through
-its plan.
+its plan, or onto the rows its `fillUsing()` hook leaves when it declares one.
 
 A relation read through an `identifiedBy()` closure can declare pivot fields too, by
 returning each member as a `[$type, $id, $row]` triple. Nothing but the closure can read

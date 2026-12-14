@@ -85,6 +85,14 @@ abstract class AbstractMtmKernel extends Kernel
         return MtmUserResource::class;
     }
 
+    /**
+     * @return class-string<MtmCompanyResource>
+     */
+    protected function advertiserResource(): string
+    {
+        return MtmAdvertiserResource::class;
+    }
+
     abstract protected function configureData(ContainerConfigurator $container, DefaultsConfigurator $services): void;
 
     protected function configureContainer(ContainerConfigurator $container, LoaderInterface $loader, ContainerBuilder $builder): void
@@ -112,7 +120,7 @@ abstract class AbstractMtmKernel extends Kernel
             ->autowire()
             ->autoconfigure();
 
-        foreach ([MtmAgencyResource::class, MtmAdvertiserResource::class, MtmPublisherResource::class, $this->userResource(), MtmAccountResource::class, MtmTagAccountResource::class, MtmTargetResource::class] as $resource) {
+        foreach ([MtmAgencyResource::class, $this->advertiserResource(), MtmPublisherResource::class, $this->userResource(), MtmAccountResource::class, MtmTagAccountResource::class, MtmTargetResource::class] as $resource) {
             $definition = $services->set($resource);
             $entity = $this->entities()[$resource] ?? null;
             if ($entity !== null) {

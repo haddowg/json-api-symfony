@@ -9,9 +9,10 @@ use haddowg\JsonApi\Resource\Field\MorphToMany;
 
 /**
  * A persister that writes the link rows of a `MorphToMany` declared with
- * `identifiedByRows()`. Core plans every write such a relation takes in a
- * {@see LinkRowWritePlan}; the handler builds the plan from the request and hands it
- * here in place of {@see DataPersisterInterface::mutateRelationship()}.
+ * `identifiedByRows()` and no `fillUsing()`. Core plans every write such a relation takes
+ * in a {@see LinkRowWritePlan}; the handler builds the plan from the request and hands it
+ * here in place of {@see DataPersisterInterface::mutateRelationship()}. A relation whose
+ * `fillUsing()` hook writes it never reaches this.
  *
  * Apply the passes in order, each complete before the next, so a unique owner and
  * position key holds: delete the rows in `deletes`, set the values of `temporary`, then

@@ -35,6 +35,7 @@ use haddowg\JsonApiBundle\Http\ResponseHeadersRegistry;
 use haddowg\JsonApiBundle\Http\SunsetDate;
 use haddowg\JsonApiBundle\OpenApi\DocumentUrlProvider;
 use haddowg\JsonApiBundle\Operation\Operation;
+use haddowg\JsonApiBundle\Operation\RelationFillHook;
 use haddowg\JsonApiBundle\Scope\ScopeTableProvider;
 use haddowg\JsonApiBundle\Security\OperationSecurityFacts;
 use haddowg\JsonApiBundle\Security\ResourceSecurity;
@@ -670,6 +671,10 @@ final class MetadataSource
     {
         if (ForeignKey::nameOf($relation) === null) {
             return null;
+        }
+        // A fill hook writes the relation, so its foreign key is never cleared by the writer.
+        if (RelationFillHook::declaredOn($relation)) {
+            return false;
         }
 
         $foreignKey = ForeignKey::of($relation, $server);

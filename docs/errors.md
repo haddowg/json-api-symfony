@@ -414,7 +414,9 @@ tells core what decides that from its own runtime:
   matching every route.
 - `FULL_REPLACEMENT_PROHIBITED` and `REMOVAL_PROHIBITED` from the data layer appear on an
   inverse to-many whose owning side has a non-nullable join column and no
-  `orphanRemoval`, as the Doctrine mapping says.
+  `orphanRemoval`, as the Doctrine mapping says. A relation with a `fillUsing()` hook, or
+  an identified `MorphToMany`, never offers them, since the persister doesn't write it
+  through that mapping.
 - `RESOURCE_NOT_FOUND` appears on a create whose linkage can name a missing resource: a
   related type whose provider scopes what the caller sees, one with an id encoder, or one
   whose identifier isn't a string column.

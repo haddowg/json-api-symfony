@@ -722,6 +722,11 @@ leaves, or the child type's `securityUpdate` for the child itself. A child with 
 parent needs the latter. Anything else is a `403`, and nothing is written. A type with
 no security declared moves children as before.
 
+The same check runs for a relation written by a `fillUsing()` hook, before the hook. It
+judges the linkage the request sends, not what the hook writes, so a listener can refuse
+a hook that would never actually move the child. A relation declared with a foreign key
+and a hook is exempt, since nothing moves through its key.
+
 A remove only detaches current members. Naming a child that belongs to another parent
 leaves it where it is, as the JSON:API spec requires of removing a non-member.
 

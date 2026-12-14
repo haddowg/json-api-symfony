@@ -6,6 +6,9 @@ namespace haddowg\JsonApiBundle\Tests\Functional;
 
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
+use haddowg\JsonApi\Resource\Field\HasMany;
+use haddowg\JsonApi\Resource\Field\MorphToMany;
+use haddowg\JsonApiBundle\DataPersister\Doctrine\DoctrineDataPersister;
 use haddowg\JsonApiBundle\Tests\Functional\App\Doctrine\Security\FolderLabelEntity;
 use haddowg\JsonApiBundle\Tests\Functional\App\Doctrine\Security\OwnedFolderEntity;
 use haddowg\JsonApiBundle\Tests\Functional\App\Doctrine\Security\SecurityTestKernel;
@@ -87,6 +90,18 @@ final class DoctrineNotNullForeignKeyTest extends JsonApiFunctionalTestCase
         self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
         $this->assertLabelsOf(1, [1, 2, 3]);
         $this->assertLabelsOf(2, []);
+    }
+
+    #[Test]
+    public function only_a_relation_written_through_the_mapping_can_refuse_to_detach(): void
+    {
+        $persister = static::getContainer()->get(DoctrineDataPersister::class);
+        self::assertInstanceOf(DoctrineDataPersister::class, $persister);
+
+        self::assertTrue($persister->canRefuseDetachment('ownedFolders', HasMany::make('labels', 'folderLabels')->build()));
+        // A fill hook, or an identified MorphToMany's stored pairs, never reach the mapping's check.
+        self::assertFalse($persister->canRefuseDetachment('ownedFolders', HasMany::make('labels', 'folderLabels')->fillUsing(static fn(mixed $folder): mixed => $folder)->build()));
+        self::assertFalse($persister->canRefuseDetachment('ownedFolders', MorphToMany::make('labels', ['folderLabels'])->identifiedBy(static fn(): array => [])->build()));
     }
 
     /**
