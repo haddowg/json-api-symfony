@@ -1964,8 +1964,12 @@ render as stored, without a load, so a missing row of an unguarded type keeps it
 `GET /campaigns/{id}/relationships/target` follows the same rule.
 
 `?include=target` loads every type's targets the same way, one query per type, and a row
-that doesn't come back renders as `data: null` and stays out of `included`. Includes
-beneath the target, such as `target.region`, follow the usual walk. A nested include only
+that doesn't come back renders as `data: null` and stays out of `included`, whatever the
+type's guard. So a pair naming an unguarded type whose row is gone renders as stored on a
+plain read and as `data: null` once the relation is included. The include stays `null`
+because a client that asked for the target expects a full resource in `included`, and a
+bare identifier there would break its types. Includes beneath the target, such as
+`target.region`, follow the usual walk. A nested include only
 some of the types declare, such as `target.client` when only agencies have a `client`,
 loads for the targets whose type declares it, and the others render without it.
 `GET /campaigns/{id}/target?include=client` recognises `client` whichever type the target
