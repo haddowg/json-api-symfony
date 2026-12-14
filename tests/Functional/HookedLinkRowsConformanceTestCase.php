@@ -37,12 +37,32 @@ abstract class HookedLinkRowsConformanceTestCase extends JsonApiFunctionalTestCa
      */
     abstract protected function storedPositions(int $user): array;
 
+    /**
+     * Stores a link row naming the stored type `$type` for user `$user`.
+     */
+    abstract protected function storeCompany(int $user, string $type, int $id): void;
+
     #[Test]
     public function aMorphFilterComparesTheDeclaredRows(): void
     {
         self::assertSame(['1', '2'], $this->ids($this->get('/users?filter[company][type]=advertisers&filter[company][id]=2')));
         self::assertSame(['1', '3'], $this->ids($this->get('/users?filter[company][type]=publishers&filter[company][id]=1')));
         self::assertSame([], $this->ids($this->get('/users?filter[company][type]=publishers&filter[company][id]=9')));
+    }
+
+    #[Test]
+    public function everyStoredValueATypeMapsReadsAndFiltersAsThatType(): void
+    {
+        $this->storeCompany(4, 'agency', 3);
+
+        self::assertSame(['agencies:3'], $this->keys($this->at($this->get('/users/4'), 'data', 'relationships', 'companies', 'data')));
+        self::assertSame(['1', '4'], $this->ids($this->get('/users?filter[company][type]=agencies&filter[company][id]=3')));
+
+        $response = $this->handle('/users/4/relationships/companies', 'POST', ['data' => [['type' => 'advertisers', 'id' => '1']]]);
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame(['agency:3', 'advertisers:1'], $this->storedCompanies(4));
+        self::assertSame(['advertisers:1', 'agencies:3'], $this->keys($this->at($this->get('/users/4'), 'data', 'relationships', 'companies', 'data')));
+        self::assertSame([['companies', Mode::Add, ['advertisers:1']]], HookedRowsMtmUserResource::$fills);
     }
 
     #[Test]

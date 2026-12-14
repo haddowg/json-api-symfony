@@ -75,7 +75,13 @@ final class HookedRowsMtmUserResource extends MtmUserResource implements Resourc
             ->countable()
             ->storedAs('userCompanies')
             ->through(MtmUserCompany::class)
-            ->identifiedByRows(owner: 'user', type: 'companyType', id: 'companyId')
+            // `agency` is a legacy stored value the hook never writes; it still reads as an agency.
+            ->identifiedByRows(owner: 'user', type: 'companyType', id: 'companyId', typeMap: [
+                'agencies' => 'agencies',
+                'agency' => 'agencies',
+                'advertisers' => 'advertisers',
+                'publishers' => 'publishers',
+            ])
             ->fillUsing(static fn(mixed $user, mixed $linkage, array $data): mixed => self::recorded('companies', $user, $linkage, $data));
     }
 

@@ -53,6 +53,11 @@ class DoctrineHookedLinkRowsTest extends HookedLinkRowsConformanceTestCase
         return $positions;
     }
 
+    protected function storeCompany(int $user, string $type, int $id): void
+    {
+        $this->entityManager()->getConnection()->insert('mtm_user_company', ['user_id' => $user, 'companyType' => $type, 'companyId' => $id]);
+    }
+
     protected function assertSnapshot(array $expected, ?array $snapshot): void
     {
         // Nothing flushed the hook's change before the update hook ran, so the collection's

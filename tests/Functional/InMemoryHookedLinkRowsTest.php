@@ -31,6 +31,11 @@ class InMemoryHookedLinkRowsTest extends HookedLinkRowsConformanceTestCase
         return $positions;
     }
 
+    protected function storeCompany(int $user, string $type, int $id): void
+    {
+        $this->user($user)?->addCompany($type, $id);
+    }
+
     protected function assertSnapshot(array $expected, ?array $snapshot): void
     {
         // The in-memory store keeps a plain collection, which has no snapshot to compare.
