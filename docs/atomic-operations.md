@@ -161,6 +161,32 @@ needs `Delete`, and every relationship operation needs `Update`. Anything else i
 `403` `ATOMIC_OPERATION_NOT_EXPOSED`, so a `readOnly: true` type can't be written
 through a batch.
 
+A type can also stay out of batches altogether while keeping its own write endpoints.
+Declare it `#[AsJsonApiResource(atomic: false)]` when a write has to run in a request of its
+own, for example because it calls an outside service that can't be rolled back. A batch
+naming that type, in an operation's `ref`, `href` or resource object, is refused up front
+with a `403` `ATOMIC_OPERATIONS_NOT_SUPPORTED`, the same refusal a type whose persister is
+not transactional gets (see below). A batch may still link to such a type from another
+type's relationships, because that writes nothing of the linked type.
+
+`atomic: false` governs the type only as the target of an operation. A relation written
+through a foreign key into such a type still writes its rows inside the batch, and its
+persister joins the batch's transaction as it does for any other type.
+
+The [OpenAPI document](openapi.md) follows both refusals. A type declared `atomic: false`,
+or written through a persister that is not transactional, has no `<Type>AtomicAdd` or
+`<Type>AtomicUpdate`, no branch in the `AtomicAddOperation`, `AtomicUpdateOperation` or
+`AtomicResult` unions, and no error codes on `POST /operations` from its writes. The shared
+remove and relationship operations refuse a `ref` naming it with a `not` on its `type`. It
+keeps its `<Type>AtomicIdentifier`, so another type's operations can still link to it, and
+`ATOMIC_OPERATIONS_NOT_SUPPORTED` stays documented on the endpoint. The schemas only refuse
+an operation that names the type in its `ref`: one that addresses it by `href` still
+matches, and the batch refuses it at runtime. A type that takes writes but has no persister
+at all is left out the same way, and a batch naming it gets a `404`
+`ATOMIC_TARGET_TYPE_UNKNOWN`. When every type taking a write can join a batch, the document
+is the same as it always was, and when one can't, the document's `x-generator` contract
+rises to the tier that describes these schemas.
+
 ## All or nothing
 
 The whole batch runs inside one transaction opened on every participating

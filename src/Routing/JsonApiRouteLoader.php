@@ -136,7 +136,7 @@ final class JsonApiRouteLoader extends Loader
     private const string RESERVED_ACTIONS_SEGMENT = '-actions';
 
     /**
-     * @param array<string, array<string, array{uriType: string, isResource: bool, hasHydrator: bool, hasRelations: bool, operations: list<string>, relatedOnly?: bool, singleton?: bool, tags: list<string>, responses: array<string, list<array{status: int, jobType?: string, raw?: array<string, mixed>, description?: string, mediaType?: string}>>}>> $routeDescriptorsByServer       keyed by server name, then by JSON:API type
+     * @param array<string, array<string, array{uriType: string, isResource: bool, hasHydrator: bool, hasRelations: bool, operations: list<string>, relatedOnly?: bool, atomic?: bool, singleton?: bool, tags: list<string>, responses: array<string, list<array{status: int, jobType?: string, raw?: array<string, mixed>, description?: string, mediaType?: string}>>}>> $routeDescriptorsByServer       keyed by server name, then by JSON:API type
      * @param array<string, list<array{uriType: string, type: string, path: string, methods: list<string>, scope: string, name: string, singleton?: bool}>> $actionRouteDescriptorsByServer keyed by server name; the custom-action routes to emit before the generic routes
      * @param ?IdEncoderResolver                                                                                                                          $idEncoders                     resolves each type's route `{id}` pattern (null in a bare scalar-only test wiring)
      */

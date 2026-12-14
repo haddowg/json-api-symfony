@@ -70,6 +70,12 @@ use haddowg\JsonApiBundle\Operation\Operation;
  * Combining it with a non-empty `operations` list or `readOnly` is a constructor
  * `\LogicException`, and mounting a custom action on it fails the container build.
  *
+ * `atomic: false` keeps the type out of Atomic Operations batches even when its persister
+ * is transactional, for a write that must run in a request of its own. A batch naming it
+ * is refused with `403 ATOMIC_OPERATIONS_NOT_SUPPORTED` before any write, and the OpenAPI
+ * document leaves it out of the batch's schemas, as it does a type whose persister is not
+ * transactional.
+ *
  * `cacheHeaders` declares **declarative HTTP cache headers** for the type's safe
  * (`GET`) reads: a map of `max_age`,
  * `s_maxage` (shared/CDN), `public`/`private`, `no_cache`, `must_revalidate` and
@@ -248,6 +254,7 @@ final readonly class AsJsonApiResource
      * @param array<string, list<string>>                                          $operationScopes   per-operation OAuth scope overrides, keyed like `operationExamples`; `[]` needs none
      * @param list<string>                                                         $deprecatedOperations the operations deprecated on their own, by core's operation name (`delete`, `fetchRelated.<relation>`, ...)
      * @param bool                                                                 $relatedOnly    the type serves no endpoint of its own, only as a related, included or action input type; mutually exclusive with a non-empty `operations` and with `readOnly`
+     * @param bool                                                                 $atomic         `false` keeps the type out of Atomic Operations batches: a batch naming it is refused up front and the OpenAPI document leaves it out of the batch's schemas
      */
     public function __construct(
         public ?string $type = null,
@@ -282,6 +289,7 @@ final readonly class AsJsonApiResource
         public array $operationScopes = [],
         public array $deprecatedOperations = [],
         public bool $relatedOnly = false,
+        public bool $atomic = true,
     ) {
         if ($singular !== null && \trim($singular) === '') {
             throw new \LogicException(

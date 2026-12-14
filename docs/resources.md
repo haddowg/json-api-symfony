@@ -253,6 +253,16 @@ Declaring `relatedOnly: true` with a non-empty `operations` list or with `readOn
 is a constructor `\LogicException`, and mounting a custom action on a related-only type
 fails the container build. A related-only type needs no provider or persister.
 
+#### `atomic: false`: a type kept out of batches
+
+`#[AsJsonApiResource(atomic: false)]` keeps its own endpoints but can't be written inside an
+[Atomic Operations](atomic-operations.md#what-a-batch-can-write) batch. A batch naming it is
+refused with a `403` `ATOMIC_OPERATIONS_NOT_SUPPORTED` before any write, and the OpenAPI
+document leaves it out of the batch's schemas. Use it for a type whose persister is
+transactional but whose writes should still run one request at a time. It governs the type
+only as a batch target: a relation written through a foreign key into such a type still
+writes it inside a batch.
+
 ## Singleton types
 
 Some types have one resource per caller: an inbox, a settings record, the signed-in

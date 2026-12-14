@@ -5,9 +5,13 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\Tests\Functional\App\Doctrine;
 
 use Doctrine\Bundle\DoctrineBundle\DoctrineBundle;
+use haddowg\JsonApiBundle\DataProvider\InMemoryDataProvider;
 use haddowg\JsonApiBundle\JsonApiBundle;
 use haddowg\JsonApiBundle\Routing\JsonApiRouteLoader;
+use haddowg\JsonApiBundle\Tests\Functional\App\Atomic\NonTransactionalTagPersister;
 use haddowg\JsonApiBundle\Tests\Functional\App\PinnedConfigDefaults;
+use haddowg\JsonApiBundle\Tests\Functional\App\Resource\TagResource;
+use haddowg\JsonApiBundle\Tests\Functional\App\WritableTagFactory;
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
 use Symfony\Component\Config\Loader\LoaderInterface;
@@ -23,7 +27,8 @@ use Zenstruck\Foundry\ZenstruckFoundryBundle;
  * Doctrine read provider + write persister (the `-128` fallbacks), with
  * `atomic_operations` enabled so the kernel serves `POST /operations`. The Doctrine
  * persister IS transactional (its `EntityManager`), so every entity-mapped type
- * takes part in a batch.
+ * takes part in a batch, except `drafts`, which declares `atomic: false`. A `tags` type
+ * written through a persister that is not transactional is refused too.
  */
 final class AtomicDoctrineTestKernel extends Kernel
 {
@@ -111,6 +116,18 @@ final class AtomicDoctrineTestKernel extends Kernel
         $services->set(DoctrineArticleResource::class);
         $services->set(DoctrineAuthorResource::class);
         $services->set(DoctrineCommentResource::class);
+
+        // The refusal witnesses: `tags` writes through a persister that is not
+        // transactional, and `drafts` through the Doctrine one but declares `atomic: false`.
+        $services->set(TagResource::class);
+        $services->set('test.tags_provider', InMemoryDataProvider::class)
+            ->factory([WritableTagFactory::class, 'createProvider'])
+            ->tag(JsonApiBundle::DATA_PROVIDER_TAG);
+        $services->set('test.tags_persister', NonTransactionalTagPersister::class)
+            ->tag(JsonApiBundle::DATA_PERSISTER_TAG);
+        $services->set(DoctrineDraftResource::class);
+        // `memos` may be batched and links to a draft, which may not.
+        $services->set(DoctrineMemoResource::class);
     }
 
     protected function configureRoutes(RoutingConfigurator $routes): void

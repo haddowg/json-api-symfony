@@ -21,12 +21,15 @@ use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigura
 use Symfony\Component\HttpKernel\Kernel;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 
+use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
+
 /**
  * The in-memory **Atomic Operations** kernel: the `articles`/`authors`/`comments`
  * relationship graph (writable, over ONE shared {@see \haddowg\JsonApiBundle\DataProvider\InMemorySnapshotCoordinator}
  * so an atomic rollback restores cross-store object identity) PLUS a `tags` type
  * whose persister is deliberately NON-transactional ({@see NonTransactionalTagPersister})
- * — the pre-flight-refusal witness. `atomic_operations` is enabled, so the kernel
+ * — the pre-flight-refusal witness — and a `drafts` type declared `atomic: false`, the
+ * opt-out witness. `atomic_operations` is enabled, so the kernel
  * serves `POST /operations`.
  *
  * The `comments` resource is the {@see ThrowingAfterCreateCommentResource}: its
@@ -135,6 +138,26 @@ final class AtomicInMemoryTestKernel extends Kernel
             ->tag(JsonApiBundle::DATA_PROVIDER_TAG);
 
         $services->set('test.tags_persister', NonTransactionalTagPersister::class)
+            ->tag(JsonApiBundle::DATA_PERSISTER_TAG);
+
+        // The opt-out witness: `drafts` writes through a transactional persister, but its
+        // resource declares `atomic: false`, so a batch naming it is refused all the same.
+        $services->set(DraftResource::class);
+        $services->set('test.drafts_provider', InMemoryDataProvider::class)
+            ->factory([DraftFactory::class, 'createProvider'])
+            ->tag(JsonApiBundle::DATA_PROVIDER_TAG);
+        $services->set('test.drafts_persister', InMemoryDataPersister::class)
+            ->factory([DraftFactory::class, 'createPersister'])
+            ->args([service('test.drafts_provider')])
+            ->tag(JsonApiBundle::DATA_PERSISTER_TAG);
+        // `memos` may be batched and links to a draft, which may not.
+        $services->set(MemoResource::class);
+        $services->set('test.memos_provider', InMemoryDataProvider::class)
+            ->factory([DraftFactory::class, 'createMemoProvider'])
+            ->tag(JsonApiBundle::DATA_PROVIDER_TAG);
+        $services->set('test.memos_persister', InMemoryDataPersister::class)
+            ->factory([DraftFactory::class, 'createMemoPersister'])
+            ->args([service('test.memos_provider'), service('test.drafts_provider')])
             ->tag(JsonApiBundle::DATA_PERSISTER_TAG);
     }
 

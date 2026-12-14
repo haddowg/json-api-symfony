@@ -6,6 +6,7 @@ namespace haddowg\JsonApiBundle\Tests\OpenApi\Metadata;
 
 use haddowg\JsonApi\OpenApi\Metadata\ActionInputMode;
 use haddowg\JsonApi\OpenApi\Metadata\ActionScope;
+use haddowg\JsonApi\OpenApi\Metadata\DeclaresAtomicTypes;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresDefaultSort;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresExampleGeneration;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresNamedOperationExtensions;
@@ -396,6 +397,44 @@ final class MetadataSourceTest extends TestCase
     }
 
     #[Test]
+    public function atomicTypesAreNullWhenEveryTypeTakingAWriteCanJoinABatch(): void
+    {
+        $atomic = $this->source(atomicEnabled: true, persisters: [new TransactionalStubPersister(['articles', 'people'])])->forServer()->atomicOperations();
+
+        self::assertInstanceOf(DeclaresAtomicTypes::class, $atomic);
+        self::assertNull($atomic->types());
+    }
+
+    #[Test]
+    public function atomicTypesAreNullWithoutPersisters(): void
+    {
+        $atomic = $this->source(atomicEnabled: true)->forServer()->atomicOperations();
+
+        self::assertInstanceOf(DeclaresAtomicTypes::class, $atomic);
+        self::assertNull($atomic->types());
+    }
+
+    #[Test]
+    public function atomicTypesLeaveOutATypeWhosePersisterIsNotTransactional(): void
+    {
+        $source = $this->source(atomicEnabled: true, persisters: [new UndeclaringArticlePersister(), new TransactionalStubPersister(['people'])]);
+
+        foreach ([$source->forServer()->atomicOperations(), $source->combined()->atomicOperations()] as $atomic) {
+            self::assertInstanceOf(DeclaresAtomicTypes::class, $atomic);
+            self::assertSame(['people'], $atomic->types());
+        }
+    }
+
+    #[Test]
+    public function atomicTypesLeaveOutATypeDeclaredAtomicFalse(): void
+    {
+        $atomic = $this->source(atomicEnabled: true, persisters: [new TransactionalStubPersister(['articles', 'people'])], optedOutOfAtomic: ['people'])->forServer()->atomicOperations();
+
+        self::assertInstanceOf(DeclaresAtomicTypes::class, $atomic);
+        self::assertSame(['articles'], $atomic->types());
+    }
+
+    #[Test]
     public function combinedCarriesTheAtomicMetadataWhenEnabled(): void
     {
         // The extension is global, so the combined document carries it too.
@@ -691,8 +730,10 @@ final class MetadataSourceTest extends TestCase
      * @param array<string, list<array{status: int, jobType?: string}>>               $articleResponses per-operation response overrides for the articles descriptor
      * @param list<class-string<\haddowg\JsonApi\Schema\Profile\ProfileInterface>>|null $profiles         the profiles the server registers; null uses the ServerFactory default
      * @param array<string, bool>                                                       $exampleGeneration whether each server generates operation examples, by server name
+     * @param list<DataPersisterInterface>                                              $persisters       further persisters to register
+     * @param list<string>                                                              $optedOutOfAtomic the types whose descriptor declares `atomic: false`
      */
-    private function source(?ResourceSecurityRegistry $security = null, ?ServerDocumentConfig $config = null, bool $atomicEnabled = false, string $atomicPath = '/operations', ?ResourceDescriptionRegistry $descriptions = null, bool $describedArticle = false, array $articleResponses = [], ?array $profiles = null, array $exampleGeneration = [], ?DataPersisterInterface $persister = null): MetadataSource
+    private function source(?ResourceSecurityRegistry $security = null, ?ServerDocumentConfig $config = null, bool $atomicEnabled = false, string $atomicPath = '/operations', ?ResourceDescriptionRegistry $descriptions = null, bool $describedArticle = false, array $articleResponses = [], ?array $profiles = null, array $exampleGeneration = [], ?DataPersisterInterface $persister = null, array $persisters = [], array $optedOutOfAtomic = []): MetadataSource
     {
         $article = $describedArticle ? new DescribedArticleResource() : new ArticleResource();
         $person = new PersonResource();
@@ -705,13 +746,17 @@ final class MetadataSourceTest extends TestCase
 
         $serverProvider = $this->serverProvider($resourceLocator, ['snippets' => $snippetSerializer], $profiles);
 
-        $descriptors = new RouteDescriptorRegistry([
-            ServerProvider::DEFAULT_SERVER => [
-                'articles' => $this->descriptor('articles', true, ['Content'], responses: $articleResponses),
-                'people' => $this->descriptor('people', true, []),
-                'snippets' => $this->descriptor('snippets', false, [], operations: []),
-            ],
-        ]);
+        $descriptors = [
+            'articles' => $this->descriptor('articles', true, ['Content'], responses: $articleResponses),
+            'people' => $this->descriptor('people', true, []),
+            'snippets' => $this->descriptor('snippets', false, [], operations: []),
+        ];
+        foreach ($descriptors as $type => $descriptor) {
+            if (\in_array($type, $optedOutOfAtomic, true)) {
+                $descriptors[$type] = [...$descriptor, 'atomic' => false];
+            }
+        }
+        $descriptors = new RouteDescriptorRegistry([ServerProvider::DEFAULT_SERVER => $descriptors]);
 
         $actions = new ActionRegistry($this->emptyContainer(), [
             ActionRegistry::key(ServerProvider::DEFAULT_SERVER, 'articles', BundleActionScope::Resource, 'publish') => [
@@ -747,8 +792,8 @@ final class MetadataSourceTest extends TestCase
             exampleGeneration: $exampleGeneration,
             // No provider serves a related type, so the persister alone answers whether
             // linkage can miss.
-            persisters: $persister !== null ? new DataPersisterRegistry([$persister]) : null,
-            relatedReads: $persister !== null ? new RelatedReadRouter(new DataProviderRegistry([])) : null,
+            persisters: $persister !== null || $persisters !== [] ? new DataPersisterRegistry($persister !== null ? [$persister, ...$persisters] : $persisters) : null,
+            relatedReads: $persister !== null || $persisters !== [] ? new RelatedReadRouter(new DataProviderRegistry([])) : null,
         );
     }
 
@@ -1144,4 +1189,43 @@ final class DeclaringArticlePersister extends UndeclaringArticlePersister implem
     {
         return $this->refuses;
     }
+}
+
+/**
+ * A transactional persister for the named types.
+ */
+final class TransactionalStubPersister extends \haddowg\JsonApiBundle\DataPersister\AbstractDataPersister implements \haddowg\JsonApiBundle\DataPersister\TransactionalDataPersisterInterface
+{
+    /**
+     * @param list<string> $types
+     */
+    public function __construct(private readonly array $types) {}
+
+    public function supports(string $type): bool
+    {
+        return \in_array($type, $this->types, true);
+    }
+
+    public function instantiate(string $type): object
+    {
+        return new \stdClass();
+    }
+
+    public function create(string $type, object $entity): object
+    {
+        return $entity;
+    }
+
+    public function update(string $type, object $entity): object
+    {
+        return $entity;
+    }
+
+    public function delete(string $type, object $entity): void {}
+
+    public function beginTransaction(): void {}
+
+    public function commit(): void {}
+
+    public function rollback(): void {}
 }

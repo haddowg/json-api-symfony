@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace haddowg\JsonApiBundle\Tests\Functional;
 
+use haddowg\JsonApiBundle\OpenApi\DocumentFactory;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\HttpKernelInterface;
@@ -593,6 +595,122 @@ abstract class AtomicOperationsConformanceTestCase extends JsonApiFunctionalTest
         self::assertSame('authors', $this->member($related, 'data', 'type'));
         self::assertSame('1', $this->member($related, 'data', 'id'));
         self::assertSame('Ada Lovelace', $this->member($related, 'data', 'attributes', 'name'));
+    }
+
+    /**
+     * @param array<string, mixed> $refused
+     */
+    #[Test]
+    #[Group('spec:atomic')]
+    #[TestWith(['not transactional', ['op' => 'add', 'data' => ['type' => 'tags', 'attributes' => ['name' => 'new-tag']]]], 'add of a type whose persister is not transactional')]
+    #[TestWith(['not transactional', ['op' => 'update', 'ref' => ['type' => 'tags', 'id' => '1'], 'data' => ['type' => 'tags', 'id' => '1', 'attributes' => ['name' => 'Renamed']]]], 'update of a type whose persister is not transactional')]
+    #[TestWith(['not transactional', ['op' => 'update', 'ref' => ['type' => 'tags', 'id' => '1', 'relationship' => 'article'], 'data' => null]], 'relationship update of a type whose persister is not transactional')]
+    #[TestWith(['atomic: false', ['op' => 'add', 'data' => ['type' => 'drafts', 'attributes' => ['title' => 'Kept apart']]]], 'add of a type declared atomic: false')]
+    #[TestWith(['atomic: false', ['op' => 'remove', 'ref' => ['type' => 'drafts', 'id' => '1']]], 'remove of a type declared atomic: false')]
+    public function aBatchNamingATypeItCannotWriteIsRefusedBeforeAnyWrite(string $reason, array $refused): void
+    {
+        // Op 0 is a valid article update; op 1 names a type a batch may not write, so the
+        // whole batch is refused in pre-flight, before op 0 writes anything.
+        $response = $this->atomic([
+            [
+                'op' => 'update',
+                'ref' => ['type' => 'articles', 'id' => '1'],
+                'data' => ['type' => 'articles', 'id' => '1', 'attributes' => ['title' => 'Must not persist']],
+            ],
+            $refused,
+        ]);
+
+        self::assertSame(403, $response->getStatusCode(), (string) $response->getContent());
+        $error = $this->errors($response)[0] ?? [];
+        self::assertSame('ATOMIC_OPERATIONS_NOT_SUPPORTED', $error['code'] ?? null);
+        self::assertIsString($error['detail'] ?? null);
+        self::assertStringContainsString($reason, $error['detail']);
+        self::assertSame('JSON:API in PHP', $this->attributesOf($this->handle('/articles/1'))['title'] ?? null);
+    }
+
+    #[Test]
+    #[Group('spec:atomic')]
+    public function aBatchOfTheOtherTypesStillCommits(): void
+    {
+        $response = $this->atomic([
+            [
+                'op' => 'update',
+                'ref' => ['type' => 'articles', 'id' => '1'],
+                'data' => ['type' => 'articles', 'id' => '1', 'attributes' => ['title' => 'Batched']],
+            ],
+            ['op' => 'add', 'data' => ['type' => 'authors', 'attributes' => ['name' => 'Grace Hopper']]],
+        ]);
+
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame('Batched', $this->attributesOf($this->handle('/articles/1'))['title'] ?? null);
+    }
+
+    #[Test]
+    #[Group('spec:atomic')]
+    public function aBatchMayLinkToATypeItCannotWrite(): void
+    {
+        $draft = $this->handle('/drafts', 'POST', ['data' => ['type' => 'drafts', 'attributes' => ['title' => 'Linked']]]);
+        self::assertSame(201, $draft->getStatusCode(), (string) $draft->getContent());
+        $draftDocument = \json_decode((string) $draft->getContent(), true, flags: \JSON_THROW_ON_ERROR);
+        self::assertIsArray($draftDocument);
+        /** @var array<string, mixed> $draftDocument */
+        $draftId = $this->member($draftDocument, 'data', 'id');
+        self::assertIsString($draftId);
+
+        $response = $this->atomic([[
+            'op' => 'add',
+            'data' => [
+                'type' => 'memos',
+                'attributes' => ['title' => 'About the draft'],
+                'relationships' => ['draft' => ['data' => ['type' => 'drafts', 'id' => $draftId]]],
+            ],
+        ]]);
+
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        $memoId = $this->member($this->results($response)[0] ?? [], 'data', 'id');
+        self::assertIsString($memoId);
+        self::assertSame(['type' => 'drafts', 'id' => $draftId], $this->linkageOf('/memos/' . $memoId . '/relationships/draft'));
+    }
+
+    #[Test]
+    #[Group('spec:atomic')]
+    public function aTypeDeclaredAtomicFalseIsStillWrittenOnItsOwn(): void
+    {
+        $response = $this->handle('/drafts', 'POST', ['data' => ['type' => 'drafts', 'attributes' => ['title' => 'On its own']]]);
+
+        self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
+    }
+
+    #[Test]
+    #[Group('spec:openapi')]
+    public function theDocumentLeavesTheTypesABatchCannotWriteOutOfTheBatch(): void
+    {
+        $factory = static::getContainer()->get(DocumentFactory::class);
+        self::assertInstanceOf(DocumentFactory::class, $factory);
+        $schemas = $this->member($factory->forServer()->toArray(), 'components', 'schemas');
+        self::assertIsArray($schemas);
+
+        foreach (['TagsAtomicAdd', 'TagsAtomicUpdate', 'DraftsAtomicAdd', 'DraftsAtomicUpdate'] as $name) {
+            self::assertArrayNotHasKey($name, $schemas);
+        }
+        self::assertArrayHasKey('ArticlesAtomicAdd', $schemas);
+
+        $mapping = $this->member($schemas, 'AtomicAddOperation', 'properties', 'data', 'discriminator', 'mapping');
+        self::assertIsArray($mapping);
+        self::assertSame(['articles', 'authors', 'comments', 'memos'], \array_keys($mapping));
+
+        // A remove of either is refused by `ref`; a relationship operation of `tags`, the
+        // one with a relation, too.
+        $excluded = static fn(string ...$types): array => ['not' => ['anyOf' => \array_map(
+            static fn(string $type): array => ['properties' => ['type' => ['type' => 'string', 'const' => $type]], 'required' => ['type']],
+            $types,
+        )]];
+        $remove = $this->member($schemas, 'AtomicRemoveOperation', 'properties', 'ref', 'allOf');
+        self::assertIsArray($remove);
+        self::assertSame($excluded('tags', 'drafts'), $remove[1]);
+        $relationship = $this->member($schemas, 'AtomicRelationshipUpdateOperation', 'properties', 'ref', 'allOf');
+        self::assertIsArray($relationship);
+        self::assertSame(['not' => ['properties' => ['type' => ['type' => 'string', 'const' => 'tags']], 'required' => ['type']]], $relationship[1]);
     }
 
     #[Test]

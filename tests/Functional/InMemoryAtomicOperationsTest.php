@@ -16,8 +16,7 @@ use PHPUnit\Framework\Attributes\Test;
  * in-memory object graph (with the cross-store snapshot coordinator). `afterBoot()`
  * resets the factory so each test boots a fresh, unmutated graph.
  *
- * It also carries the in-memory-only cases: a batch touching the non-transactional
- * `tags` type is refused before any write, and a genuinely attribute-less `add`
+ * It also carries the in-memory-only case of a genuinely attribute-less `add`
  * carrying a `lid` (infeasible on Doctrine, whose constructor-less instantiation
  * skips NOT-NULL attribute defaults).
  */
@@ -31,32 +30,6 @@ final class InMemoryAtomicOperationsTest extends AtomicOperationsConformanceTest
     protected static function getKernelClass(): string
     {
         return AtomicInMemoryTestKernel::class;
-    }
-
-    #[Test]
-    #[Group('spec:atomic')]
-    public function aBatchTouchingANonTransactionalTypeIsRefusedBeforeAnyWrite(): void
-    {
-        // Op 0 is a valid article update; op 1 touches `tags`, whose persister is NOT
-        // transactional — so the whole batch is refused in pre-flight, before op 0
-        // writes anything.
-        $response = $this->atomic([
-            [
-                'op' => 'update',
-                'ref' => ['type' => 'articles', 'id' => '1'],
-                'data' => ['type' => 'articles', 'id' => '1', 'attributes' => ['title' => 'Must not persist']],
-            ],
-            [
-                'op' => 'add',
-                'data' => ['type' => 'tags', 'attributes' => ['name' => 'new-tag']],
-            ],
-        ]);
-
-        self::assertSame(403, $response->getStatusCode(), (string) $response->getContent());
-        self::assertSame('ATOMIC_OPERATIONS_NOT_SUPPORTED', $this->errors($response)[0]['code'] ?? null);
-
-        // Pre-flight refused before any write: article 1 keeps its original title.
-        self::assertSame('JSON:API in PHP', $this->attributesOf($this->handle('/articles/1'))['title'] ?? null);
     }
 
     #[Test]

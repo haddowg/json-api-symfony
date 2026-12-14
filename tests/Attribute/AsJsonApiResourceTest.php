@@ -66,6 +66,13 @@ final class AsJsonApiResourceTest extends TestCase
     }
 
     #[Test]
+    public function aTypeJoinsAtomicBatchesUnlessDeclaredOtherwise(): void
+    {
+        self::assertTrue((new AsJsonApiResource())->atomic);
+        self::assertFalse((new AsJsonApiResource(atomic: false))->atomic);
+    }
+
+    #[Test]
     public function relatedOnlyWithOperationsIsRejected(): void
     {
         $this->expectException(\LogicException::class);

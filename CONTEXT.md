@@ -151,6 +151,9 @@ How a custom action reads its request: `None`, `Document` (a JSON:API document) 
 **Atomic batch**:
 One `POST /operations` request, run as a single transaction through the CRUD handler.
 
+**Atomic participation**:
+Whether a type may be written in an atomic batch: its persister is transactional and its resource is not declared `atomic: false`. The executor's pre-flight refuses a batch naming any other type, and the OpenAPI document leaves those types out of the batch's schemas.
+
 **Async accept**:
 A persister's `AcceptedForProcessing` return, rendered as a `202` instead of the written resource.
 

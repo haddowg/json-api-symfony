@@ -983,6 +983,8 @@ final class JsonApiBundle extends AbstractBundle
                     // ResourceLocatorPass gives it no operations and refuses an action
                     // mounted on it.
                     'related_only' => $attribute->relatedOnly ? true : null,
+                    // A type kept out of Atomic Operations batches.
+                    'atomic' => $attribute->atomic ? null : false,
                     // The declarative authorization expressions,
                     // recorded as scalar tag attributes the ResourceSecurityPass reads
                     // into the ResourceSecurityRegistry, under each of the resource's servers.
