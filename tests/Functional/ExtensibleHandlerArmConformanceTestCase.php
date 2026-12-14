@@ -22,6 +22,8 @@ use PHPUnit\Framework\Attributes\Test;
  */
 abstract class ExtensibleHandlerArmConformanceTestCase extends JsonApiFunctionalTestCase
 {
+    use RefusesListForSingleValueFilter;
+
     #[Test]
     #[Group('spec:fetching-filtering')]
     public function aCustomFilterArmKeepsRowsByRelationCount(): void
@@ -72,6 +74,16 @@ abstract class ExtensibleHandlerArmConformanceTestCase extends JsonApiFunctional
         // the push-down sort survives the LIMIT/OFFSET window (the Doctrine HIDDEN
         // ORDER BY select is carried into the paged query).
         self::assertSame(['4', '5'], $this->orderedIds('/articles?sort=commentCount,id&page[size]=2'));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-filtering')]
+    #[Group('spec:errors')]
+    public function aCustomFilterTakingASingleValueRefusesTheArrayForm(): void
+    {
+        // Without a declared list the custom filter is documented as one value, so the
+        // array form never reaches its arm, where (int) ['2'] would read as 1.
+        $this->assertListRefused('/articles', 'filter[minComments][]=2', 'minComments');
     }
 
     /**

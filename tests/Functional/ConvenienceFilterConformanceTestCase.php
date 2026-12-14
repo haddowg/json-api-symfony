@@ -24,6 +24,8 @@ use PHPUnit\Framework\Attributes\Test;
  */
 abstract class ConvenienceFilterConformanceTestCase extends JsonApiFunctionalTestCase
 {
+    use RefusesListForSingleValueFilter;
+
     #[Test]
     #[Group('spec:fetching-filtering')]
     public function aContainsFilterMatchesASubstringCaseInsensitively(): void
@@ -158,6 +160,38 @@ abstract class ConvenienceFilterConformanceTestCase extends JsonApiFunctionalTes
         $error = $this->firstError($this->decode($response));
         self::assertSame('FILTER_VALUE_INVALID', $error['code'] ?? null);
         self::assertSame(['parameter' => 'filter[publishedRange]'], $error['source'] ?? null);
+    }
+
+    #[Test]
+    #[Group('spec:fetching-filtering')]
+    #[Group('spec:errors')]
+    public function aFilterTakingASingleValueRefusesTheArrayForm(): void
+    {
+        self::assertSame(['2'], $this->sortedIds('/articles?filter[title]=Second%20article'));
+        self::assertSame(['1'], $this->sortedIds('/articles?filter[titleHas]=json'));
+        self::assertSame(['2'], $this->sortedIds('/articles?filter[numericId]=2'));
+
+        $refused = [
+            'filter[title][]=Second%20article' => 'title',
+            'filter[title][]=Second%20article&filter[title][]=Building%20bundles' => 'title',
+            'filter[titleHas][]=json' => 'titleHas',
+            // The shape is refused before the integer constraint reads the member.
+            'filter[numericId][]=2' => 'numericId',
+            'filter[author.name][]=x' => 'author.name',
+            'filter[hasComments][]=1' => 'hasComments',
+        ];
+        foreach ($refused as $query => $key) {
+            $this->assertListRefused('/articles', $query, $key);
+        }
+    }
+
+    #[Test]
+    #[Group('spec:fetching-filtering')]
+    public function aSetFilterKeepsTheArrayAndTheDelimitedForms(): void
+    {
+        self::assertSame(['1', '2'], $this->sortedIds('/articles?filter[id][]=1&filter[id][]=2'));
+        self::assertSame(['1', '2'], $this->sortedIds('/articles?filter[id]=1,2'));
+        self::assertSame(['3'], $this->sortedIds('/articles?filter[id][]=3'));
     }
 
     #[Test]

@@ -918,6 +918,9 @@ A few translations carry nuance:
   core's `ListValue::members()`, as the in-memory handler does: an array as is, a
   string split on the delimiter while the list is delimited and kept whole when it is
   array-only. Without `acceptsList()` an array passes through and a string is split.
+  A filter that takes a single value never receives the array form: core refuses
+  `filter[<key>][]=…` with a `400` before the query is built, so `where()` and a custom
+  arm only ever see the scalar or the keyed object the filter documents.
   A `WhereIn` or `WhereNotIn` declaring `deserializeUsing()` then hands the members to
   that closure in one call and binds the list it returns, as the in-memory handler does.
 - **Empty-list semantics.** `WhereIn`/`WhereIdIn` with an empty list match nothing
