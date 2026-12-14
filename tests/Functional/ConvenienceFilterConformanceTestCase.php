@@ -165,7 +165,7 @@ abstract class ConvenienceFilterConformanceTestCase extends JsonApiFunctionalTes
     #[Test]
     #[Group('spec:fetching-filtering')]
     #[Group('spec:errors')]
-    public function aFilterTakingASingleValueRefusesTheArrayForm(): void
+    public function aFilterTakingASingleValueRefusesAnArray(): void
     {
         self::assertSame(['2'], $this->sortedIds('/articles?filter[title]=Second%20article'));
         self::assertSame(['1'], $this->sortedIds('/articles?filter[titleHas]=json'));
@@ -174,11 +174,14 @@ abstract class ConvenienceFilterConformanceTestCase extends JsonApiFunctionalTes
         $refused = [
             'filter[title][]=Second%20article' => 'title',
             'filter[title][]=Second%20article&filter[title][]=Building%20bundles' => 'title',
+            'filter[title][x]=Second%20article' => 'title',
+            'filter[title][min]=Second%20article' => 'title',
             'filter[titleHas][]=json' => 'titleHas',
             // The shape is refused before the integer constraint reads the member.
             'filter[numericId][]=2' => 'numericId',
             'filter[author.name][]=x' => 'author.name',
             'filter[hasComments][]=1' => 'hasComments',
+            'filter[hasComments][x]=1' => 'hasComments',
         ];
         foreach ($refused as $query => $key) {
             $this->assertListRefused('/articles', $query, $key);
@@ -192,6 +195,8 @@ abstract class ConvenienceFilterConformanceTestCase extends JsonApiFunctionalTes
         self::assertSame(['1', '2'], $this->sortedIds('/articles?filter[id][]=1&filter[id][]=2'));
         self::assertSame(['1', '2'], $this->sortedIds('/articles?filter[id]=1,2'));
         self::assertSame(['3'], $this->sortedIds('/articles?filter[id][]=3'));
+        // A string-keyed array still reads as the set's members, as it always has.
+        self::assertSame(['1', '2'], $this->sortedIds('/articles?filter[id][a]=1&filter[id][b]=2'));
     }
 
     #[Test]

@@ -237,21 +237,23 @@ final class ReadQueryTest extends MusicCatalogKernelTestCase
     #[Test]
     #[Group('spec:fetching-filtering')]
     #[Group('spec:errors')]
-    public function aFullTextSearchFilterRefusesTheArrayForm(): void
+    public function aFullTextSearchFilterRefusesAnArray(): void
     {
-        // FullTextSearch describes its parameter as one string, so the array form is
-        // refused before the arm, which would read it as an empty term and match everything.
-        $response = $this->handle('/artists?filter[q][]=abingdon');
+        // FullTextSearch describes its parameter as one string, so an array is refused
+        // before the arm, which would read it as an empty term and match everything.
+        foreach (['filter[q][]=abingdon', 'filter[q][term]=abingdon'] as $query) {
+            $response = $this->handle('/artists?' . $query);
 
-        self::assertSame(400, $response->getStatusCode(), (string) $response->getContent());
-        $errors = $this->decode($response)['errors'] ?? null;
-        self::assertIsArray($errors);
-        self::assertCount(1, $errors);
-        $error = $errors[0] ?? null;
-        self::assertIsArray($error);
-        self::assertSame('FILTER_VALUE_INVALID', $error['code'] ?? null);
-        self::assertSame('filter[q] takes a single value.', $error['detail'] ?? null);
-        self::assertSame(['parameter' => 'filter[q]'], $error['source'] ?? null);
+            self::assertSame(400, $response->getStatusCode(), (string) $response->getContent());
+            $errors = $this->decode($response)['errors'] ?? null;
+            self::assertIsArray($errors);
+            self::assertCount(1, $errors);
+            $error = $errors[0] ?? null;
+            self::assertIsArray($error);
+            self::assertSame('FILTER_VALUE_INVALID', $error['code'] ?? null);
+            self::assertSame('filter[q] takes a single value.', $error['detail'] ?? null);
+            self::assertSame(['parameter' => 'filter[q]'], $error['source'] ?? null);
+        }
     }
 
     #[Test]

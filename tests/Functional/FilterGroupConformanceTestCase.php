@@ -93,9 +93,10 @@ abstract class FilterGroupConformanceTestCase extends JsonApiFunctionalTestCase
     #[Test]
     #[Group('spec:fetching-filtering')]
     #[Group('spec:errors')]
-    public function aGroupFanningASingleValueRefusesTheArrayForm(): void
+    public function aGroupFanningASingleValueRefusesAnArray(): void
     {
         $this->assertListRefused('/articles', 'filter[search][]=nd', 'search');
+        $this->assertListRefused('/articles', 'filter[search][x]=nd', 'search');
         $this->assertListRefused('/articles', 'filter[scoped][]=a', 'scoped');
         $this->assertListRefused('/articles', 'filter[hotNews][]=1', 'hotNews');
     }

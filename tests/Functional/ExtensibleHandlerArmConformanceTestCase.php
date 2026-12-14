@@ -79,11 +79,12 @@ abstract class ExtensibleHandlerArmConformanceTestCase extends JsonApiFunctional
     #[Test]
     #[Group('spec:fetching-filtering')]
     #[Group('spec:errors')]
-    public function aCustomFilterTakingASingleValueRefusesTheArrayForm(): void
+    public function aCustomFilterTakingASingleValueRefusesAnArray(): void
     {
         // Without a declared list the custom filter is documented as one value, so the
-        // array form never reaches its arm, where (int) ['2'] would read as 1.
+        // array never reaches its arm, where (int) ['2'] would read as 1.
         $this->assertListRefused('/articles', 'filter[minComments][]=2', 'minComments');
+        $this->assertListRefused('/articles', 'filter[minComments][n]=2', 'minComments');
     }
 
     /**

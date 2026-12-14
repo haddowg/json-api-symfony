@@ -704,15 +704,16 @@ Mechanics, all decided in the handler before the `CollectionCriteria` is built:
   included, and a single string is a `400`. A `WhereIn` or `WhereNotIn` runs its
   `deserializeUsing()` after this check, so the constraints apply to the requested
   values and never to the list it returns;
-- a filter that takes a single value refuses the array form: `filter[title][]=x` on a
-  `Where` is a `400` `FILTER_VALUE_INVALID` at `filter[title]` with the detail
-  `filter[title] takes a single value.`, before any constraint runs. The set filters, a
-  declared list, a `Range`, a `WhereMorph` and a custom filter that declares a list or
-  describes an object or list parameter still take theirs; a group takes one only when
+- a filter that takes a single value refuses an array: `filter[title][]=x` or
+  `filter[title][x]=y` on a `Where` is a `400` `FILTER_VALUE_INVALID` at `filter[title]`
+  with the detail `filter[title] takes a single value.`, before any constraint runs. The
+  set filters and a declared list keep their lists, a `Range` its bounds, a `WhereMorph`
+  its `[type]` and `[id]`, and a custom filter that declares a list or describes an
+  object, list or styled parameter reads its own value; a group takes an array only when
   every child reading its value does. Core makes the check in
   [`FilterMatcher::directives()`](https://github.com/haddowg/json-api/blob/main/docs/filters.md#a-filter-that-takes-a-single-value),
-  so it holds without `symfony/validator` too, and a custom filter implementing neither
-  `AcceptsList` nor `DescribesQueryParameter` never sees a list;
+  so it holds without `symfony/validator` too, and a custom filter that reads a keyed
+  value must declare that shape through `DescribesQueryParameter`;
 - a requested key resolves through core's `FilterMatcher`, so a
   [filter family's](https://github.com/haddowg/json-api/blob/main/docs/filters.md#filter-families-keys-matched-by-prefix)
   key is validated against the constraints of the filter its resolver returns;
