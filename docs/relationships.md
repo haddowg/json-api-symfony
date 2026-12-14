@@ -1965,7 +1965,13 @@ render as stored, without a load, so a missing row of an unguarded type keeps it
 
 `?include=target` loads every type's targets the same way, one query per type, and a row
 that doesn't come back renders as `data: null` and stays out of `included`. Includes
-beneath the target, such as `target.region`, follow the usual walk.
+beneath the target, such as `target.region`, follow the usual walk. A nested include only
+some of the types declare, such as `target.client` when only agencies have a `client`,
+loads for the targets whose type declares it, and the others render without it.
+`GET /campaigns/{id}/target?include=client` answers the same way whichever type the target
+has, since a target of a relation over several types renders as a member of their union:
+the include paths it takes follow the relation, not the target type's own allowed and
+excluded include paths or maximum depth.
 `GET /campaigns/{id}/target` loads the one target and renders `data: null` when it is
 hidden or missing. A stored type the relation doesn't declare throws a `\LogicException`,
 which renders as a `500`.

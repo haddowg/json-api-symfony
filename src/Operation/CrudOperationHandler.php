@@ -1323,6 +1323,17 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             $serializer = $this->withPivotLinkage($server, $storedType ?? $serializer->getType($related), [$related], $serializer, $request);
         }
 
+        // A target of a relation over several types renders as a member of their union,
+        // like a polymorphic to-many's page, so the include paths it takes follow the
+        // relation, as the up-front include check reads them, not the one type it has.
+        if (\is_object($related) && \count($relation->relatedTypes()) > 1) {
+            $resolved = $serializer;
+            $serializer = new PolymorphicSerializer(
+                static fn(): SerializerInterface => $resolved,
+                PolymorphicSerializer::forRelation($relation, $server)->members(),
+            );
+        }
+
         return RelatedResponse::fromResource($related, $serializer);
     }
 

@@ -29,6 +29,8 @@ class AgencyResource extends AbstractResource
             Id::make(),
             Str::make('name'),
             BelongsTo::make('region', 'regions'),
+            // Advertisers declare no `client`, so `target.client` reaches agencies only.
+            BelongsTo::make('client', 'advertisers'),
         ];
     }
 }

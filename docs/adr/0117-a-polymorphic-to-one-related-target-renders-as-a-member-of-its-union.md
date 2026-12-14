@@ -1,0 +1,3 @@
+# A polymorphic to-one related target renders as a member of its union
+
+`GET /{type}/{id}/{morphTo}` rendered its target through that target type's own serializer, so a nested include only some of the relation's types declare answered `400` or `200` depending on the target, and the target type's root include safeguards applied at render though the up-front check judges the relation's union with none. A target of a relation over several types now renders through a `PolymorphicSerializer` over the relation's types, as a polymorphic to-many's page already does. A relation over one type keeps its type's serializer and safeguards.

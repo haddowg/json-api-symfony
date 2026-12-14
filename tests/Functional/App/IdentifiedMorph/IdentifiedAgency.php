@@ -23,5 +23,7 @@ class IdentifiedAgency
         public ?IdentifiedRegion $region = null,
         #[ORM\Column(type: 'boolean')]
         public bool $hidden = false,
+        #[ORM\ManyToOne(targetEntity: IdentifiedAdvertiser::class)]
+        public ?IdentifiedAdvertiser $client = null,
     ) {}
 }

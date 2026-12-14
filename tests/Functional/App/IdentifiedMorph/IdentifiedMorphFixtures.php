@@ -14,7 +14,8 @@ use haddowg\JsonApiBundle\Tests\Functional\App\IncludeScoping\HidingProvider;
  *  - 2 and 8: agency 1; 6 and 10: agency 3; 3: agency 2, which the scope hides;
  *  - 4: no target.
  *
- * Advertiser 1 and agency 1 are in region 1, the rest in region 2.
+ * Advertiser 1 and agency 1 are in region 1, the rest in region 2. Agency 1's client
+ * is advertiser 2 and agency 3's is advertiser 1. Advertisers have no client.
  */
 final class IdentifiedMorphFixtures
 {
@@ -49,16 +50,16 @@ final class IdentifiedMorphFixtures
             $campaigns[] = new IdentifiedCampaign($id, 'Campaign ' . $id, $type, $targetId);
         }
 
+        $acme = new IdentifiedAdvertiser(1, 'Acme', $north);
+        $globex = new IdentifiedAdvertiser(2, 'Globex', $south);
+
         return [
             'campaigns' => $campaigns,
-            'advertisers' => [
-                new IdentifiedAdvertiser(1, 'Acme', $north),
-                new IdentifiedAdvertiser(2, 'Globex', $south),
-            ],
+            'advertisers' => [$acme, $globex],
             'agencies' => [
-                new IdentifiedAgency(1, 'Visible Agency', $north),
+                new IdentifiedAgency(1, 'Visible Agency', $north, client: $globex),
                 new IdentifiedAgency(2, 'Hidden Agency', $south, hidden: true),
-                new IdentifiedAgency(3, 'Third Agency', $south),
+                new IdentifiedAgency(3, 'Third Agency', $south, client: $acme),
             ],
             'regions' => [$north, $south],
         ];
