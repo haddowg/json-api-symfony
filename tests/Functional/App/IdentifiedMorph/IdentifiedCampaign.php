@@ -24,5 +24,7 @@ class IdentifiedCampaign
         public ?string $targetType = null,
         #[ORM\Column(type: 'integer', nullable: true)]
         public ?int $targetId = null,
+        #[ORM\ManyToOne(targetEntity: self::class)]
+        public ?self $previous = null,
     ) {}
 }

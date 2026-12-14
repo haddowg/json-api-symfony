@@ -959,6 +959,8 @@ final class RelatedIncludeBatcher
      * parent's target, or none when the provider's scope hides it.
      * With `$types`, only those types load and the rest keep their pairs. Otherwise a
      * type no provider serves is left to core, which reads the relation's usual value.
+     * A type that isn't guarded hides nothing, so a pair its provider returns no row for
+     * keeps its pair, as it does without the include.
      *
      * @param list<object>      $entities
      * @param list<string>|null $types
@@ -967,6 +969,7 @@ final class RelatedIncludeBatcher
      */
     private function loadIdentified(Server $server, array $entities, MorphTo $relation, JsonApiRequestInterface $request, ?array $types = null): array
     {
+        $guarded = $types ?? $this->guard->guardedTypes($relation, $this->serverName($request));
         $targets = [];
         $unloaded = [];
         foreach ($this->router->identifiedTargets($server, $relation, $entities, $request, $types) as $index => $identified) {
@@ -987,6 +990,10 @@ final class RelatedIncludeBatcher
             }
 
             $target = $identified['target'];
+            if ($target === null && !\in_array($identified['type'], $guarded, true)) {
+                continue;
+            }
+
             $this->toOne[\spl_object_id($entities[$index])][$relation->name()] = $target !== null
                 ? ToOneRelationshipLinkage::to($target)
                 : ToOneRelationshipLinkage::none();

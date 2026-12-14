@@ -18,7 +18,8 @@ use Symfony\Component\HttpFoundation\Response;
  * two plain columns. Agencies are scoped, so agency 2 is hidden, and advertisers are
  * not. The linkage of an advertiser renders from the pair, while an agency's target is
  * loaded and checked first. An include or the related endpoint loads every target
- * through its type's provider.
+ * through its type's provider, and an include keeps the pair of an advertiser it finds
+ * no row for, since nothing hides one.
  */
 abstract class IdentifiedMorphToConformanceTestCase extends JsonApiFunctionalTestCase
 {
@@ -26,6 +27,11 @@ abstract class IdentifiedMorphToConformanceTestCase extends JsonApiFunctionalTes
      * Stores `[$type, $id]` as campaign `$campaignId`'s target.
      */
     abstract protected function storeTarget(int $campaignId, string $type, int $id): void;
+
+    /**
+     * Makes campaign `$previousId` the one campaign `$campaignId` follows on from.
+     */
+    abstract protected function storePrevious(int $campaignId, int $previousId): void;
 
     #[Test]
     #[Group('spec:resource-linkage')]
@@ -65,7 +71,7 @@ abstract class IdentifiedMorphToConformanceTestCase extends JsonApiFunctionalTes
             '6' => ['type' => 'agencies', 'id' => '3'],
             '7' => ['type' => 'advertisers', 'id' => '1'],
             '8' => ['type' => 'agencies', 'id' => '1'],
-            '9' => null,
+            '9' => ['type' => 'advertisers', 'id' => '99'],
             '10' => ['type' => 'agencies', 'id' => '3'],
         ], $this->linkageByCampaign($document));
         self::assertSame(['advertisers:1', 'advertisers:2', 'agencies:1', 'agencies:3'], $this->included($document));
@@ -73,6 +79,53 @@ abstract class IdentifiedMorphToConformanceTestCase extends JsonApiFunctionalTes
         $single = $this->document('/campaigns/2?include=target');
         self::assertSame(['agencies:1'], $this->included($single));
         self::assertSame('Visible Agency', $this->at($single, 'included', 0, 'attributes', 'name'));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function anIncludeKeepsThePairOfAnUnguardedTypeItFindsNoRowFor(): void
+    {
+        // Advertisers aren't scoped, so the missing advertiser 99 names the same subject
+        // with or without the include, and nothing joins `included` for it.
+        $plain = $this->document('/campaigns/9');
+        $included = $this->document('/campaigns/9?include=target');
+
+        foreach ([$plain, $included] as $document) {
+            self::assertSame(['9' => ['type' => 'advertisers', 'id' => '99']], $this->linkageByCampaign($document));
+        }
+        self::assertSame([], $this->included($included));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function anIncludeStillEmptiesAGuardedTypesPairItFindsNoRowFor(): void
+    {
+        // Agencies are scoped, so a missing agency reads as hidden either way.
+        $this->storeTarget(4, 'agencies', 98);
+
+        self::assertSame(['4' => null], $this->linkageByCampaign($this->document('/campaigns/4')));
+        $included = $this->document('/campaigns/4?include=target');
+        self::assertSame(['4' => null], $this->linkageByCampaign($included));
+        self::assertSame([], $this->included($included));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function aNestedIncludeFollowsTheSameRule(): void
+    {
+        $this->storePrevious(1, 9);
+        $this->storePrevious(2, 3);
+
+        $unguarded = $this->document('/campaigns/1?include=previous.target');
+        self::assertSame(['campaigns:9'], $this->included($unguarded));
+        self::assertSame(['type' => 'advertisers', 'id' => '99'], $this->at($unguarded, 'included', 0, 'relationships', 'target', 'data'));
+
+        $guarded = $this->document('/campaigns/2?include=previous.target');
+        self::assertSame(['campaigns:3'], $this->included($guarded));
+        $target = $this->at($guarded, 'included', 0, 'relationships', 'target');
+        self::assertIsArray($target);
+        self::assertArrayHasKey('data', $target);
+        self::assertNull($target['data']);
     }
 
     #[Test]

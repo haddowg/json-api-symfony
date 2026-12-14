@@ -46,6 +46,13 @@ final class DoctrineIdentifiedMorphToTest extends IdentifiedMorphToConformanceTe
             ->execute(['type' => $type, 'id' => $id, 'campaign' => $campaignId]);
     }
 
+    protected function storePrevious(int $campaignId, int $previousId): void
+    {
+        $this->entityManager()
+            ->createQuery(\sprintf('UPDATE %s c SET c.previous = :previous WHERE c.id = :campaign', IdentifiedCampaign::class))
+            ->execute(['previous' => $previousId, 'campaign' => $campaignId]);
+    }
+
     #[Test]
     #[Group('spec:resource-linkage')]
     public function theLinkageOfAPageLoadsOnlyTheGuardedTypeInOneQuery(): void

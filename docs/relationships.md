@@ -1963,12 +1963,15 @@ renders as `data: null`, as for any guarded to-one. Pairs naming an unguarded ty
 render as stored, without a load, so a missing row of an unguarded type keeps its pair.
 `GET /campaigns/{id}/relationships/target` follows the same rule.
 
-`?include=target` loads every type's targets the same way, one query per type, and a row
-that doesn't come back renders as `data: null` and stays out of `included`. Includes
-beneath the target, such as `target.region`, follow the usual walk.
+`?include=target` loads every type's targets the same way, one query per type. A guarded
+type's row that doesn't come back renders as `data: null` and stays out of `included`. An
+unguarded type's missing row keeps its pair as the linkage, the same subject the
+relationship names without the include, and adds nothing to `included`. Includes beneath
+the target, such as `target.region`, follow the usual walk, and a nested path such as
+`usages.subject` applies the same rule.
 `GET /campaigns/{id}/target` loads the one target and renders `data: null` when it is
-hidden or missing. A stored type the relation doesn't declare throws a `\LogicException`,
-which renders as a `500`.
+hidden or missing, whatever its type. A stored type the relation doesn't declare throws a
+`\LogicException`, which renders as a `500`.
 
 When the pair lives in two fields of the entity, as here, name them instead of writing a
 closure, and the linkage renders from them the same way:

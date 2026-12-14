@@ -5,13 +5,15 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\Tests\Functional\App\IdentifiedMorph;
 
 use haddowg\JsonApi\Resource\AbstractResource;
+use haddowg\JsonApi\Resource\Field\BelongsTo;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\MorphTo;
 use haddowg\JsonApi\Resource\Field\Str;
 use haddowg\JsonApiBundle\Attribute\AsJsonApiResource;
 
 /**
- * Campaigns whose `target` renders from the stored type and id columns.
+ * Campaigns whose `target` renders from the stored type and id columns, and the
+ * campaign each one follows on from, so an include can reach the targets a level down.
  */
 #[AsJsonApiResource(readOnly: true)]
 class CampaignResource extends AbstractResource
@@ -28,6 +30,7 @@ class CampaignResource extends AbstractResource
                     ? [$campaign->targetType, $campaign->targetId]
                     : null)
                 ->readOnly(),
+            BelongsTo::make('previous', 'campaigns')->readOnly(),
         ];
     }
 }

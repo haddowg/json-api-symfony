@@ -37,4 +37,14 @@ final class InMemoryIdentifiedMorphToTest extends IdentifiedMorphToConformanceTe
         $campaign->targetType = $type;
         $campaign->targetId = $id;
     }
+
+    protected function storePrevious(int $campaignId, int $previousId): void
+    {
+        $store = IdentifiedMorphFixtures::inMemoryProvider('campaigns')->store();
+        $campaign = $store->find((string) $campaignId);
+        $previous = $store->find((string) $previousId);
+        self::assertInstanceOf(IdentifiedCampaign::class, $campaign);
+        self::assertInstanceOf(IdentifiedCampaign::class, $previous);
+        $campaign->previous = $previous;
+    }
 }
