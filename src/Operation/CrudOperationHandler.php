@@ -3375,16 +3375,24 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         JsonApiRequestInterface $request,
         bool $flush,
     ): object {
-        // A foreign key is written on the related rows by their own persister. It waits for
-        // the parent's write only when that persister is the parent's, whose write flushes it.
+        // A foreign key is written on the related rows by their own persister. A persister that
+        // defers relationship writes holds it: its own write flushes it, and one another
+        // persister makes is handed over to run with the rest.
         if ($this->readRouter?->readsByForeignKey($relation) === true) {
             $plan = $this->foreignKeyPlan($server, $type, $entity, $relation, $linkage, $mode, $request);
-            $flush = $flush || $plan['writer'] !== $persister || !$persister instanceof DefersRelationshipWritesInterface;
-            if ($plan['writer'] instanceof WritesPolymorphicForeignKeysInterface && $plan['foreignKey']->morphColumns() !== null) {
-                $plan['writer']->writePolymorphicForeignKey($relation->relatedTypes()[0], $plan['foreignKey'], $type, $plan['parentKey'], $plan['attach'], $plan['detach'], $flush);
-            } else {
-                $plan['writer']->writeForeignKey($relation->relatedTypes()[0], $plan['foreignKey'], $entity, $plan['parentKey'], $plan['attach'], $plan['detach'], $flush);
-            }
+            $holder = !$flush && $persister instanceof DefersRelationshipWritesInterface ? $persister : null;
+            $write = static function (bool $flush) use ($plan, $relation, $type, $entity): void {
+                if ($plan['writer'] instanceof WritesPolymorphicForeignKeysInterface && $plan['foreignKey']->morphColumns() !== null) {
+                    $plan['writer']->writePolymorphicForeignKey($relation->relatedTypes()[0], $plan['foreignKey'], $type, $plan['parentKey'], $plan['attach'], $plan['detach'], $flush);
+                } else {
+                    $plan['writer']->writeForeignKey($relation->relatedTypes()[0], $plan['foreignKey'], $entity, $plan['parentKey'], $plan['attach'], $plan['detach'], $flush);
+                }
+            };
+            match (true) {
+                $holder === null => $write(true),
+                $plan['writer'] === $holder => $write(false),
+                default => $holder->defer(static fn() => $write(true)),
+            };
 
             return $entity;
         }

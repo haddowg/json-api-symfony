@@ -173,8 +173,17 @@ or after `BeforeRelationshipCommit` on the relationship endpoints, inside the wr
 transaction and before the [before-commit checks](#checking-before-the-commit). Positions
 are written in passes that keep a unique owner and position key, as
 [positioned relations](relationships.md#members-kept-in-position-order-positionedby)
-describe. In an [Atomic Operations](atomic-operations.md) batch each operation writes its
-own before the next starts, so a later operation reads what an earlier one wrote.
+describe. A foreign key another type's persister writes waits as well: the parent's persister
+holds it and runs it with its own writes, in the same transaction. In an
+[Atomic Operations](atomic-operations.md) batch each operation writes its own before the next
+starts, so a later operation reads what an earlier one wrote.
+
+Entity validation and the security gates run before the write too, so everything your code
+runs ahead of it reads the database as it was. A constraint that inspects the entity's
+collections sees the new members, since they are applied in memory, but one that queries
+storage reads the relationships as they were. Put a rule that needs the stored result in a
+[before-commit check](#checking-before-the-commit), which runs after every write of the
+request.
 
 A hook that flushes the `EntityManager` itself writes the pending changes in that flush,
 with no passes. Leave the flush to the persister when the write moves positioned members.

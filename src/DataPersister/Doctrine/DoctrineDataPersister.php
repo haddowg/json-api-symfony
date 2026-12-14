@@ -107,10 +107,10 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
 
     /**
      * The connection's nesting level before each transaction this persister opened, the
-     * entities the `EntityManager` managed then, and how many position writes were pending,
-     * innermost last.
+     * entities the `EntityManager` managed then, and how many position writes and handed-over
+     * writes were held, innermost last.
      *
-     * @var list<array{int, UnitOfWorkSnapshot, int}>
+     * @var list<array{int, UnitOfWorkSnapshot, int, int}>
      */
     private array $openedAt = [];
 
@@ -126,6 +126,14 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
      * {@see writeDeferred()} to flush.
      */
     private bool $holding = false;
+
+    /**
+     * The writes the handler made through other persisters and handed to this one to hold,
+     * in order.
+     *
+     * @var list<\Closure(): void>
+     */
+    private array $deferred = [];
 
     /**
      * How many client-id create savepoints this persister has opened, to name the next one.
@@ -164,7 +172,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
         $level = $this->entityManager->getConnection()->getTransactionNestingLevel();
         $managed = UnitOfWorkSnapshot::beforeTransaction($this->entityManager);
         $this->entityManager->beginTransaction();
-        $this->openedAt[] = [$level, $managed, \count($this->pending)];
+        $this->openedAt[] = [$level, $managed, \count($this->pending), \count($this->deferred)];
     }
 
     /**
@@ -180,7 +188,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
     {
         $this->forgetClosedLevels();
         $opened = \end($this->openedAt);
-        if ($opened !== false && \count($this->pending) > $opened[2]) {
+        if ($opened !== false && (\count($this->pending) > $opened[2] || \count($this->deferred) > $opened[3])) {
             throw new \LogicException('Relationship positions set during the write were never written: call writeDeferred() before the transaction commits.');
         }
         $this->entityManager->commit();
@@ -208,9 +216,10 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
     public function rollback(): void
     {
         $this->forgetClosedLevels();
-        [$level, $managed, $pending] = \array_pop($this->openedAt) ?? [0, null, 0];
+        [$level, $managed, $pending, $deferred] = \array_pop($this->openedAt) ?? [0, null, 0, 0];
         // The rolled-back writes' positions are never written.
         $this->pending = \array_slice($this->pending, 0, $pending);
+        $this->deferred = \array_slice($this->deferred, 0, $deferred);
         $connection = $this->entityManager->getConnection();
         while ($connection->getTransactionNestingLevel() > $level) {
             $connection->rollBack();
@@ -237,6 +246,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
             $this->rollback();
         }
         $this->pending = [];
+        $this->deferred = [];
     }
 
     /**
@@ -404,7 +414,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
      */
     public function writeDeferred(): void
     {
-        if (!$this->holding && $this->pending === []) {
+        if (!$this->holding && $this->pending === [] && $this->deferred === []) {
             return;
         }
 
@@ -431,8 +441,19 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
      * writes. Doctrine runs a flush's inserts before its updates and deletes, so a new row
      * waits at its parked position until the rows it would collide with have gone or moved.
      */
+    public function defer(\Closure $write): void
+    {
+        $this->deferred[] = $write;
+    }
+
     private function writePending(): void
     {
+        $deferred = $this->deferred;
+        $this->deferred = [];
+        foreach ($deferred as $write) {
+            $write();
+        }
+
         $pending = $this->pending;
         $this->pending = [];
         if ($pending === []) {

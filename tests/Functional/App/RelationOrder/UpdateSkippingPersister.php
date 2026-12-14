@@ -71,6 +71,11 @@ final class UpdateSkippingPersister implements DataPersisterInterface, Transacti
         return $this->inner->writeLinkRows($parent, $relation, $plan, $flush);
     }
 
+    public function defer(\Closure $write): void
+    {
+        $this->inner->defer($write);
+    }
+
     public function writeDeferred(): void
     {
         $this->inner->writeDeferred();

@@ -90,6 +90,15 @@ final class InMemoryDataPersister implements DataPersisterInterface, DeclaresWri
         }
     }
 
+    /**
+     * The store keeps nothing apart from the models, so a write the handler hands over is
+     * made at once, where a hook sees it.
+     */
+    public function defer(\Closure $write): void
+    {
+        $write();
+    }
+
     private function hold(object $parent, bool $flush): void
     {
         if ($flush) {

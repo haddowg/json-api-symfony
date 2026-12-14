@@ -18,6 +18,15 @@ namespace haddowg\JsonApiBundle\DataPersister;
 interface DefersRelationshipWritesInterface
 {
     /**
+     * Holds a write the handler makes through another persister, such as the foreign keys a
+     * related type's persister writes, to run with this persister's held writes. A store that
+     * keeps nothing apart from the models may run it at once.
+     *
+     * @param \Closure(): void $write
+     */
+    public function defer(\Closure $write): void;
+
+    /**
      * Writes every relationship change held since the last write. Link rows and positions
      * go in the passes that keep a unique owner and position key: removed rows and new rows
      * parked past every position in use, then the rows that move at a temporary position,

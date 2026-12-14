@@ -8,10 +8,12 @@ use haddowg\JsonApi\OpenApi\Metadata\DeclaresDetachmentRefusal;
 use haddowg\JsonApi\Resource\Field\Mode;
 use haddowg\JsonApi\Schema\Profile\CountableProfile;
 use haddowg\JsonApi\Schema\Profile\RelationshipQueriesProfile;
+use haddowg\JsonApiBundle\Event\BeforeUpdateEvent;
 use haddowg\JsonApiBundle\OpenApi\Metadata\MetadataSource;
 use haddowg\JsonApiBundle\Tests\Functional\App\ForeignKey\FkUserResource;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
+use Symfony\Component\EventDispatcher\EventDispatcherInterface;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -315,6 +317,42 @@ abstract class ForeignKeyConformanceTestCase extends JsonApiFunctionalTestCase
         self::assertSame(200, $update->getStatusCode(), (string) $update->getContent());
         self::assertSame(['1'], $this->ids($this->fetch('/fk-teams/2/relationships/members')['data'] ?? null));
         self::assertSame(['2'], $this->ids($this->fetch('/fk-teams/1/relationships/members')['data'] ?? null));
+    }
+
+    #[Test]
+    #[Group('spec:crud-updating')]
+    public function anUpdateHookSeesAForeignKeyMoveBeforeItIsStored(): void
+    {
+        $seen = false;
+        $stored = 'unread';
+        $dispatcher = static::getContainer()->get('event_dispatcher');
+        self::assertInstanceOf(EventDispatcherInterface::class, $dispatcher);
+        $dispatcher->addListener(BeforeUpdateEvent::class, function () use (&$seen, &$stored): void {
+            $seen = true;
+            $stored = $this->storedTeamOfMemberThree();
+        });
+
+        // Cat moves from team 1 to team 2; the members' persister writes the key.
+        $response = $this->handle('/fk-teams/2', 'PATCH', ['data' => ['type' => 'fk-teams', 'id' => '2', 'relationships' => ['members' => ['data' => [['type' => 'fk-members', 'id' => '4'], ['type' => 'fk-members', 'id' => '3']]]]]]);
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+
+        self::assertTrue($seen);
+        $this->assertStoredTeamAsBefore(1, $stored);
+        self::assertSame(['3', '4'], $this->ids($this->fetch('/fk-teams/2/relationships/members')['data'] ?? null));
+    }
+
+    /**
+     * The team storage gives member 3, or `null` where the store keeps nothing apart from the
+     * models.
+     */
+    protected function storedTeamOfMemberThree(): ?int
+    {
+        return null;
+    }
+
+    protected function assertStoredTeamAsBefore(int $expected, mixed $actual): void
+    {
+        self::assertNull($actual);
     }
 
     #[Test]
