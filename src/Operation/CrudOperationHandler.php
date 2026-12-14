@@ -1945,12 +1945,9 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             $this->validateEntity($server, $type, $parent, creating: false);
             $this->dispatch(new BeforeRelationshipCommitEvent($type, $request, $parent, $relation, $scopedLinkage, $mode, $this->serverName($request)));
 
-            if ($this->fillsThroughHook($relation)) {
-                $parent = $persister->update($type, $parent);
-            } elseif ($persister instanceof DefersRelationshipWritesInterface) {
-                $persister->writeDeferred();
-            }
+            $parent = $this->fillsThroughHook($relation) ? $persister->update($type, $parent) : $parent;
             if (!$parent instanceof AcceptedForProcessing) {
+                $this->writeDeferred($persister);
                 $this->beforeCommit?->written($server, $type, $parent, $request);
                 $this->beforeCommit?->nameParentsOf($server, $type, $parent, $request);
                 $this->nameParentsOfMembers($server, $members, $request);
@@ -2913,10 +2910,8 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
 
         if ($deferred !== []) {
             $entity = $this->applyRelationships($server, $persister, $type, $entity, $deferred, $body, $request, creating: true);
-            if ($persister instanceof DefersRelationshipWritesInterface) {
-                $persister->writeDeferred();
-            }
         }
+        $this->writeDeferred($persister);
 
         $this->beforeCommit?->written($server, $type, $entity, $request, creating: true, primary: true);
         $this->beforeCommit?->nameParentsOf($server, $type, $entity, $request);
@@ -3070,6 +3065,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
 
         $entity = $persister->update($type, $this->unionsForStorage($this->types->resourceFor($server, $type), $persister, $entity, $body, creating: false));
         if (!$entity instanceof AcceptedForProcessing) {
+            $this->writeDeferred($persister);
             // A child moved from one parent to another names both.
             $this->beforeCommit?->written($server, $type, $entity, $request, primary: true);
             $this->beforeCommit?->nameParentsOf($server, $type, $entity, $request);
@@ -3296,6 +3292,18 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
 
         return $instantiates?->instantiate(new HookContext($request, $this->serverName($request), $type))
             ?? $persister->instantiate($type);
+    }
+
+    /**
+     * Writes what a persister that defers relationship writes still holds. Its own
+     * `update()` or `create()` normally has, but one that overrides them without writing the
+     * held changes would otherwise drop them.
+     */
+    private function writeDeferred(DataPersisterInterface $persister): void
+    {
+        if ($persister instanceof DefersRelationshipWritesInterface) {
+            $persister->writeDeferred();
+        }
     }
 
     /**

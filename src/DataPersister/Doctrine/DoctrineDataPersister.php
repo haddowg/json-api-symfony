@@ -122,6 +122,12 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
     private array $pending = [];
 
     /**
+     * Whether a relationship write left changes in the unit of work for
+     * {@see writeDeferred()} to flush.
+     */
+    private bool $holding = false;
+
+    /**
      * How many client-id create savepoints this persister has opened, to name the next one.
      */
     private int $savepoints = 0;
@@ -173,6 +179,10 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
     public function commit(): void
     {
         $this->forgetClosedLevels();
+        $opened = \end($this->openedAt);
+        if ($opened !== false && \count($this->pending) > $opened[2]) {
+            throw new \LogicException('Relationship positions set during the write were never written: call writeDeferred() before the transaction commits.');
+        }
         $this->entityManager->commit();
         \array_pop($this->openedAt);
     }
@@ -289,6 +299,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
         try {
             $this->writePending();
             $this->entityManager->flush();
+            $this->holding = false;
         } catch (UniqueConstraintViolationException $exception) {
             // A concurrent create can take the id between the lookup above and the insert.
             if ($savepoint !== null) {
@@ -381,18 +392,34 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
         // managed instance the hydrator mutated in place; flushing commits it.
         $this->writePending();
         $this->entityManager->flush();
+        $this->holding = false;
 
         return $entity;
     }
 
     /**
      * Writes the position passes the write's relationships left pending, then flushes
-     * everything else the unit of work holds.
+     * everything else the unit of work holds. With nothing held since the last write it
+     * does nothing, so it is safe to call after {@see update()} or {@see create()}.
      */
     public function writeDeferred(): void
     {
+        if (!$this->holding && $this->pending === []) {
+            return;
+        }
+
         $this->writePending();
         $this->entityManager->flush();
+        $this->holding = false;
+    }
+
+    private function flushOrHold(bool $flush): void
+    {
+        if ($flush) {
+            $this->entityManager->flush();
+        } else {
+            $this->holding = true;
+        }
     }
 
     /**
@@ -470,9 +497,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
             $relatedType = $relation->relatedTypes()[0] ?? '';
             $this->mutatePivot($entity, $relation, $relatedType, $this->entityClassFor($relatedType), $linkage, $mode);
 
-            if ($flush) {
-                $this->entityManager->flush();
-            }
+            $this->flushOrHold($flush);
 
             return $entity;
         }
@@ -494,9 +519,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
             }
         }
 
-        if ($flush) {
-            $this->entityManager->flush();
-        }
+        $this->flushOrHold($flush);
 
         return $entity;
     }
@@ -566,9 +589,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
             $metadata->setFieldValue($row, $column, $value);
         }
 
-        if ($flush) {
-            $this->entityManager->flush();
-        }
+        $this->flushOrHold($flush);
     }
 
     /**
@@ -593,9 +614,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
             $metadata->setFieldValue($row, $morph->id, $key);
         }
 
-        if ($flush) {
-            $this->entityManager->flush();
-        }
+        $this->flushOrHold($flush);
     }
 
     /**
@@ -752,6 +771,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
             );
         }
 
+        $this->holding = true;
         if ($flush) {
             $this->writeDeferred();
         }
@@ -876,6 +896,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
             );
         }
 
+        $this->holding = true;
         if ($flush) {
             $this->writeDeferred();
         }

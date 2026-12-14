@@ -270,8 +270,11 @@ Optional interfaces extend a persister:
   memory until the write's before hooks have run (see
   [lifecycle hooks](lifecycle-hooks.md#relationship-writes-reach-the-database-after-the-before-hooks)).
   The relationship endpoints then hand it `$flush = false` too and call `writeDeferred()`
-  after `BeforeRelationshipCommit`; a create or update writes what is held in its own
-  `create()` or `update()`. Both shipped persisters implement it. Without it, the
+  after `BeforeRelationshipCommit`. A create or update writes what is held in its own
+  `create()` or `update()`, and the handler calls `writeDeferred()` after them as well, so an
+  override that skips the held writes loses nothing; `writeDeferred()` does nothing when
+  nothing is held. Both shipped persisters implement it, and refuse with a `LogicException`
+  to commit a transaction while writes made inside it are still held. Without it, the
   relationship endpoints hand the persister `$flush = true`.
 - [`WritesForeignKeysInterface`](../src/DataPersister/WritesForeignKeysInterface.php)
   (`writeForeignKey()`, `requiresForeignKey()`) writes the foreign key a relation declared

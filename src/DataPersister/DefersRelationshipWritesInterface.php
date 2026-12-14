@@ -21,7 +21,9 @@ interface DefersRelationshipWritesInterface
      * Writes every relationship change held since the last write. Link rows and positions
      * go in the passes that keep a unique owner and position key: removed rows and new rows
      * parked past every position in use, then the rows that move at a temporary position,
-     * then every row at its final one.
+     * then every row at its final one. With nothing held it does nothing, so calling it
+     * again is harmless. A transaction should refuse to commit while writes made inside it
+     * are still held.
      */
     public function writeDeferred(): void;
 }

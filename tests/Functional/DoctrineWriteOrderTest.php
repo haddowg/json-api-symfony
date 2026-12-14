@@ -6,6 +6,7 @@ namespace haddowg\JsonApiBundle\Tests\Functional;
 
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\PersistentCollection;
+use haddowg\JsonApiBundle\DataPersister\Doctrine\DoctrineDataPersister;
 use haddowg\JsonApiBundle\Tests\Functional\App\RelationOrder\OrderDoctrineTestKernel;
 use haddowg\JsonApiBundle\Tests\Functional\App\RelationOrder\OrderFixtures;
 use haddowg\JsonApiBundle\Tests\Functional\App\RelationOrder\OrderShelf;
@@ -90,6 +91,28 @@ final class DoctrineWriteOrderTest extends WriteOrderConformanceTestCase
         $seen = $this->seenAt('update');
         $this->assertStoredAsBefore(['picks' => ['1' => 0, '3' => 1, '4' => 2]], $seen['stored'], 'storage');
         self::assertSame(['4' => 0, '1' => 1, '3' => 2], $this->stored()['picks']);
+    }
+
+    #[Test]
+    public function aTransactionRefusesToCommitPositionsItNeverWrote(): void
+    {
+        $persister = static::getContainer()->get(DoctrineDataPersister::class);
+        self::assertInstanceOf(DoctrineDataPersister::class, $persister);
+        $shelf = $this->entityManager()->find(OrderShelf::class, 1);
+        self::assertInstanceOf(OrderShelf::class, $shelf);
+        $books = [];
+        foreach ($shelf->books as $book) {
+            $books['book-' . $book->id] = $book;
+        }
+
+        $persister->beginTransaction();
+        try {
+            $persister->writePositions($shelf, ['book-1' => 0, 'book-3' => 1, 'book-2' => 2, 'book-4' => 3], ['book-4' => 0, 'book-1' => 1, 'book-3' => 2, 'book-2' => 3], $books, 'position', flush: false);
+            $this->expectException(\LogicException::class);
+            $persister->commit();
+        } finally {
+            $persister->rollback();
+        }
     }
 
     /**

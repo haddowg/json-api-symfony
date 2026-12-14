@@ -58,6 +58,13 @@ final class InMemoryDataPersister implements DataPersisterInterface, DeclaresWri
     private array $held = [];
 
     /**
+     * How many parents were held when each transaction began, innermost last.
+     *
+     * @var list<int>
+     */
+    private array $heldAt = [];
+
+    /**
      * @param InMemoryStore<TModel>                    $store           the store shared with the read provider
      * @param \Closure(): TModel                       $factory         builds a fresh, unpopulated instance for create
      * @param (\Closure(string, string): ?object)|null $relatedResolver resolves a related (type, id) to the stored object,
@@ -124,6 +131,7 @@ final class InMemoryDataPersister implements DataPersisterInterface, DeclaresWri
      */
     public function beginTransaction(): void
     {
+        $this->heldAt[] = \count($this->held);
         $this->store->snapshot();
     }
 
@@ -133,6 +141,9 @@ final class InMemoryDataPersister implements DataPersisterInterface, DeclaresWri
      */
     public function commit(): void
     {
+        if (\count($this->held) > (\array_pop($this->heldAt) ?? 0)) {
+            throw new \LogicException('Relationship writes held during the write were never saved: call writeDeferred() before the transaction commits.');
+        }
         $this->store->discardSnapshot();
     }
 
@@ -142,6 +153,7 @@ final class InMemoryDataPersister implements DataPersisterInterface, DeclaresWri
      */
     public function rollback(): void
     {
+        \array_pop($this->heldAt);
         $this->held = [];
         $this->store->restore();
     }
