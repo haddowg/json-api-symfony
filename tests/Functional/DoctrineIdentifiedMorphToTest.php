@@ -101,6 +101,21 @@ final class DoctrineIdentifiedMorphToTest extends IdentifiedMorphToConformanceTe
         self::assertSame(4, $logger->queryCount(), \implode("\n", $logger->statements()));
     }
 
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function aNestedIncludeOnlySomeTargetTypesDeclareLoadsOnlyForThoseThatDo(): void
+    {
+        $logger = $this->logger();
+        $logger->reset();
+
+        $this->document('/campaigns?include=target.client');
+
+        // The advertisers lack `client`, so only the agencies' clients load, in one query.
+        self::assertCount(2, $this->selectsFrom($logger, 'identified_advertiser'), \implode("\n", $logger->statements()));
+        self::assertCount(1, $this->selectsFrom($logger, 'identified_agency'), \implode("\n", $logger->statements()));
+        self::assertSame(5, $logger->queryCount(), \implode("\n", $logger->statements()));
+    }
+
     private function entityManager(): EntityManagerInterface
     {
         $entityManager = static::getContainer()->get('doctrine.orm.entity_manager');

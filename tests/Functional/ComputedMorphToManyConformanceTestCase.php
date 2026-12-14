@@ -94,6 +94,35 @@ abstract class ComputedMorphToManyConformanceTestCase extends JsonApiFunctionalT
     }
 
     #[Test]
+    public function theMixedPageTakesTheSmallestDepthCapOfItsTypes(): void
+    {
+        // Publishers cap the depth at one, so `peers.peers` is refused, even for user 2, who has none.
+        foreach (['/cm-users/1/companies?include=peers.peers', '/cm-users/2/companies?include=peers.peers'] as $path) {
+            $response = $this->handle($path);
+            self::assertSame(400, $response->getStatusCode(), $path . ': ' . $response->getContent());
+            self::assertSame('INCLUSION_DEPTH_EXCEEDED', $this->at($this->decode($response), 'errors', '0', 'code'), $path);
+        }
+    }
+
+    #[Test]
+    public function aTypesWhitelistOnTheMixedPageLeavesAPathItCannotServe(): void
+    {
+        // Publishers permit no includes, but they have no `peers` to refuse.
+        $document = $this->get('/cm-users/1/companies?include=peers');
+
+        $data = $this->at($document, 'data');
+        foreach ($this->keys($data) as $index => $key) {
+            $peers = $this->at($data, (string) $index, 'relationships', 'peers', 'data');
+            if (\str_starts_with($key, 'cm-publishers:')) {
+                self::assertNull($peers, $key);
+
+                continue;
+            }
+            self::assertSame([$key], $this->keys($peers), $key);
+        }
+    }
+
+    #[Test]
     public function theRelatedEndpointHonoursSparseFieldsPerType(): void
     {
         $document = $this->get('/cm-users/1/companies?fields[cm-agencies]=name');

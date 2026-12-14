@@ -88,6 +88,80 @@ abstract class IdentifiedMorphToConformanceTestCase extends JsonApiFunctionalTes
     }
 
     #[Test]
+    #[Group('spec:fetching-includes')]
+    public function aNestedIncludeOnlySomeTargetTypesDeclareRendersTheOthersWithoutIt(): void
+    {
+        $document = $this->document('/campaigns?include=target.client');
+
+        // Agencies 1 and 3 bring their clients. The advertisers have no `client`, so they
+        // render without it rather than failing the page.
+        self::assertSame(['advertisers:1', 'advertisers:2', 'agencies:1', 'agencies:3'], $this->included($document));
+        self::assertSame(['type' => 'advertisers', 'id' => '2'], $this->at($this->includedResource($document, 'agencies', '1'), 'relationships', 'client', 'data'));
+        self::assertSame(['type' => 'advertisers', 'id' => '1'], $this->at($this->includedResource($document, 'agencies', '3'), 'relationships', 'client', 'data'));
+        foreach (['1', '2'] as $id) {
+            self::assertNull($this->at($this->includedResource($document, 'advertisers', $id), 'relationships', 'client'), 'advertiser ' . $id);
+        }
+
+        // A page whose targets are all advertisers answers the same way.
+        self::assertSame(['advertisers:1'], $this->included($this->document('/campaigns/1?include=target.client')));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function theRelatedEndpointOfATypeLackingTheNestedIncludeRendersWithoutIt(): void
+    {
+        $advertiser = $this->document('/campaigns/1/target?include=client');
+        self::assertSame('advertisers', $this->at($advertiser, 'data', 'type'));
+        self::assertNull($this->at($advertiser, 'data', 'relationships', 'client'));
+        self::assertSame([], $this->included($advertiser));
+
+        $agency = $this->document('/campaigns/6/target?include=client');
+        self::assertSame(['type' => 'advertisers', 'id' => '1'], $this->at($agency, 'data', 'relationships', 'client', 'data'));
+        self::assertSame(['advertisers:1'], $this->included($agency));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function theRelatedEndpointHoldsTheTargetToItsOwnTypesSafeguards(): void
+    {
+        // Advertisers exclude `region` from their own includes, and agencies cap the depth at one.
+        $this->assertRefused('/campaigns/1/target?include=region', 'INCLUSION_NOT_ALLOWED');
+        $this->assertRefused('/campaigns/6/target?include=client.region', 'INCLUSION_DEPTH_EXCEEDED');
+
+        self::assertSame(['regions:2'], $this->included($this->document('/campaigns/6/target?include=region')));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function theTargetsWhitelistJudgesOnlyThePathsItsTypeServes(): void
+    {
+        // Advertisers allow only `region`. They have no `client`, so it isn't theirs to refuse,
+        // but `office` is theirs and left out.
+        $this->document('/campaigns/1/target?include=client');
+        $this->assertRefused('/campaigns/1/target?include=office', 'INCLUSION_NOT_ALLOWED');
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function aSegmentAnyTargetTypeForbidsIsRefusedWhereOnlyTheAllowingTypeIsReached(): void
+    {
+        // Advertisers forbid including `home` and agencies allow it. Campaign 2 targets an agency.
+        $this->assertRefused('/campaigns/2?include=target.home', 'INCLUSION_NOT_ALLOWED');
+        $this->assertRefused('/campaigns/2/target?include=home', 'INCLUSION_NOT_ALLOWED');
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function aNestedIncludeNoTargetTypeDeclaresIsStillUnrecognized(): void
+    {
+        foreach (['/campaigns?include=target.nothing', '/campaigns/1/target?include=nothing'] as $path) {
+            $response = $this->handle($path);
+            self::assertSame(Response::HTTP_BAD_REQUEST, $response->getStatusCode(), $path . ': ' . $response->getContent());
+            self::assertSame('INCLUSION_UNRECOGNIZED', $this->at($this->decode($response), 'errors', 0, 'code'), $path);
+        }
+    }
+
+    #[Test]
     #[Group('spec:fetching-relationships')]
     public function theRelatedEndpointLoadsTheTargetThroughItsTypesProvider(): void
     {
@@ -209,6 +283,34 @@ abstract class IdentifiedMorphToConformanceTestCase extends JsonApiFunctionalTes
         \sort($members);
 
         return $members;
+    }
+
+    protected function assertRefused(string $path, string $code): void
+    {
+        $response = $this->handle($path);
+        self::assertSame(Response::HTTP_BAD_REQUEST, $response->getStatusCode(), $path . ': ' . $response->getContent());
+        self::assertSame($code, $this->at($this->decode($response), 'errors', 0, 'code'), $path);
+    }
+
+    /**
+     * The included resource `$type:$id`.
+     *
+     * @param array<string, mixed> $document
+     *
+     * @return array<string, mixed>
+     */
+    protected function includedResource(array $document, string $type, string $id): array
+    {
+        $included = $document['included'] ?? [];
+        self::assertIsArray($included);
+        foreach ($included as $resource) {
+            if (\is_array($resource) && ($resource['type'] ?? null) === $type && ($resource['id'] ?? null) === $id) {
+                /** @var array<string, mixed> $resource */
+                return $resource;
+            }
+        }
+
+        self::fail(\sprintf('%s:%s is not included.', $type, $id));
     }
 
     /**

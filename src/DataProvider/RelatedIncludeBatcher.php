@@ -238,16 +238,20 @@ final class RelatedIncludeBatcher
 
     /**
      * {@see preload()} for primary resources of several types (a polymorphic related
-     * page), keyed by type. Each type's tree follows its own include safeguards.
+     * page), keyed by type. Each type's tree follows its own include safeguards, except
+     * that with `$candidateTypes`, the types the page may hold, the depth cap is the
+     * smallest of theirs, as core renders such a page.
      *
      * @param array<string, list<object>> $entitiesByType
+     * @param list<string>|null           $candidateTypes
      *
      * @throws \LogicException when a relation whose data renders cannot be loaded through
      *                         its scoping provider
      */
-    public function preloadGrouped(array $entitiesByType, JsonApiRequestInterface $request, ?Server $server = null, ?RelationshipLinkageInterface $windowed = null): ?WindowedRelationshipLinkage
+    public function preloadGrouped(array $entitiesByType, JsonApiRequestInterface $request, ?Server $server = null, ?RelationshipLinkageInterface $windowed = null, ?array $candidateTypes = null): ?WindowedRelationshipLinkage
     {
         $server ??= $this->servers->get($this->serverName($request));
+        $unionDepth = $candidateTypes === null ? false : $this->smallestMaxDepth($candidateTypes, $server);
 
         $this->windowed = $windowed;
         $this->known = [];
@@ -271,7 +275,7 @@ final class RelatedIncludeBatcher
             // The include safeguards are a property of the root
             // resource: its depth cap and allowed paths hold for the whole tree.
             $rootSerializer = $server->serializerFor($type);
-            $maxDepth = $this->effectiveMaxDepth($rootSerializer, $server);
+            $maxDepth = $unionDepth === false ? $this->effectiveMaxDepth($rootSerializer, $server) : $unionDepth;
             $allowedPaths = $rootSerializer instanceof IncludeControlsInterface
                 ? $rootSerializer->getAllowedIncludePaths()
                 : null;
@@ -1424,6 +1428,31 @@ final class RelatedIncludeBatcher
             ?? $server->maxIncludeDepth();
 
         return ($depth !== null && $depth <= 0) ? null : $depth;
+    }
+
+    /**
+     * The smallest include-depth cap of the registered `$types`, each its own override
+     * else the server default, or the server default when none is registered.
+     *
+     * @param list<string> $types
+     */
+    private function smallestMaxDepth(array $types, Server $server): ?int
+    {
+        $caps = [];
+        foreach ($types as $type) {
+            if ($server->hasSerializerFor($type)) {
+                $caps[] = $this->effectiveMaxDepth($server->serializerFor($type), $server);
+            }
+        }
+        if ($caps === []) {
+            $depth = $server->maxIncludeDepth();
+
+            return $depth !== null && $depth <= 0 ? null : $depth;
+        }
+
+        $capped = \array_filter($caps, static fn(?int $cap): bool => $cap !== null);
+
+        return $capped === [] ? null : \min($capped);
     }
 
     private function serverName(JsonApiRequestInterface $request): string

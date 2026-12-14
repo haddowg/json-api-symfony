@@ -1323,6 +1323,17 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             $serializer = $this->withPivotLinkage($server, $storedType ?? $serializer->getType($related), [$related], $serializer, $request);
         }
 
+        // A target of a relation over several types renders as a member of their union,
+        // like a polymorphic to-many's page, so the include paths it takes follow the
+        // relation, as the up-front include check reads them, not the one type it has.
+        if (\is_object($related) && \count($relation->relatedTypes()) > 1) {
+            $resolved = $serializer;
+            $serializer = new PolymorphicSerializer(
+                static fn(): SerializerInterface => $resolved,
+                PolymorphicSerializer::forRelation($relation, $server)->members(),
+            );
+        }
+
         return RelatedResponse::fromResource($related, $serializer);
     }
 
@@ -2184,7 +2195,9 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             return;
         }
 
-        $this->preloadGroups($this->groupByRenderedType($relation, $items, $server, $types), $request, $server);
+        // A to-many page may hold any of the relation's types, so it renders to the smallest
+        // of their depth caps. A to-one target renders to its own type's.
+        $this->preloadGroups($this->groupByRenderedType($relation, $items, $server, $types), $request, $server, $relation->isToMany() ? $relation->relatedTypes() : null);
     }
 
     /**
@@ -2219,8 +2232,9 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
      * Loads the relations of primary resources of several types, keyed by type.
      *
      * @param array<string, list<object>> $groups
+     * @param list<string>|null           $candidateTypes the types the page may hold, when it is a polymorphic to-many's
      */
-    private function preloadGroups(array $groups, JsonApiRequestInterface $request, Server $server): void
+    private function preloadGroups(array $groups, JsonApiRequestInterface $request, Server $server, ?array $candidateTypes = null): void
     {
         foreach ($groups as $type => $members) {
             $this->assertInMemoryRelatedObjects($type, $members, $request, $server);
@@ -2232,7 +2246,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         }
 
         $this->relationshipLinkage?->setIncluded(null);
-        $linkage = $this->includeBatcher->preloadGrouped($groups, $request, $server);
+        $linkage = $this->includeBatcher->preloadGrouped($groups, $request, $server, candidateTypes: $candidateTypes);
 
         $this->installIncluded($linkage);
     }
