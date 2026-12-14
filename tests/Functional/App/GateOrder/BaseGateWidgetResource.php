@@ -20,7 +20,8 @@ use haddowg\JsonApiBundle\Hook\ResourceLifecycleHooksInterface;
  * none did for a caller the security gates refuse. An admin may do anything; a user may
  * read widgets other than "secret", list them unless they hold `ROLE_NO_LIST`, and update
  * the widgets they own. `lockedPartner` only an admin may change, `adminPartner` only an
- * admin may read.
+ * admin may read. `hookedChildren` are the children again, written by a fill hook that
+ * records that it ran and moves nothing.
  */
 abstract class BaseGateWidgetResource extends AbstractResource implements ResourceLifecycleHooksInterface
 {
@@ -36,6 +37,12 @@ abstract class BaseGateWidgetResource extends AbstractResource implements Resour
             BelongsTo::make('lockedPartner', 'gateWidgets')->storedAs('partner')->nullable()->security(mutate: "is_granted('ROLE_ADMIN')"),
             BelongsTo::make('adminPartner', 'gateWidgets')->storedAs('partner')->nullable()->security(read: "is_granted('ROLE_ADMIN')"),
             HasMany::make('children', 'gateWidgets'),
+            HasMany::make('hookedChildren', 'gateWidgets')->storedAs('children')
+                ->fillUsing(static function (mixed $widget): mixed {
+                    GateLog::$entries[] = 'fillUsing';
+
+                    return $widget;
+                }),
         ];
     }
 

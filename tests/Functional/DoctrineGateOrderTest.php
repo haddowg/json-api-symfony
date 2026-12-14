@@ -8,6 +8,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
 use haddowg\JsonApiBundle\Tests\Functional\App\GateOrder\Doctrine\GateDoctrineTestKernel;
 use haddowg\JsonApiBundle\Tests\Functional\App\GateOrder\GateFactory;
+use haddowg\JsonApiBundle\Tests\Functional\App\GateOrder\GateLog;
 use PHPUnit\Framework\Attributes\Test;
 
 /**
@@ -52,6 +53,21 @@ final class DoctrineGateOrderTest extends GateOrderConformanceTestCase
         // The caller may change widget 1, so the gate on it passes, but widget 4 sits under
         // widget 2, which they may not change, and is not theirs either.
         $this->assertRefused($this->as('user', '/gateWidgets/1/relationships/children', 'POST', ['data' => [['type' => 'gateWidgets', 'id' => '4']]]), ['BeforeApplyRelationshipEvent']);
+    }
+
+    #[Test]
+    public function aMemberMoveARelationsFillHookWouldMakeIsGatedBeforeTheHook(): void
+    {
+        // The gate judges the linkage sent, though this hook moves nothing.
+        $this->assertRefused($this->as('user', '/gateWidgets/1/relationships/hookedChildren', 'POST', ['data' => [['type' => 'gateWidgets', 'id' => '4']]]), ['BeforeApplyRelationshipEvent']);
+
+        $response = $this->as('admin', '/gateWidgets/1/relationships/hookedChildren', 'POST', ['data' => [['type' => 'gateWidgets', 'id' => '4']]]);
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        $moved = \array_search('BeforeMemberMoveEvent', GateLog::$entries, true);
+        $filled = \array_search('fillUsing', GateLog::$entries, true);
+        self::assertIsInt($moved, \implode(', ', GateLog::$entries));
+        self::assertIsInt($filled, \implode(', ', GateLog::$entries));
+        self::assertLessThan($filled, $moved);
     }
 
     private function entityManager(): EntityManagerInterface
