@@ -1,0 +1,3 @@
+# A fill hook writes a declared MorphToMany without its link-row plan
+
+A `MorphToMany` declared with `identifiedByRows()` and `fillUsing()` is written by the hook on every write path, like any other relation with a fill hook, and the handler never builds a `LinkRowWritePlan` or calls `WritesLinkRowsInterface` for it; core refuses the plan, so a path that reached it would fail loudly instead of writing the rows twice. The declared rows keep serving every read, so an application can filter with `WhereMorph` in SQL and keep its own write rules, and because the hook only changes the parent's collection, a before-update hook still sees the change against the collection's snapshot.

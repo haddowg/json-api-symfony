@@ -33,7 +33,7 @@ class MtmDoctrineTestKernel extends AbstractMtmKernel
     {
         return [
             MtmAgencyResource::class => MtmAgency::class,
-            MtmAdvertiserResource::class => MtmAdvertiser::class,
+            $this->advertiserResource() => MtmAdvertiser::class,
             MtmPublisherResource::class => MtmPublisher::class,
             $this->userResource() => MtmUser::class,
             MtmAccountResource::class => MtmUser::class,

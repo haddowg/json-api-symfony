@@ -3289,8 +3289,8 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
 
     /**
      * Writes a relation's members through the persister. A `MorphToMany` declared with
-     * `identifiedByRows()` writes its link rows from the plan core computes, positions
-     * included, and any other relation declared with `positionedBy()` writes its
+     * `identifiedByRows()` and no `fillUsing()` writes its link rows from the plan core
+     * computes, positions included, and any other relation declared with `positionedBy()` writes its
      * positions too, when the persister writes them.
      */
     private function mutateMembers(
@@ -3368,7 +3368,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             return $entity;
         }
 
-        if ($relation instanceof MorphToMany && $relation->linkRowFields() !== null && $linkage instanceof ToManyRelationship && $persister instanceof WritesLinkRowsInterface) {
+        if ($relation instanceof MorphToMany && $relation->writesLinkRows() && $linkage instanceof ToManyRelationship && $persister instanceof WritesLinkRowsInterface) {
             return $persister->writeLinkRows($entity, $relation, $this->linkRowPlan($server, $type, $relation, $entity, $linkage, $mode, $request), $flush);
         }
 
@@ -3551,6 +3551,14 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             if ($this->readRouter?->readsByForeignKey($relation) === true) {
                 foreach ($this->foreignKeyMembers($server, $type, $parent, $relation, $request) as [$memberType, $id]) {
                     $current[$memberType . "\0" . $id] = [$memberType, $id, null];
+                }
+            } elseif (RelatedReadRouter::identifiesMembers($relation)) {
+                // An identified relation's value is its link rows, so its members are its stored pairs.
+                foreach ($relation->storedIdentifierList($parent, $request) as [$memberType, $key]) {
+                    if ($server->hasSerializerFor($memberType)) {
+                        $id = RelatedReadRouter::wireId($server->serializerFor($memberType), $key);
+                        $current[$memberType . "\0" . $id] = [$memberType, $id, null];
+                    }
                 }
             } else {
                 $value = $relation->readValue($parent, $request);

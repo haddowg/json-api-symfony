@@ -724,6 +724,9 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
     {
         $fields = $relation->linkRowFields()
             ?? throw new \LogicException(\sprintf('MorphToMany relation "%s" was not declared with identifiedByRows(), so it has no link rows to write.', $relation->name()));
+        if (!$relation->writesLinkRows()) {
+            throw new \LogicException(\sprintf('MorphToMany relation "%s" declares fillUsing(), which writes its link rows, so it has no link-row plan to apply.', $relation->name()));
+        }
         $metadata = $this->entityManager->getClassMetadata($fields->through);
         $rows = $this->toManyCollection($parent, $relation->column() ?? $relation->name());
         $stored = $this->entityManager->getUnitOfWork()->isInIdentityMap($parent);

@@ -37,30 +37,40 @@ class MtmUserResource extends AbstractResource implements InstantiatesEntityInte
         return MorphToMany::make('companies', ['agencies', 'advertisers', 'publishers'])
             ->countable()
             ->identifiedBy(static fn(mixed $user): array => $user instanceof MtmUser ? $user->companyPairs() : [])
-            ->fillUsing(static function (mixed $user, mixed $linkage, array $data): mixed {
-                \assert($user instanceof MtmUser && $linkage instanceof ToManyRelationship);
-                $sent = [];
-                foreach ($linkage->resourceIdentifiers as $identifier) {
-                    $sent[$identifier->type . ':' . $identifier->id] = [$identifier->type, (int) $identifier->id];
-                }
+            ->fillUsing(self::writeCompanies(...));
+    }
 
-                $mode = $data['mode'] ?? Mode::Replace;
-                foreach ($user->userCompanies->toArray() as $row) {
-                    $named = isset($sent[$row->key()]);
-                    if (($mode === Mode::Replace && !$named) || ($mode === Mode::Remove && $named)) {
-                        $user->userCompanies->removeElement($row);
-                    }
-                    unset($sent[$row->key()]);
-                }
+    /**
+     * Writes the sent companies onto the join rows, honouring a relationship endpoint's
+     * mode: a replace drops the rows it doesn't name, a remove drops those it does, and
+     * every other member it names gains a row.
+     *
+     * @param array<string, mixed> $data
+     */
+    protected static function writeCompanies(mixed $user, mixed $linkage, array $data): mixed
+    {
+        \assert($user instanceof MtmUser && $linkage instanceof ToManyRelationship);
+        $sent = [];
+        foreach ($linkage->resourceIdentifiers as $identifier) {
+            $sent[$identifier->type . ':' . $identifier->id] = [$identifier->type, (int) $identifier->id];
+        }
 
-                if ($mode !== Mode::Remove) {
-                    foreach ($sent as [$type, $id]) {
-                        $user->addCompany($type, $id);
-                    }
-                }
+        $mode = $data['mode'] ?? Mode::Replace;
+        foreach ($user->userCompanies->toArray() as $row) {
+            $named = isset($sent[$row->key()]);
+            if (($mode === Mode::Replace && !$named) || ($mode === Mode::Remove && $named)) {
+                $user->userCompanies->removeElement($row);
+            }
+            unset($sent[$row->key()]);
+        }
 
-                return $user;
-            });
+        if ($mode !== Mode::Remove) {
+            foreach ($sent as [$type, $id]) {
+                $user->addCompany($type, $id);
+            }
+        }
+
+        return $user;
     }
 
     public function instantiate(HookContext $context): object
