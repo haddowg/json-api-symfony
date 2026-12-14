@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.31.0](https://github.com/haddowg/json-api-symfony/compare/v2.30.0...v2.31.0) (2026-12-14)
+
+
+### Features
+
+* leave types a batch can't write out of the Atomic Operations schemas; a type whose persister isn't transactional, or declared #[AsJsonApiResource(atomic: false)], drops out of the atomic schemas, and atomic: false also refuses a batch naming it with 403 ATOMIC_OPERATIONS_NOT_SUPPORTED ([fde9613](https://github.com/haddowg/json-api-symfony/commit/fde9613fa02cd9186efc3243bd4bd68155d1cddf))
+* let fillUsing() write a MorphToMany declared with identifiedByRows(); a fill hook now owns every write of such a relation, a relation written by a fill hook or an identified MorphToMany no longer advertises REMOVAL_PROHIBITED or FULL_REPLACEMENT_PROHIBITED, a foreign-key relation with a fill hook is written by the hook and gates no move through its key, move checks run for other hooked relations against the request's linkage, and before-commit validation now names the members an identified MorphToMany write adds or removes ([5dd2cd9](https://github.com/haddowg/json-api-symfony/commit/5dd2cd97fc64009b32edda1efbbfd4421371b9c9))
+
+
+### Bug Fixes
+
+* decide a polymorphic related endpoint's includes from the relation's types; GET on a MorphTo related endpoint over several types now recognises a nested include any of its types declares while holding the target to its own type's safeguards, and a MorphToMany related page applies every type's allowed and excluded include paths and the smallest of their maximum include depths ([c197aaf](https://github.com/haddowg/json-api-symfony/commit/c197aaf38f9e8e3c6a24e871c6c60daa2d647eb7))
+* refuse an array for a filter that takes a single value; a list or keyed array sent to such a filter now answers 400 FILTER_VALUE_INVALID instead of filtering on the array ([88eee41](https://github.com/haddowg/json-api-symfony/commit/88eee41daff8e5154638d6afae5fbc5f504a0f3b))
+* write relationships after the before-save hooks; link rows, positions and foreign keys now reach the database after BeforeSave, BeforeUpdate and BeforeRelationshipCommit, so hooks, gates and entity constraints read the database as it was, a constraint that queries storage for the new state belongs in before-commit validation, and a custom persister can opt in through DefersRelationshipWritesInterface ([2e16b26](https://github.com/haddowg/json-api-symfony/commit/2e16b260401dbbcbce54644d54803c0f88e674dc))
+
 ## [2.30.0](https://github.com/haddowg/json-api-symfony/compare/v2.29.0...v2.30.0) (2026-12-13)
 
 
