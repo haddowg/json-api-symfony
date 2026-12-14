@@ -602,7 +602,10 @@ any order, and leave out the ids no row holds. The interface also has
 `scopesFetchByIds(string $type)`: return `true` when your scope can hide a row of the
 type. A pair naming such a type loads its target even when the relation is only linked,
 so the scope decides, while a pair naming a type you never hide renders without a load.
-The answer is cached per server and type. A provider that doesn't implement the
+An include asks every type, though, and an id you return no row for renders as
+`data: null` there even when `scopesFetchByIds()` is `false`. A type with nothing to load,
+known only by its id, is better left unserved, or its relation declared
+`cannotBeIncluded()`. The answer is cached per server and type. A provider that doesn't implement the
 interface is asked through `fetchOne()`, one id at a time, and counts as scoping unless
 its `scopesRelatedReads()` says otherwise. The Doctrine and in-memory providers implement
 it; the Doctrine one runs one `WHERE id IN (...)` with the type's extensions under
