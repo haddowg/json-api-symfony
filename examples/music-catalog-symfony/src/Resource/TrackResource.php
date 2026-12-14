@@ -65,8 +65,8 @@ final class TrackResource extends AbstractResource
     {
         return [
             Id::make()->example('1'),
-            Str::make('title')->example('Come Together')->required()->sortable(),
-            Integer::make('trackNumber')->example(1)->required()->min(1)->sortable(),
+            Str::make('title')->example('Come Together')->required()->guaranteed()->sortable(),
+            Integer::make('trackNumber')->example(1)->required()->guaranteed()->min(1)->sortable(),
             // The JSON:API member `durationSeconds` is stored on the entity's
             // `length_seconds` column — a storedAs() rename round-trips transparently.
             Integer::make('durationSeconds')->example(259)->storedAs('length_seconds')->guaranteed(),
@@ -76,6 +76,7 @@ final class TrackResource extends AbstractResource
             // create must send a non-empty list and an update can't empty it.
             ArrayList::make('genres')->example(['rock'])
                 ->required()
+                ->guaranteed()
                 ->minItems(1)
                 ->each(new MinLength(1))
                 ->uniqueItems(),

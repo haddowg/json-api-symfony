@@ -65,7 +65,7 @@ final class AlbumResource extends AbstractResource
     {
         return [
             Id::make()->example('1'),
-            Str::make('title')->example('Abbey Road')->required()->maxLength(200)->sortable(),
+            Str::make('title')->example('Abbey Road')->required()->guaranteed()->maxLength(200)->sortable(),
             Decimal::make('averageRating')->example(4.5)->readOnly()->nullable(),
             // Cover artwork — read-only on the CRUD path; only the Raw-input `artwork`
             // upload action ever fills it. Surfaced here so the upload's

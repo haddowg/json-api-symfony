@@ -62,8 +62,8 @@ final class UserResource extends AbstractResource
             // Email::make() pre-attaches a (lax) EmailFormat; ->strict() reconciles
             // that to a single strict EmailFormat. The UniqueEntity is the
             // entity-level rule (queried against the repository post-hydration).
-            Email::make('email')->example('ada@example.com')->required()->strict()->constrain(new UniqueEntity(['email'])),
-            Str::make('displayName')->example('Ada')->required(),
+            Email::make('email')->example('ada@example.com')->required()->guaranteed()->strict()->constrain(new UniqueEntity(['email'])),
+            Str::make('displayName')->example('Ada')->required()->guaranteed(),
             Date::make('birthDate')->example('1990-12-10')->nullable(),
             // A dynamic-key JSON object (vs Map's declared columns); sorted by key on
             // serialization for a stable wire shape.

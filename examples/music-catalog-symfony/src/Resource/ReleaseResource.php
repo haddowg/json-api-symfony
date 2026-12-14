@@ -44,7 +44,7 @@ final class ReleaseResource extends AbstractResource
     {
         return [
             Id::make()->example('1'),
-            Str::make('catalogNumber')->example('PCS 7088')->required()->maxLength(40)->sortable(),
+            Str::make('catalogNumber')->example('PCS 7088')->required()->guaranteed()->maxLength(40)->sortable(),
 
             // A discriminated union: the `medium` key picks the variant, and only
             // that variant's children validate. An unknown medium is a 422 at
@@ -52,23 +52,23 @@ final class ReleaseResource extends AbstractResource
             OneOf::make('format')->nullable()->discriminator('medium')
                 ->variant(
                     'vinyl',
-                    Integer::make('rpm')->example(33)->required()->min(16)->max(78),
+                    Integer::make('rpm')->example(33)->required()->guaranteed()->min(16)->max(78),
                     Boolean::make('coloured')->example(false),
                 )
                 ->variant(
                     'cd',
-                    Integer::make('discs')->required()->min(1),
+                    Integer::make('discs')->required()->guaranteed()->min(1),
                 )
                 ->variant(
                     'digital',
-                    Str::make('codec')->required()->maxLength(16),
+                    Str::make('codec')->required()->guaranteed()->maxLength(16),
                     Integer::make('bitrateKbps')->min(32),
                 ),
 
             // A typed object in one value: children declare their own constraints
             // and cascade to /data/attributes/packaging/<child> on violation.
             Obj::make('packaging')->nullable()->fields(
-                Str::make('material')->example('card')->required()->maxLength(40),
+                Str::make('material')->example('card')->required()->guaranteed()->maxLength(40),
                 Boolean::make('gatefold')->example(true),
             ),
 
