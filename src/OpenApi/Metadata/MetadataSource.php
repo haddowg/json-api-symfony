@@ -23,6 +23,7 @@ use haddowg\JsonApi\Serializer\IncludeControlsInterface;
 use haddowg\JsonApi\Server\Server;
 use haddowg\JsonApiBundle\Action\ActionDescriptor;
 use haddowg\JsonApiBundle\Action\ActionRegistry;
+use haddowg\JsonApiBundle\Atomic\AtomicParticipation;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterInterface;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterRegistry;
 use haddowg\JsonApiBundle\DataPersister\DeclaresWriteRefusalsInterface;
@@ -181,7 +182,7 @@ final class MetadataSource
             defaultSecurity: $config->defaultSecurity,
             externalDocs: $config->externalDocs,
             types: $types,
-            atomicOperations: $this->atomicOperations(),
+            atomicOperations: $this->atomicOperations(\array_map(static fn(TypeMetadataInterface $type): array => [$serverName, $type], $types)),
             profiles: $this->profileUris($server),
             errorSources: $this->errorSources,
             rendersLinkObjects: $server->rendersLinkObjects(),
@@ -325,7 +326,7 @@ final class MetadataSource
             defaultSecurity: $defaultConfig->defaultSecurity,
             externalDocs: $defaultConfig->externalDocs,
             types: $types,
-            atomicOperations: $this->atomicOperations(),
+            atomicOperations: $this->atomicOperations(\array_map(static fn(TypeMetadataInterface $type): array => [$serverOfType[$type->type()], $type], $types)),
             // One combined document carries one `jsonapi` object, so its profile enum
             // reflects the default server's registered set (mirroring how the info block
             // and JSON:API version come from the default server).
@@ -397,14 +398,32 @@ final class MetadataSource
      * The atomic operation carries no per-endpoint security of its own (empty
      * `security()`), so core's projector falls back to the document-level default —
      * the same default-security modelling the rest of the document uses.
+     *
+     * @param list<array{string, TypeMetadataInterface}> $types each type the document describes, with the server it is registered on
      */
-    private function atomicOperations(): ?AtomicOperationsMetadata
+    private function atomicOperations(array $types): ?AtomicOperationsMetadata
     {
         if (!$this->atomicEnabled) {
             return null;
         }
 
-        return new AtomicOperationsMetadata($this->atomicPath, scopes: $this->atomicScopes);
+        // The types the executor's pre-flight accepts. When it accepts every type taking a
+        // write, the list says nothing a `null` doesn't, and `null` keeps the document as
+        // it was before the list existed. Without persisters there is nothing to ask.
+        if ($this->persisters() === null) {
+            return new AtomicOperationsMetadata($this->atomicPath, scopes: $this->atomicScopes);
+        }
+        $listed = [];
+        $refuses = false;
+        foreach ($types as [$serverName, $type]) {
+            if (AtomicParticipation::refusal($type->type(), $this->persisterFor($type->type()), $this->descriptors->forType($serverName, $type->type())) === null) {
+                $listed[] = $type->type();
+            } elseif (\array_filter($type->operations(), static fn(OperationType $operation): bool => $operation !== OperationType::FetchOne && $operation !== OperationType::FetchCollection) !== []) {
+                $refuses = true;
+            }
+        }
+
+        return new AtomicOperationsMetadata($this->atomicPath, scopes: $this->atomicScopes, types: $refuses ? $listed : null);
     }
 
     /**
@@ -450,7 +469,7 @@ final class MetadataSource
     /**
      * Assembles one type's metadata from its route descriptor + the live registry.
      *
-     * @param array{uriType: string, isResource: bool, hasHydrator: bool, hasRelations: bool, operations: list<string>, relatedOnly?: bool, singleton?: bool, tags: list<string>, responses: array<string, list<array{status: int, jobType?: string, raw?: array<string, mixed>, description?: string, mediaType?: string}>>} $descriptor
+     * @param array{uriType: string, isResource: bool, hasHydrator: bool, hasRelations: bool, operations: list<string>, relatedOnly?: bool, atomic?: bool, singleton?: bool, tags: list<string>, responses: array<string, list<array{status: int, jobType?: string, raw?: array<string, mixed>, description?: string, mediaType?: string}>>} $descriptor
      */
     private function buildType(Server $server, string $serverName, string $type, array $descriptor): TypeMetadata
     {

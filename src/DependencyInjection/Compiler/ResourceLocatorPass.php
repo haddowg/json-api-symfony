@@ -126,7 +126,7 @@ final class ResourceLocatorPass implements CompilerPassInterface
         $standaloneSerializersByServer = [];
         /** @var array<string, array<string, string>> $standaloneHydratorsByServer */
         $standaloneHydratorsByServer = [];
-        /** @var array<string, array<string, array{uriType: string, isResource: bool, hasHydrator: bool, hasRelations: bool, operations: list<string>, relatedOnly?: bool, singleton?: bool, tags: list<string>, responses: array<string, list<array{status: int, jobType?: string, raw?: array<string, mixed>, description?: string, mediaType?: string}>>}>> $descriptorsByServer */
+        /** @var array<string, array<string, array{uriType: string, isResource: bool, hasHydrator: bool, hasRelations: bool, operations: list<string>, relatedOnly?: bool, atomic?: bool, singleton?: bool, tags: list<string>, responses: array<string, list<array{status: int, jobType?: string, raw?: array<string, mixed>, description?: string, mediaType?: string}>>}>> $descriptorsByServer */
         $descriptorsByServer = [];
 
         // Standalone relations providers, keyed by server and type: the registry
@@ -260,6 +260,11 @@ final class ResourceLocatorPass implements CompilerPassInterface
                 // uses its default (the MetadataSource resolves that per operation).
                 'responses' => $this->responsesFromTags($tags),
             ];
+            // Kept out of Atomic Operations batches; recorded only when declared, so other
+            // descriptors keep their shape.
+            if ($this->optedOutOfAtomicFromTags($tags)) {
+                $descriptor['atomic'] = false;
+            }
             $servers = $this->serversFromTags($tags, $declaredServers, \sprintf('resource "%s"', $class));
             foreach ($servers as $server) {
                 $resourceClassesByServer[$server][] = $class;
@@ -419,7 +424,7 @@ final class ResourceLocatorPass implements CompilerPassInterface
      * them `null`.
      *
      * @param list<string>                                                                                                                             $declaredServers
-     * @param array<string, array<string, array{uriType: string, isResource: bool, hasHydrator: bool, hasRelations: bool, operations: list<string>, relatedOnly?: bool, singleton?: bool, tags: list<string>, responses: array<string, list<array{status: int, jobType?: string, raw?: array<string, mixed>, description?: string, mediaType?: string}>>}>> $descriptorsByServer the resource/standalone descriptors per server, read for each mount type's uriType and tags
+     * @param array<string, array<string, array{uriType: string, isResource: bool, hasHydrator: bool, hasRelations: bool, operations: list<string>, relatedOnly?: bool, atomic?: bool, singleton?: bool, tags: list<string>, responses: array<string, list<array{status: int, jobType?: string, raw?: array<string, mixed>, description?: string, mediaType?: string}>>}>> $descriptorsByServer the resource/standalone descriptors per server, read for each mount type's uriType and tags
      */
     private function collectActions(ContainerBuilder $container, array $declaredServers, array $descriptorsByServer): void
     {
@@ -1193,6 +1198,22 @@ final class ResourceLocatorPass implements CompilerPassInterface
     }
 
     /**
+     * Whether any of a resource's tags keeps it out of Atomic Operations batches.
+     *
+     * @param array<array<string, mixed>> $tags
+     */
+    private function optedOutOfAtomicFromTags(array $tags): bool
+    {
+        foreach ($tags as $tag) {
+            if (($tag['atomic'] ?? true) === false) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Whether any of a resource's tags declares it related-only.
      *
      * @param array<array<string, mixed>> $tags
@@ -1453,7 +1474,7 @@ final class ResourceLocatorPass implements CompilerPassInterface
      * Compile-time guard: a type cannot expose a write operation (`Create` /
      * `Update`) without a hydrator to populate the entity.
      *
-     * @param array<string, array{uriType: string, isResource: bool, hasHydrator: bool, hasRelations: bool, operations: list<string>, relatedOnly?: bool, singleton?: bool, tags: list<string>, responses: array<string, list<array{status: int, jobType?: string, raw?: array<string, mixed>, description?: string, mediaType?: string}>>}> $descriptors
+     * @param array<string, array{uriType: string, isResource: bool, hasHydrator: bool, hasRelations: bool, operations: list<string>, relatedOnly?: bool, atomic?: bool, singleton?: bool, tags: list<string>, responses: array<string, list<array{status: int, jobType?: string, raw?: array<string, mixed>, description?: string, mediaType?: string}>>}> $descriptors
      */
     private function validateWriteCapability(array $descriptors): void
     {

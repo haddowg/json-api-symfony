@@ -15,7 +15,8 @@ use haddowg\JsonApi\OpenApi\Metadata\OperationKind;
  * A type participating in an Atomic Operations batch cannot transact: its
  * {@see \haddowg\JsonApiBundle\DataPersister\DataPersisterInterface} does not
  * implement {@see \haddowg\JsonApiBundle\DataPersister\TransactionalDataPersisterInterface},
- * so the executor cannot guarantee all-or-nothing for the batch.
+ * so the executor cannot guarantee all-or-nothing for the batch, or its resource is
+ * declared `#[AsJsonApiResource(atomic: false)]`.
  *
  * The executor raises this in its **pre-flight** scan — before opening any
  * transaction or applying any write — so a batch touching a non-transactional type
@@ -26,12 +27,24 @@ use haddowg\JsonApi\OpenApi\Metadata\OperationKind;
  */
 final class AtomicOperationsNotSupported extends \RuntimeException implements DescribedErrorInterface
 {
-    public function __construct(public readonly string $type)
+    public function __construct(public readonly string $type, ?string $message = null)
     {
-        parent::__construct(\sprintf(
+        parent::__construct($message ?? \sprintf(
             'The JSON:API type "%s" cannot take part in an Atomic Operations batch: its data persister is '
             . 'not transactional. Implement TransactionalDataPersisterInterface on the persister for this type '
             . 'to enable all-or-nothing batched writes.',
+            $type,
+        ));
+    }
+
+    /**
+     * The refusal for a type whose resource declares `#[AsJsonApiResource(atomic: false)]`.
+     */
+    public static function optedOut(string $type): self
+    {
+        return new self($type, \sprintf(
+            'The JSON:API type "%s" cannot take part in an Atomic Operations batch: its resource is declared '
+            . 'with atomic: false. Write it in a request of its own.',
             $type,
         ));
     }

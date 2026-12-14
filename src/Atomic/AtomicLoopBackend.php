@@ -415,7 +415,9 @@ final class AtomicLoopBackend implements AtomicLoopBackendInterface
      *    `404`), mirroring the routing miss a direct CRUD call would hit (there is no
      *    routing step inside a batch);
      *  - a participating type's persister is NOT a
-     *    {@see TransactionalDataPersisterInterface} ({@see AtomicOperationsNotSupported}).
+     *    {@see TransactionalDataPersisterInterface}, or its resource is declared
+     *    `atomic: false` ({@see AtomicOperationsNotSupported}, through
+     *    {@see AtomicParticipation}, which the OpenAPI metadata reads too).
      *
      * Multiple DISTINCT transactional persisters are tolerated (a batch may span types
      * backed by separate stores), but the all-or-nothing guarantee then rests on
@@ -437,9 +439,11 @@ final class AtomicLoopBackend implements AtomicLoopBackendInterface
             }
 
             $persister = $this->persisters->forType($type);
-            if (!$persister instanceof TransactionalDataPersisterInterface) {
-                throw new AtomicOperationsNotSupported($type);
+            $refusal = AtomicParticipation::refusal($type, $persister, $this->descriptor($type));
+            if ($refusal !== null) {
+                throw $refusal;
             }
+            \assert($persister instanceof TransactionalDataPersisterInterface);
 
             $transactional[\spl_object_hash($persister)] = $persister;
 
