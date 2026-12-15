@@ -2880,6 +2880,13 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
 
         $deferred = \array_values(\array_filter($relationships, fn(array $relationship): bool => $this->readRouter?->readsByForeignKey($relationship['relation']) === true));
         $relationships = \array_values(\array_filter($relationships, fn(array $relationship): bool => $this->readRouter?->readsByForeignKey($relationship['relation']) !== true));
+        // The rows a deferred relation takes from another parent are gated here, before
+        // any hook runs and before the parent is stored.
+        foreach ($deferred as $relationship) {
+            $moving = $this->linkageGuard?->scope($server, $entity, $type, $relationship['relation'], $relationship['linkage'], Mode::Replace, $body, true)
+                ?? $relationship['linkage'];
+            $this->guardMovedMembers($server, $persister, $type, $request, $entity, $relationship['relation'], $moving, Mode::Replace, newParent: true);
+        }
         $entity = $this->applyRelationships($server, $persister, $type, $entity, $relationships, $body, $request, creating: true);
 
         // As on update: an `on()` attribute writes onto the target its relation's related
@@ -2909,7 +2916,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         }
 
         if ($deferred !== []) {
-            $entity = $this->applyRelationships($server, $persister, $type, $entity, $deferred, $body, $request, creating: true);
+            $entity = $this->applyRelationships($server, $persister, $type, $entity, $deferred, $body, $request, creating: true, movesGated: true);
         }
         $this->writeDeferred($persister);
 
@@ -3233,6 +3240,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         JsonApiRequestInterface $body,
         JsonApiRequestInterface $request,
         bool $creating,
+        bool $movesGated = false,
     ): object {
         foreach ($relationships as $relationship) {
             if ($creating === false) {
@@ -3262,7 +3270,9 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             if ($creating === false) {
                 $this->guardMembership($server, $relationship['relation'], $linkage, Mode::Replace, $body, $entity, $type);
             }
-            $this->guardMovedMembers($server, $persister, $type, $request, $entity, $relationship['relation'], $linkage, Mode::Replace);
+            if (!$movesGated) {
+                $this->guardMovedMembers($server, $persister, $type, $request, $entity, $relationship['relation'], $linkage, Mode::Replace);
+            }
 
             if ($this->fillsThroughHook($relationship['relation'])) {
                 $entity = $this->fillRelationship($server, $persister, $relationship['relation'], $entity, $linkage, Mode::Replace, $body, endpoint: false);
@@ -3692,7 +3702,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
      *
      * @throws RemovalProhibited|FullReplacementProhibited when a leaving row's foreign key can't be cleared
      */
-    private function foreignKeyPlan(Server $server, string $type, object $parent, RelationInterface $relation, ToOneRelationship|ToManyRelationship $linkage, Mode $mode, JsonApiRequestInterface $request): array
+    private function foreignKeyPlan(Server $server, string $type, object $parent, RelationInterface $relation, ToOneRelationship|ToManyRelationship $linkage, Mode $mode, JsonApiRequestInterface $request, bool $newParent = false): array
     {
         $relatedType = $relation->relatedTypes()[0] ?? '';
         $foreignKey = ForeignKey::of($relation, $server)
@@ -3721,7 +3731,8 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
 
         $relatedSerializer = $server->serializerFor($relatedType);
         $current = [];
-        foreach ($this->foreignKeyRows($server, $type, $parent, $relation, $request) as $row) {
+        // A parent that is not stored yet holds no row.
+        foreach ($newParent ? [] : $this->foreignKeyRows($server, $type, $parent, $relation, $request) as $row) {
             $current[$relatedSerializer->getId($row)] = $row;
         }
 
@@ -3815,13 +3826,13 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
      * before any hook runs. The parent a row leaves is its to-one target, or for a field
      * the row of `$type` its key names.
      */
-    private function guardForeignKeyMoves(Server $server, JsonApiRequestInterface $request, string $type, object $parent, RelationInterface $relation, ToOneRelationship|ToManyRelationship $linkage, Mode $mode): void
+    private function guardForeignKeyMoves(Server $server, JsonApiRequestInterface $request, string $type, object $parent, RelationInterface $relation, ToOneRelationship|ToManyRelationship $linkage, Mode $mode, bool $newParent = false): void
     {
         if ($mode === Mode::Remove) {
             return;
         }
 
-        $plan = $this->foreignKeyPlan($server, $type, $parent, $relation, $linkage, $mode, $request);
+        $plan = $this->foreignKeyPlan($server, $type, $parent, $relation, $linkage, $mode, $request, $newParent);
         $foreignKey = $plan['foreignKey'];
         $morph = $foreignKey->morphColumns();
         foreach ($plan['attach'] as $row) {
@@ -3864,10 +3875,11 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         RelationInterface $relation,
         ToOneRelationship|ToManyRelationship $linkage,
         Mode $mode,
+        bool $newParent = false,
     ): void {
         // A fill hook writes the relation, so its foreign key is never planned or cleared.
         if ($this->readRouter?->readsByForeignKey($relation) === true && !$this->fillsThroughHook($relation)) {
-            $this->guardForeignKeyMoves($server, $request, $type, $parent, $relation, $linkage, $mode);
+            $this->guardForeignKeyMoves($server, $request, $type, $parent, $relation, $linkage, $mode, $newParent);
 
             return;
         }

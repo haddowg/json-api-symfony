@@ -8,12 +8,14 @@ use haddowg\JsonApi\Request\JsonApiRequestInterface;
 use haddowg\JsonApi\Resource\Field\RelationInterface;
 
 /**
- * Dispatched before a to-many add or replace moves a related resource to a new
- * parent: once per {@see $member} that currently belongs to another parent
- * ({@see $from}) or to none (`null`). Fired on the relationship endpoints and for
- * relationships set in a create or update body, only when the type's persister
- * reports moves ({@see \haddowg\JsonApiBundle\DataPersister\ReportsMovedMembersInterface}).
- * A subscriber that throws aborts the write before the persister applies it.
+ * Dispatched before an add or replace moves a related resource to a new parent: once
+ * per {@see $member} that currently belongs to another parent ({@see $from}) or to none
+ * (`null`). Fired on the relationship endpoints, for relationships set in a create or
+ * update body and for each of those in an Atomic Operations batch, when the type's
+ * persister reports moves
+ * ({@see \haddowg\JsonApiBundle\DataPersister\ReportsMovedMembersInterface}) or the
+ * relation is written through a foreign key. A subscriber that throws aborts the write
+ * before the move is stored.
  */
 final class BeforeMemberMoveEvent
 {
