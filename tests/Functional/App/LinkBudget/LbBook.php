@@ -18,6 +18,14 @@ class LbBook
     #[ORM\OneToMany(targetEntity: LbReview::class, mappedBy: 'book')]
     public Collection $reviews;
 
+    // The inverse side of a one-to-one can't be a proxy, so Doctrine queries it for every book it hydrates.
+    #[ORM\OneToOne(targetEntity: LbCover::class, mappedBy: 'book')]
+    public ?LbCover $cover = null;
+
+    #[ORM\ManyToOne(targetEntity: LbAddress::class)]
+    #[ORM\JoinColumn(name: 'address_id', referencedColumnName: 'id', nullable: true)]
+    public ?LbAddress $address = null;
+
     public function __construct(
         #[ORM\Id]
         #[ORM\Column]

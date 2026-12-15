@@ -6,7 +6,10 @@ namespace haddowg\JsonApiBundle\Tests\Functional;
 
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
+use haddowg\JsonApiBundle\Tests\Functional\App\LinkBudget\LbAddress;
 use haddowg\JsonApiBundle\Tests\Functional\App\LinkBudget\LbBook;
+use haddowg\JsonApiBundle\Tests\Functional\App\LinkBudget\LbCountry;
+use haddowg\JsonApiBundle\Tests\Functional\App\LinkBudget\LbCover;
 use haddowg\JsonApiBundle\Tests\Functional\App\LinkBudget\LbPlacement;
 use haddowg\JsonApiBundle\Tests\Functional\App\LinkBudget\LbPublisher;
 use haddowg\JsonApiBundle\Tests\Functional\App\LinkBudget\LbReview;
@@ -23,7 +26,10 @@ use PHPUnit\Framework\Attributes\Test;
  * parents a page holds and however many rows link each of them, whether the link entity
  * is identified by its two associations or by a column of its own, as a plain join table
  * does. The related type reads a to-one for an attribute and renders a to-many's linkage,
- * and neither loads once per related row. Doctrine-only: it counts SQL.
+ * and neither loads once per related row. Its entity also holds an inverse one-to-one and
+ * a two-deep to-one chain it renders, which an extension fetch-joins on any query that
+ * selects the entity alone: every query that hydrates a related row is one of those, so
+ * none of the three loads per row either. Doctrine-only: it counts SQL.
  */
 #[Group('spec:fetching-includes')]
 final class DoctrineLinkEntityQueryBudgetTest extends JsonApiFunctionalTestCase
@@ -37,7 +43,7 @@ final class DoctrineLinkEntityQueryBudgetTest extends JsonApiFunctionalTestCase
 
     /**
      * Shelves 1 to 9 hold two books each and shelves 10 to 18 hold six, every book on
-     * one shelf, with its own publisher and two reviews.
+     * one shelf, with its own publisher, address, country and cover, and two reviews.
      */
     protected function afterBoot(): void
     {
@@ -53,9 +59,14 @@ final class DoctrineLinkEntityQueryBudgetTest extends JsonApiFunctionalTestCase
             $entityManager->persist($shelf);
             for ($link = 0; $link < self::links($id); ++$link) {
                 $publisher = new LbPublisher(++$book, 'publisher ' . $book);
+                $country = new LbCountry($book, 'country ' . $book);
                 $member = new LbBook($book, 'book ' . $book, $publisher);
+                $member->address = new LbAddress($book, 'city ' . $book, $country);
                 $entityManager->persist($publisher);
+                $entityManager->persist($country);
+                $entityManager->persist($member->address);
                 $entityManager->persist($member);
+                $entityManager->persist(new LbCover($book, $member));
                 $entityManager->persist(new LbReview(++$review, $member));
                 $entityManager->persist(new LbReview(++$review, $member));
                 $entityManager->persist(new LbPlacement($shelf, $member, $at));
@@ -120,7 +131,7 @@ final class DoctrineLinkEntityQueryBudgetTest extends JsonApiFunctionalTestCase
             self::assertCount(6, self::members($sixDocument, $relation), $path);
             self::assertCount(\count($two), $six, self::report($path, $six));
             // The parent itself is the one row read by its id.
-            self::assertNoSingleRowRead(\array_values(\array_filter($six, static fn(string $sql): bool => !\str_contains($sql, 'FROM lb_shelf '))));
+            self::assertNoSingleRowRead(\array_values(\array_filter($six, static fn(string $sql): bool => !\str_contains($sql, 'FROM lb_storage '))));
         }
     }
 

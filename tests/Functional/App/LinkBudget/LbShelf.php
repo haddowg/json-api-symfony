@@ -9,8 +9,7 @@ use Doctrine\Common\Collections\Collection;
 use Doctrine\ORM\Mapping as ORM;
 
 #[ORM\Entity]
-#[ORM\Table(name: 'lb_shelf')]
-class LbShelf
+class LbShelf extends LbStorage
 {
     /**
      * @var Collection<int, LbPlacement>
@@ -31,13 +30,9 @@ class LbShelf
     #[ORM\JoinTable(name: 'lb_shelf_book')]
     public Collection $plainBooks;
 
-    public function __construct(
-        #[ORM\Id]
-        #[ORM\Column]
-        public int $id,
-        #[ORM\Column]
-        public string $name = '',
-    ) {
+    public function __construct(int $id, string $name = '')
+    {
+        parent::__construct($id, $name);
         $this->placements = new ArrayCollection();
         $this->slots = new ArrayCollection();
         $this->plainBooks = new ArrayCollection();

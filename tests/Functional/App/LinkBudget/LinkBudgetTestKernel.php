@@ -23,7 +23,8 @@ use Zenstruck\Foundry\ZenstruckFoundryBundle;
 
 /**
  * Serves shelves that reach their books through a link entity identified by its two
- * associations, through one with an id of its own, and over a plain join table.
+ * associations, through one with an id of its own, and over a plain join table. A book
+ * holds an association Doctrine can't load lazily, which an extension fetch-joins.
  */
 final class LinkBudgetTestKernel extends Kernel
 {
@@ -117,6 +118,7 @@ final class LinkBudgetTestKernel extends Kernel
         $services->set(LbBookResource::class);
         $services->set(LbPublisherResource::class);
         $services->set(LbReviewResource::class);
+        $services->set(LbBookJoinsExtension::class);
         // The executed statements, so a test can tell how a batch partitions its rows.
         $services->set(QueryCountingLogger::class)->public();
         $services->set(DbalLoggingMiddleware::class)
