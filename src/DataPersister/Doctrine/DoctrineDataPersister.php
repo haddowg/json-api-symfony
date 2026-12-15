@@ -144,12 +144,14 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
      * @param array<string, class-string>    $entityClassByType a `type → entity FQCN` map
      * @param IdEncoderResolver               $idEncoders        resolves a related type's id encoder (linkage decode)
      * @param ?PivotAssociationResolver       $pivotAssociations resolves a belongsToMany pivot relation's association entity (always wired under Doctrine), for the writable-pivot association-entity diff
+     * @param ?WrittenPivotRelations          $writtenPivotRelations notes each pivot relation written, so the write's response renders its linkage
      */
     public function __construct(
         private readonly EntityManagerInterface $entityManager,
         private readonly array $entityClassByType,
         private readonly IdEncoderResolver $idEncoders,
         private readonly ?PivotAssociationResolver $pivotAssociations = null,
+        private readonly ?WrittenPivotRelations $writtenPivotRelations = null,
     ) {
         $this->ids = new DoctrineIdentifiers($entityManager);
         $this->dates = new NaiveDateTimeStorage();
@@ -1149,6 +1151,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
 
         $association = $this->pivotAssociations->resolve($relation, $parent, $relatedClass);
         $existing = $this->existingPivotRows($parent, $association, $relatedClass);
+        $this->writtenPivotRelations?->mark($parent, $relation->name());
 
         $incomingMembers = $this->incomingPivotMembers($relation, $linkage, $relatedType, $relatedClass);
 

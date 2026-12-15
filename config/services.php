@@ -553,8 +553,14 @@ return static function (ContainerConfigurator $container): void {
                 // Resolves a belongsToMany pivot relation's association entity for the
                 // writable-pivot association-entity diff (upsert / reorder / remove).
                 '$pivotAssociations' => \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataProvider\Doctrine\PivotAssociationResolver::class),
+                '$writtenPivotRelations' => \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenPivotRelations::class),
             ])
             ->tag(JsonApiBundle::DATA_PERSISTER_TAG, ['priority' => -128]);
+
+        // The pivot relations the request wrote, which the load-state predicate reads so
+        // a write's response renders the linkage it set. Reset between requests.
+        $services->set(\haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenPivotRelations::class)
+            ->tag('kernel.reset', ['method' => 'reset']);
 
         // The storage-aware relationship load-state predicate, threaded into each
         // per-server Server by its ServerFactory (registered in loadExtension) via
@@ -568,6 +574,7 @@ return static function (ContainerConfigurator $container): void {
         $services->set(\haddowg\JsonApiBundle\Serializer\Doctrine\DoctrineRelationshipLoadState::class)
             ->args([
                 '$entityManager' => \Symfony\Component\DependencyInjection\Loader\Configurator\service(\Doctrine\ORM\EntityManagerInterface::class),
+                '$writtenPivotRelations' => \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenPivotRelations::class),
             ]);
 
         // Core's storage cast for each server: a number written to a `decimal` column

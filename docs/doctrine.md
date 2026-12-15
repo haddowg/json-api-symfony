@@ -1784,6 +1784,23 @@ a non-entity model the `EntityManager` does not manage) is treated as loaded, so
 the predicate never changes behaviour for a relation it cannot reason about. In
 non-Doctrine apps the seam is absent and core treats every relation as loaded.
 
+A `belongsToMany` read through an association entity is the exception. Its members
+only ever come from the pivot query, so the entity holds nothing under the relation's
+name and the relation is not loaded. It renders links only, and runs no pivot query,
+until it is included or declared `withData()`:
+
+```php
+BelongsToMany::make('tracks', 'tracks')
+    ->through(PlaylistTrack::class)
+    ->fields(Integer::make('position'))
+    ->withData(), // render the linkage, with its pivot, on every read
+```
+
+A write that sets the relation's members counts as loading it, so the response to that
+write renders the linkage it set, as it does for a plain to-many. When the relation is
+named after the parent's `OneToMany` to the association entity, an initialised
+collection counts as loaded too.
+
 Source: [`DoctrineRelationshipLoadState`](../src/Serializer/Doctrine/DoctrineRelationshipLoadState.php).
 The lazy-linkage rendering convention (and the `withData()` eager opt-in) is core's —
 link [relations](https://github.com/haddowg/json-api/blob/main/docs/relations.md).

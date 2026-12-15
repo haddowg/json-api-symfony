@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\Tests\Functional;
 
 use haddowg\JsonApiBundle\Tests\Functional\App\Doctrine\DoctrineJsonApiTestKernel;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
 
@@ -199,33 +200,85 @@ final class DoctrinePivotPrimaryLinkageTest extends JsonApiFunctionalTestCase
         self::assertSame([['1', 1], ['2', 2], ['3', 3]], $byIdPosition);
     }
 
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function lazyPivotRelations(): iterable
+    {
+        yield 'through an association entity' => ['orderedTracks'];
+        yield 'through an association entity, with an extractUsing() closure' => ['tracks'];
+    }
+
     #[Test]
     #[Group('spec:fetching-relationships')]
-    public function aLazyNotIncludedPivotRelationWhoseLinkageRendersCarriesItsPivot(): void
+    #[DataProvider('lazyPivotRelations')]
+    public function aPivotRelationThatIsNotIncludedRendersLinksOnly(string $relation): void
     {
-        // `tracks` is lazy and not included on a plain GET /playlists/1, but this
-        // fixture's `extractUsing` makes its linkage data render, so each member carries
-        // its pivot as it would under `?include` or `withData()`.
-        $document = $this->fetchDocument('/playlists/1');
-
-        $data = $document['data'] ?? null;
+        $single = $this->fetchDocument('/playlists/1');
+        $data = $single['data'] ?? null;
         self::assertIsArray($data);
-        $relationships = $data['relationships'] ?? null;
-        self::assertIsArray($relationships);
-        $tracks = $relationships['tracks'] ?? null;
-        self::assertIsArray($tracks);
+        $this->assertLinksOnly($data, $relation);
 
-        $linkage = $tracks['data'] ?? null;
-        self::assertIsArray($linkage);
-        self::assertNotSame([], $linkage);
+        $page = $this->fetchDocument('/playlists')['data'] ?? null;
+        self::assertIsArray($page);
+        self::assertNotSame([], $page);
+        foreach ($page as $playlist) {
+            self::assertIsArray($playlist);
+            $this->assertLinksOnly($playlist, $relation);
+        }
 
+        // An update that leaves the relation alone renders it the same way.
+        $response = $this->handle(self::BASE_URI . '/playlists/1', 'PATCH', ['data' => [
+            'type' => 'playlists',
+            'id' => '1',
+            'attributes' => ['name' => 'Renamed'],
+        ]]);
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        $updated = $this->decode($response)['data'] ?? null;
+        self::assertIsArray($updated);
+        $this->assertLinksOnly($updated, $relation);
+
+        // Its endpoints and an include still serve the members with their pivot.
+        foreach (['/playlists/1/' . $relation, '/playlists/1/relationships/' . $relation] as $path) {
+            $members = $this->fetchDocument($path)['data'] ?? null;
+            self::assertIsArray($members);
+            self::assertCount(3, $members, $path);
+        }
+        $linkage = $this->relationshipLinkage($this->fetchDocument('/playlists/1?include=' . $relation), $relation);
+        self::assertCount(3, $linkage);
         foreach ($linkage as $identifier) {
             self::assertIsArray($identifier);
-            $meta = $identifier['meta'] ?? null;
-            self::assertIsArray($meta, (string) \json_encode($identifier));
-            self::assertIsArray($meta['pivot'] ?? null, 'a rendered pivot linkage carries its pivot');
-            self::assertArrayHasKey('position', $meta['pivot']);
+            self::assertIsInt($this->pivotField($identifier, 'position'));
         }
+    }
+
+    #[Test]
+    #[Group('spec:crud')]
+    public function aWriteThatSetsAPivotRelationRendersItsLinkage(): void
+    {
+        $response = $this->handle(self::BASE_URI . '/playlists/1', 'PATCH', ['data' => [
+            'type' => 'playlists',
+            'id' => '1',
+            'relationships' => ['orderedTracks' => ['data' => [
+                ['type' => 'tracks', 'id' => '2', 'meta' => ['pivot' => ['position' => 1]]],
+                ['type' => 'tracks', 'id' => '1', 'meta' => ['pivot' => ['position' => 2]]],
+            ]]],
+        ]]);
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+
+        $positions = [];
+        foreach ($this->relationshipLinkage($this->decode($response), 'orderedTracks') as $identifier) {
+            self::assertIsArray($identifier);
+            self::assertIsString($identifier['id'] ?? null);
+            $positions[$identifier['id']] = $this->pivotField($identifier, 'position');
+        }
+        \ksort($positions);
+        self::assertSame(['1' => 2, '2' => 1], $positions);
+
+        // The next read didn't write it, so it renders links only again.
+        $data = $this->fetchDocument('/playlists/1')['data'] ?? null;
+        self::assertIsArray($data);
+        $this->assertLinksOnly($data, 'orderedTracks');
     }
 
     #[Test]
@@ -375,5 +428,18 @@ final class DoctrinePivotPrimaryLinkageTest extends JsonApiFunctionalTestCase
         }
 
         return $pivot[$field] ?? null;
+    }
+
+    /**
+     * @param array<array-key, mixed> $resource
+     */
+    private function assertLinksOnly(array $resource, string $relation): void
+    {
+        $relationships = $resource['relationships'] ?? null;
+        self::assertIsArray($relationships);
+        $relationship = $relationships[$relation] ?? null;
+        self::assertIsArray($relationship);
+        self::assertArrayHasKey('links', $relationship);
+        self::assertArrayNotHasKey('data', $relationship, (string) \json_encode($relationship));
     }
 }
