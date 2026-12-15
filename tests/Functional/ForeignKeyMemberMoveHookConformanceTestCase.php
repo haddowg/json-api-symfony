@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\Tests\Functional;
 
 use haddowg\JsonApi\Resource\Field\Accessor;
+use haddowg\JsonApiBundle\Event\BeforeEmbeddedRelationshipWriteEvent;
 use haddowg\JsonApiBundle\Event\BeforeMemberMoveEvent;
 use haddowg\JsonApiBundle\Event\BeforeRelationshipMutateEvent;
 use haddowg\JsonApiBundle\Event\BeforeSaveEvent;
 use haddowg\JsonApiBundle\OpenApi\DocumentFactory;
-use haddowg\JsonApiBundle\Tests\Functional\App\MemberMove\MemberLocked;
 use PHPUnit\Framework\Attributes\Test;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
 use Symfony\Component\HttpFoundation\Request;
@@ -19,8 +19,9 @@ use Symfony\Component\HttpKernel\HttpKernelInterface;
 /**
  * `BeforeMemberMoveEvent` on a relation written through a foreign key: `fk-teams` takes
  * `fk-members` through their `team`, and the creatable `fk-squads` takes `fk-items` through
- * their `owner` field. Team 1 holds members 1 to 3 and team 2 member 4. A listener refuses
- * moving member 1, "Ann", and item 1, "One". Runs on the Doctrine and in-memory kernels, as
+ * their `owner` field. Team 1 holds members 1 to 3 and team 2 member 4. The kernel's
+ * {@see \haddowg\JsonApiBundle\Tests\Functional\App\MemberMove\KeepLockedMembers} listener
+ * refuses moving member 1, "Ann", and item 1, "One". Runs on the Doctrine and in-memory kernels, as
  * the Laravel adapter's suite does.
  */
 abstract class ForeignKeyMemberMoveHookConformanceTestCase extends JsonApiFunctionalTestCase
@@ -32,9 +33,17 @@ abstract class ForeignKeyMemberMoveHookConformanceTestCase extends JsonApiFuncti
      */
     private array $events = [];
 
+    /**
+     * Each relation whose own mutate gate ran, with how many events had fired by then.
+     *
+     * @var list<array{0: string, 1: int}>
+     */
+    private array $gates = [];
+
     protected function afterBoot(): void
     {
         $this->events = [];
+        $this->gates = [];
         $dispatcher = static::getContainer()->get('event_dispatcher');
         \assert($dispatcher instanceof EventDispatcherInterface);
 
@@ -43,11 +52,10 @@ abstract class ForeignKeyMemberMoveHookConformanceTestCase extends JsonApiFuncti
         };
         $dispatcher->addListener(BeforeSaveEvent::class, $record);
         $dispatcher->addListener(BeforeRelationshipMutateEvent::class, $record);
-        $dispatcher->addListener(BeforeMemberMoveEvent::class, function (BeforeMemberMoveEvent $event): void {
-            $this->events[] = $event;
-            if (Accessor::get($event->member, 'name') === 'Ann' || Accessor::get($event->member, 'title') === 'One') {
-                throw new MemberLocked();
-            }
+        // Ahead of the kernel's refusing listener, so a refused move is recorded too.
+        $dispatcher->addListener(BeforeMemberMoveEvent::class, $record, 1);
+        $dispatcher->addListener(BeforeEmbeddedRelationshipWriteEvent::class, function (BeforeEmbeddedRelationshipWriteEvent $event): void {
+            $this->gates[] = [$event->relation->name(), \count($this->events)];
         });
     }
 
@@ -66,6 +74,7 @@ abstract class ForeignKeyMemberMoveHookConformanceTestCase extends JsonApiFuncti
         self::assertSame('2', $this->idOf($moves[0]->member));
         self::assertNotNull($moves[0]->from);
         self::assertSame('1', $this->idOf($moves[0]->from));
+        self::assertSame('fk-teams', $moves[0]->fromType);
         // The move is gated ahead of the before hook.
         self::assertInstanceOf(BeforeMemberMoveEvent::class, $this->events[0]);
         self::assertInstanceOf(BeforeRelationshipMutateEvent::class, $this->events[1]);
@@ -129,7 +138,10 @@ abstract class ForeignKeyMemberMoveHookConformanceTestCase extends JsonApiFuncti
         self::assertCount(1, $moves);
         self::assertSame('fk-squads', $moves[0]->type);
         self::assertSame('2', $this->idOf($moves[0]->member));
+        self::assertNull($moves[0]->fromType);
         self::assertInstanceOf(BeforeMemberMoveEvent::class, $this->events[0]);
+        // The relation's own mutate gate ran before the move, the hooks and the insert.
+        self::assertSame([['items', 0]], $this->gates);
         $created = $this->decode($response)['data'] ?? null;
         self::assertIsArray($created);
         self::assertSame($created['id'] ?? null, $this->attributeOf('/fk-items/2', 'owner'));
@@ -174,7 +186,7 @@ abstract class ForeignKeyMemberMoveHookConformanceTestCase extends JsonApiFuncti
         ], $offering);
     }
 
-    private function assertLocked(Response $response): void
+    protected function assertLocked(Response $response): void
     {
         self::assertSame(409, $response->getStatusCode(), (string) $response->getContent());
         $errors = $this->decode($response)['errors'] ?? null;
@@ -188,7 +200,7 @@ abstract class ForeignKeyMemberMoveHookConformanceTestCase extends JsonApiFuncti
     /**
      * @return list<BeforeMemberMoveEvent>
      */
-    private function moves(): array
+    protected function moves(): array
     {
         return \array_values(\array_filter($this->events, static fn(object $event): bool => $event instanceof BeforeMemberMoveEvent));
     }
@@ -198,7 +210,7 @@ abstract class ForeignKeyMemberMoveHookConformanceTestCase extends JsonApiFuncti
      *
      * @return list<object>
      */
-    private function hooks(): array
+    protected function hooks(): array
     {
         return \array_values(\array_filter($this->events, static fn(object $event): bool => !$event instanceof BeforeMemberMoveEvent));
     }
@@ -249,12 +261,12 @@ abstract class ForeignKeyMemberMoveHookConformanceTestCase extends JsonApiFuncti
     /**
      * @return array{type: string, id: string}
      */
-    private function member(string $id): array
+    protected function member(string $id): array
     {
         return ['type' => 'fk-members', 'id' => $id];
     }
 
-    private function idOf(object $row): string
+    protected function idOf(object $row): string
     {
         $id = Accessor::get($row, 'id');
 

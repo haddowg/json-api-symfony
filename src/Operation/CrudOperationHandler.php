@@ -94,6 +94,7 @@ use haddowg\JsonApiBundle\DataPersister\DefersRelationshipWritesInterface;
 use haddowg\JsonApiBundle\DataPersister\LinkRowPivots;
 use haddowg\JsonApiBundle\DataPersister\PositionTargets;
 use haddowg\JsonApiBundle\DataPersister\ReportsMovedMembersInterface;
+use haddowg\JsonApiBundle\DataPersister\ReportsMovedToOneMemberInterface;
 use haddowg\JsonApiBundle\DataPersister\StoresDateTimesInterface;
 use haddowg\JsonApiBundle\DataPersister\StoresDecimalsInterface;
 use haddowg\JsonApiBundle\DataPersister\WritesForeignKeysInterface;
@@ -2880,9 +2881,10 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
 
         $deferred = \array_values(\array_filter($relationships, fn(array $relationship): bool => $this->readRouter?->readsByForeignKey($relationship['relation']) === true));
         $relationships = \array_values(\array_filter($relationships, fn(array $relationship): bool => $this->readRouter?->readsByForeignKey($relationship['relation']) !== true));
-        // The rows a deferred relation takes from another parent are gated here, before
-        // any hook runs and before the parent is stored.
+        // A deferred relation's own mutate gate, and the rows it takes from another parent,
+        // are gated here, before any hook runs and before the parent is stored.
         foreach ($deferred as $relationship) {
+            $this->dispatch(new BeforeEmbeddedRelationshipWriteEvent($type, $request, $entity, $relationship['relation'], $relationship['linkage'], true, $this->serverName($request)));
             $moving = $this->linkageGuard?->scope($server, $entity, $type, $relationship['relation'], $relationship['linkage'], Mode::Replace, $body, true)
                 ?? $relationship['linkage'];
             $this->guardMovedMembers($server, $persister, $type, $request, $entity, $relationship['relation'], $moving, Mode::Replace, newParent: true);
@@ -2916,7 +2918,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         }
 
         if ($deferred !== []) {
-            $entity = $this->applyRelationships($server, $persister, $type, $entity, $deferred, $body, $request, creating: true, movesGated: true);
+            $entity = $this->applyRelationships($server, $persister, $type, $entity, $deferred, $body, $request, creating: true, gated: true);
         }
         $this->writeDeferred($persister);
 
@@ -3240,7 +3242,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         JsonApiRequestInterface $body,
         JsonApiRequestInterface $request,
         bool $creating,
-        bool $movesGated = false,
+        bool $gated = false,
     ): object {
         foreach ($relationships as $relationship) {
             if ($creating === false) {
@@ -3255,22 +3257,24 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             }
 
             // A relation's own mutate gate applies here as on its relationship endpoint.
-            $this->dispatch(new BeforeEmbeddedRelationshipWriteEvent(
-                $type,
-                $request,
-                $entity,
-                $relationship['relation'],
-                $relationship['linkage'],
-                $creating,
-                $this->serverName($request),
-            ));
+            if (!$gated) {
+                $this->dispatch(new BeforeEmbeddedRelationshipWriteEvent(
+                    $type,
+                    $request,
+                    $entity,
+                    $relationship['relation'],
+                    $relationship['linkage'],
+                    $creating,
+                    $this->serverName($request),
+                ));
+            }
 
             $linkage = $this->linkageGuard?->scope($server, $entity, $type, $relationship['relation'], $relationship['linkage'], Mode::Replace, $body, $creating)
                 ?? $relationship['linkage'];
             if ($creating === false) {
                 $this->guardMembership($server, $relationship['relation'], $linkage, Mode::Replace, $body, $entity, $type);
             }
-            if (!$movesGated) {
+            if (!$gated) {
                 $this->guardMovedMembers($server, $persister, $type, $request, $entity, $relationship['relation'], $linkage, Mode::Replace);
             }
 
@@ -3857,7 +3861,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
                 $from = $wireId !== null && $this->providers->supportsType($fromType) ? $this->providers->forType($fromType)->fetchOne($fromType, $wireId) : null;
             }
 
-            $this->dispatch(new BeforeMemberMoveEvent($type, $request, $parent, $relation, $row, \is_object($from) ? $from : null, $this->serverName($request)));
+            $this->dispatch(new BeforeMemberMoveEvent($type, $request, $parent, $relation, $row, \is_object($from) ? $from : null, $this->serverName($request), \is_object($from) ? $fromType : null));
         }
     }
 
@@ -3884,12 +3888,14 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             return;
         }
 
-        if (!$persister instanceof ReportsMovedMembersInterface || !$linkage instanceof ToManyRelationship) {
-            return;
-        }
+        $moves = match (true) {
+            $linkage instanceof ToManyRelationship && $persister instanceof ReportsMovedMembersInterface => $persister->movedMembers($type, $parent, $relation, $linkage, $mode),
+            $linkage instanceof ToOneRelationship && $persister instanceof ReportsMovedToOneMemberInterface => \array_filter([$persister->movedToOneMember($type, $parent, $relation, $linkage)]),
+            default => [],
+        };
 
-        foreach ($persister->movedMembers($type, $parent, $relation, $linkage, $mode) as $moved) {
-            $this->dispatch(new BeforeMemberMoveEvent($type, $request, $parent, $relation, $moved->member, $moved->from, $this->serverName($request)));
+        foreach ($moves as $moved) {
+            $this->dispatch(new BeforeMemberMoveEvent($type, $request, $parent, $relation, $moved->member, $moved->from, $this->serverName($request), $moved->from !== null ? $type : null));
         }
     }
 

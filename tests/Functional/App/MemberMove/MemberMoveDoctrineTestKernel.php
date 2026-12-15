@@ -10,8 +10,8 @@ use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigura
 use Symfony\Component\DependencyInjection\Loader\Configurator\DefaultsConfigurator;
 
 /**
- * The Doctrine foreign-key kernel with `fk-squads` and the documented {@see MemberLocked}
- * error added.
+ * The Doctrine foreign-key kernel with `fk-squads`, the documented {@see MemberLocked} error
+ * and the {@see KeepLockedMembers} listener added.
  */
 final class MemberMoveDoctrineTestKernel extends ForeignKeyDoctrineTestKernel
 {
@@ -39,5 +39,6 @@ final class MemberMoveDoctrineTestKernel extends ForeignKeyDoctrineTestKernel
 
         $services->set(DoctrineSquadResource::class);
         $services->set('test.member_locked_source', ClassListErrorSource::class)->args([MemberLocked::class]);
+        $services->set(KeepLockedMembers::class);
     }
 }

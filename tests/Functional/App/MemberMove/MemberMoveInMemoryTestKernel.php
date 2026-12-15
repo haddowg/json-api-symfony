@@ -48,9 +48,20 @@ final class MemberMoveInMemoryTestKernel extends ForeignKeyDoctrineTestKernel
         );
     }
 
-    public static function squadPersister(): InMemoryDataPersister
+    public static function squadPersister(): SquadPersister
     {
-        return new InMemoryDataPersister('fk-squads', self::squads()->store(), static fn(): Squad => new Squad());
+        $members = ForeignKeyInMemoryTestKernel::provider('fk-members');
+
+        return new SquadPersister(
+            new InMemoryDataPersister(
+                'fk-squads',
+                self::squads()->store(),
+                static fn(): Squad => new Squad(),
+                static fn(string $type, string $id): ?object => $type === 'fk-members' ? $members->fetchOne($type, $id) : null,
+            ),
+            self::squads(),
+            $members,
+        );
     }
 
     protected function doctrine(): bool
@@ -86,9 +97,10 @@ final class MemberMoveInMemoryTestKernel extends ForeignKeyDoctrineTestKernel
         $services->set('test.provider.fk-squads', InMemoryDataProvider::class)
             ->factory([self::class, 'squads'])
             ->tag(JsonApiBundle::DATA_PROVIDER_TAG);
-        $services->set('test.persister.fk-squads', InMemoryDataPersister::class)
+        $services->set('test.persister.fk-squads', SquadPersister::class)
             ->factory([self::class, 'squadPersister'])
             ->tag(JsonApiBundle::DATA_PERSISTER_TAG);
         $services->set('test.member_locked_source', ClassListErrorSource::class)->args([MemberLocked::class]);
+        $services->set(KeepLockedMembers::class);
     }
 }

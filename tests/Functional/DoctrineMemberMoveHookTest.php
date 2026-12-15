@@ -105,6 +105,7 @@ final class DoctrineMemberMoveHookTest extends JsonApiFunctionalTestCase
         self::assertSame('4', $this->idOf($moves[0]->member));
         self::assertNotNull($moves[0]->from);
         self::assertSame('2', $this->idOf($moves[0]->from));
+        self::assertSame('gateWidgets', $moves[0]->fromType);
         self::assertSame('POST', $moves[0]->request->getMethod());
         // The move is gated ahead of the before hook.
         self::assertInstanceOf(BeforeMemberMoveEvent::class, $this->events[0]);
@@ -121,6 +122,26 @@ final class DoctrineMemberMoveHookTest extends JsonApiFunctionalTestCase
         self::assertCount(1, $moves);
         self::assertSame('3', $this->idOf($moves[0]->member));
         self::assertNull($moves[0]->from);
+        self::assertNull($moves[0]->fromType);
+    }
+
+    #[Test]
+    public function aCreateCarriesTheNewParentAndTheParentTheMemberLeaves(): void
+    {
+        $response = $this->as('admin', '/gateWidgets', 'POST', ['data' => [
+            'type' => 'gateWidgets',
+            'attributes' => ['name' => 'fresh', 'owner' => 'user'],
+            'relationships' => ['children' => ['data' => [$this->widget('4')]]],
+        ]]);
+        self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
+
+        $moves = $this->moves();
+        self::assertCount(1, $moves);
+        self::assertSame('4', $this->idOf($moves[0]->member));
+        self::assertNotNull($moves[0]->from);
+        self::assertSame('2', $this->idOf($moves[0]->from));
+        self::assertInstanceOf(BeforeMemberMoveEvent::class, $this->events[0]);
+        self::assertSame([], $this->childrenOf('2'));
     }
 
     #[Test]

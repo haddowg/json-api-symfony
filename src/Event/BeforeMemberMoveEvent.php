@@ -16,6 +16,9 @@ use haddowg\JsonApi\Resource\Field\RelationInterface;
  * ({@see \haddowg\JsonApiBundle\DataPersister\ReportsMovedMembersInterface}) or the
  * relation is written through a foreign key. A subscriber that throws aborts the write
  * before the move is stored.
+ *
+ * {@see $fromType} is the JSON:API type of {@see $from}, which a polymorphic foreign key
+ * can make another type than {@see $type}. It is `null` when no parent holds the member.
  */
 final class BeforeMemberMoveEvent
 {
@@ -29,5 +32,6 @@ final class BeforeMemberMoveEvent
         public readonly object $member,
         public readonly ?object $from,
         public readonly string $serverName,
+        public readonly ?string $fromType = null,
     ) {}
 }

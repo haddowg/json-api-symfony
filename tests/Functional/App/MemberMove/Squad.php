@@ -17,4 +17,9 @@ class Squad
 
     #[ORM\Column(type: 'string')]
     public string $name = '';
+
+    /**
+     * Held in memory only, by {@see SquadPersister}.
+     */
+    public ?object $captain = null;
 }

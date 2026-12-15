@@ -210,7 +210,10 @@ parent holds, and a row no parent holds. It fires on every write path that names
 A remove moves nothing, and neither does a row the parent already holds, so neither fires
 it. On a relation the persister writes, the type's persister has to report moves
 (`ReportsMovedMembersInterface`), as the Doctrine one does for the inverse side of a
-one-to-many. The in-memory persister reports none. A relation
+one-to-many. The in-memory persister reports none. A persister of your own whose to-one can
+take a row from another parent reports it through `ReportsMovedToOneMemberInterface`; the
+Doctrine persister has no such to-one, since Doctrine stores nothing for the inverse side of a
+one-to-one. A relation
 [declared with a foreign key](relationships.md#relations-read-through-a-foreign-key) fires it
 whatever the persister. A relation written by a `fillUsing()` hook fires it from the linkage
 the request sends, before the hook runs. A relation declared with both a foreign key and a
@@ -234,6 +237,7 @@ that check allows.
 | `relation` | The relation being written, a core `RelationInterface`. |
 | `member` | The related row that would move. |
 | `from` | The parent that holds the member now, or `null` when none does. |
+| `fromType` | The JSON:API type of `from`, or `null` when there is none. A polymorphic foreign key can make it another type than `type`. |
 | `serverName` | The name of the server handling the request. |
 
 ### Refusing a move
