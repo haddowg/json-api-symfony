@@ -6,5 +6,5 @@ namespace haddowg\JsonApiBundle\Tests\Functional\App\ReadOnlyRelationshipRejecti
 
 use haddowg\JsonApiBundle\Attribute\AsJsonApiResource;
 
-#[AsJsonApiResource(server: ['default', 'lax', 'inherits'])]
+#[AsJsonApiResource(server: ['default', 'lax', 'inherits', 'both'])]
 final class RoNoteResource extends BaseRoNoteResource {}

@@ -153,6 +153,19 @@ abstract class ReadOnlyRelationshipRejectionConformanceTestCase extends JsonApiF
     }
 
     #[Test]
+    public function aBodyOffendingBothWaysAnswersWithItsAttributeErrors(): void
+    {
+        $response = $this->create('/both', ['title' => 'Hello', 'author' => 'mallory'], ['owner' => $this->toOne('2')]);
+
+        self::assertSame(403, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame([['ATTRIBUTE_WRITE_PROHIBITED', '/data/attributes/author']], $this->errors($response));
+
+        // Without the attribute the same server names the relationship.
+        $response = $this->create('/both', ['title' => 'Hello'], ['owner' => $this->toOne('2')]);
+        self::assertSame([[self::CODE, '/data/relationships/owner']], $this->errors($response));
+    }
+
+    #[Test]
     public function aNamedServerInheritsTheSwitch(): void
     {
         $response = $this->create('/inherits', ['title' => 'Hello'], ['owner' => $this->toOne('2')]);
@@ -211,6 +224,22 @@ abstract class ReadOnlyRelationshipRejectionConformanceTestCase extends JsonApiF
     }
 
     #[Test]
+    public function aPredicateDecidesPerRequestInsideAnAtomicBatch(): void
+    {
+        $operations = [
+            ['op' => 'add', 'data' => ['type' => 'roNotes', 'attributes' => ['title' => 'Batch'], 'relationships' => ['sponsor' => $this->toOne('2')]]],
+        ];
+
+        $locked = $this->atomic($operations, ['HTTP_X_LOCKED' => '1']);
+        self::assertSame(403, $locked->getStatusCode(), (string) $locked->getContent());
+        self::assertSame([[self::CODE, '/atomic:operations/0/data/relationships/sponsor']], $this->errors($locked));
+
+        $open = $this->atomic($operations);
+        self::assertSame(200, $open->getStatusCode(), (string) $open->getContent());
+        self::assertCount(4, $this->notes());
+    }
+
+    #[Test]
     public function onlyAnOptedInDocumentListsTheRejectionError(): void
     {
         $factory = static::getContainer()->get(DocumentFactory::class);
@@ -251,14 +280,15 @@ abstract class ReadOnlyRelationshipRejectionConformanceTestCase extends JsonApiF
 
     /**
      * @param list<array<string, mixed>> $operations
+     * @param array<string, string>      $server
      */
-    private function atomic(array $operations): Response
+    private function atomic(array $operations, array $server = []): Response
     {
         $kernel = static::$kernel;
         self::assertNotNull($kernel);
 
         $ext = 'application/vnd.api+json; ext="https://jsonapi.org/ext/atomic"';
-        $request = Request::create('/operations', 'POST', server: [
+        $request = Request::create('/operations', 'POST', server: $server + [
             'CONTENT_TYPE' => $ext,
             'HTTP_ACCEPT' => $ext,
         ], content: \json_encode(['atomic:operations' => $operations], \JSON_THROW_ON_ERROR));

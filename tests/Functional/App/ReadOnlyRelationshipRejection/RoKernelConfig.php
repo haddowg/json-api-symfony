@@ -14,7 +14,7 @@ use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 /**
  * The configuration both kernels share. The default server rejects read-only
  * relationships, `inherits` under `/inherits` takes that from it, and `lax` under `/lax`
- * turns it off. No server rejects read-only attributes.
+ * turns it off. Only `both` under `/both` rejects read-only attributes as well.
  */
 final class RoKernelConfig
 {
@@ -37,6 +37,7 @@ final class RoKernelConfig
             'servers' => [
                 'lax' => ['reject_read_only_relationships' => false],
                 'inherits' => [],
+                'both' => ['reject_read_only_attributes' => true],
             ],
         ]);
     }
@@ -52,5 +53,6 @@ final class RoKernelConfig
         $routes->import('.', JsonApiRouteLoader::ROUTE_TYPE);
         $routes->import('lax', JsonApiRouteLoader::ROUTE_TYPE)->prefix('/lax');
         $routes->import('inherits', JsonApiRouteLoader::ROUTE_TYPE)->prefix('/inherits');
+        $routes->import('both', JsonApiRouteLoader::ROUTE_TYPE)->prefix('/both');
     }
 }

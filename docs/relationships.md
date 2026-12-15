@@ -1551,9 +1551,15 @@ impossible to ever set, since such a relation has no relationship endpoint eithe
 guest may `POST /badges` with the gated `medals` embedded; only a *replacement* of an
 existing relationship is gated.
 
-`cannotAdd()`/`cannotRemove()` have **no embedded analogue**: an embedded write is always
-a full set, never an incremental `POST`-add or `DELETE`-remove, so those two gates apply
-only at the `…/relationships/{rel}` endpoint.
+An embedded to-one sent as `null` clears the relationship, which is a removal. The handler
+checks `cannotRemove()` for it, and a refused clear is `RemovalProhibited` (403,
+`REMOVAL_PROHIBITED`) at `/data/relationships/{rel}`, as a `PATCH` of `null` to the to-one's
+relationship endpoint is. A non-null to-one is a replacement and answers to
+`cannotReplace()`.
+
+An embedded to-many is always the full set, never an incremental add or remove, so
+`cannotAdd()` and `cannotRemove()` apply to a to-many only at its
+`…/relationships/{rel}` endpoint.
 
 #### A read-only relation in a whole-resource write
 
