@@ -100,6 +100,9 @@ final class DoctrineLinkEntityQueryBudgetTest extends JsonApiFunctionalTestCase
             $moreRows = $this->statements('/lb-shelves' . $query . '3&page[number]=4', $moreRowsDocument);
             $moreParents = $this->statements('/lb-shelves' . $query . '9&page[number]=1', $moreParentsDocument);
 
+            self::assertSame(6, self::linked($fewDocument, $relation));
+            self::assertSame(18, self::linked($moreRowsDocument, $relation));
+            self::assertSame(18, self::linked($moreParentsDocument, $relation));
             if ($include !== '') {
                 self::assertCount(6, self::included($fewDocument, 'lb-books'));
                 self::assertCount(18, self::included($moreRowsDocument, 'lb-books'));
@@ -184,6 +187,25 @@ final class DoctrineLinkEntityQueryBudgetTest extends JsonApiFunctionalTestCase
         self::assertIsArray($linkage);
 
         return \array_values($linkage);
+    }
+
+    /**
+     * How many identifiers the page's resources render for `$relation`.
+     *
+     * @param array<array-key, mixed>|null $document
+     */
+    private static function linked(?array $document, string $relation): int
+    {
+        $data = $document['data'] ?? null;
+        self::assertIsArray($data);
+
+        $linked = 0;
+        foreach ($data as $resource) {
+            self::assertIsArray($resource);
+            $linked += \count(self::members(['data' => $resource], $relation));
+        }
+
+        return $linked;
     }
 
     /**
