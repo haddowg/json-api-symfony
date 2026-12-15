@@ -1553,9 +1553,9 @@ existing relationship is gated.
 
 An embedded to-one sent as `null` clears the relationship, which is a removal. The handler
 checks `cannotRemove()` for it, and a refused clear is `RemovalProhibited` (403,
-`REMOVAL_PROHIBITED`) at `/data/relationships/{rel}`, as a `PATCH` of `null` to the to-one's
-relationship endpoint is. A non-null to-one is a replacement and answers to
-`cannotReplace()`.
+`REMOVAL_PROHIBITED`) at `/data/relationships/{rel}`. A `PATCH` of `null` to the to-one's
+relationship endpoint is refused with the same code. A non-null to-one is a replacement and
+answers to `cannotReplace()`.
 
 An embedded to-many is always the full set, never an incremental add or remove, so
 `cannotAdd()` and `cannotRemove()` apply to a to-many only at its
