@@ -1801,6 +1801,20 @@ write renders the linkage it set, as it does for a plain to-many. When the relat
 named after the parent's `OneToMany` to the association entity, an initialised
 collection counts as loaded too.
 
+Two kinds of relation still render their linkage with no include and no `withData()`,
+because their value is not something storage loads later:
+
+- A computed to-many, one declared with `extractUsing()` and no association entity.
+  The closure's result is the relation's value, so it renders wherever its parent does.
+  The closure runs once per parent in the request (see
+  [computed relations](#computed-relations-load-their-targets-together)).
+- An identified polymorphic relation, a `MorphTo` or `MorphToMany` declared with
+  `identifiedBy()` or `identifiedByRows()`. The stored type and id pair is its value, so
+  the linkage renders from the pair without loading a target. `identifiedByRows()` reads
+  the link rows of the whole page of parents in one query.
+
+A sparse fieldset that leaves the relation out skips its read.
+
 Source: [`DoctrineRelationshipLoadState`](../src/Serializer/Doctrine/DoctrineRelationshipLoadState.php).
 The lazy-linkage rendering convention (and the `withData()` eager opt-in) is core's —
 link [relations](https://github.com/haddowg/json-api/blob/main/docs/relations.md).
