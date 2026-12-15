@@ -253,6 +253,10 @@ final class JsonApiBundle extends AbstractBundle
                     ->info('Answer a write that sends an attribute the client cannot write in that request, such as a read-only or computed one, with a 403 ATTRIBUTE_WRITE_PROHIBITED pointing at it, instead of ignoring the member. It runs before validation, so it wins over a 422. Named servers inherit it. Default false.')
                     ->defaultFalse()
                 ->end()
+                ->booleanNode('reject_read_only_relationships')
+                    ->info('Answer a create or update that sends a relationship the client cannot write in that request, such as a read-only one, with a 403 RELATIONSHIP_WRITE_PROHIBITED pointing at it, instead of ignoring the member. It runs before validation and before the relationship is applied, so it wins over a 422 and over the relation\'s replace and remove guards. Named servers inherit it. Default false.')
+                    ->defaultFalse()
+                ->end()
                 ->booleanNode('strict_query_parameters')
                     ->info('Reject an unrecognized top-level query-parameter family with a 400 (docs/configuration.md). A param is recognized when its base name is a reserved JSON:API family (include/fields/filter/sort/page), a key the primary resource declares, a negotiated profile keyword (relatedQuery/rQ for the Relationship Queries profile, withCount for the Countable profile), or an app-registered custom param. The default is true; set false to restore the old silent-ignore behaviour.')
                     ->defaultTrue()
@@ -317,6 +321,14 @@ final class JsonApiBundle extends AbstractBundle
                                 ->validate()
                                     ->ifTrue(static fn(mixed $value): bool => $value !== null && !\is_bool($value))
                                     ->thenInvalid('A server\'s reject_read_only_attributes must be true, false or null, got %s.')
+                                ->end()
+                            ->end()
+                            ->scalarNode('reject_read_only_relationships')
+                                ->info('Whether this server answers a create or update that sends a relationship the client cannot write with a 403. Null (the default) inherits the top-level reject_read_only_relationships.')
+                                ->defaultNull()
+                                ->validate()
+                                    ->ifTrue(static fn(mixed $value): bool => $value !== null && !\is_bool($value))
+                                    ->thenInvalid('A server\'s reject_read_only_relationships must be true, false or null, got %s.')
                                 ->end()
                             ->end()
                             ->scalarNode('openapi_examples')
@@ -1439,20 +1451,21 @@ final class JsonApiBundle extends AbstractBundle
     /**
      * The full server map: the implicit `default` server plus each named server
      * from `json_api.servers`. A named server inherits the top-level base_uri /
-     * version / output_timezone / link_objects / reject_read_only_attributes / openapi_examples when its own is omitted; a named server may not be
+     * version / output_timezone / link_objects / reject_read_only_attributes / reject_read_only_relationships / openapi_examples when its own is omitted; a named server may not be
      * literally `default` (that name is reserved for the implicit, top-level server).
      *
      * @param array<string, mixed> $config
      *
-     * @return array<string, array{base_uri: string, version: string, output_timezone: ?string, link_objects: bool, reject_read_only_attributes: bool, openapi_examples: bool}>
+     * @return array<string, array{base_uri: string, version: string, output_timezone: ?string, link_objects: bool, reject_read_only_attributes: bool, reject_read_only_relationships: bool, openapi_examples: bool}>
      */
     private function serverMap(array $config, string $baseUri, string $version, ?string $outputTimezone): array
     {
         $linkObjects = ($config['link_objects'] ?? true) !== false;
         $rejectReadOnly = ($config['reject_read_only_attributes'] ?? false) === true;
+        $rejectReadOnlyRelationships = ($config['reject_read_only_relationships'] ?? false) === true;
         $openApi = \is_array($config['openapi'] ?? null) ? $config['openapi'] : [];
         $examples = ($openApi['examples'] ?? true) !== false;
-        $servers = [ServerProvider::DEFAULT_SERVER => ['base_uri' => $baseUri, 'version' => $version, 'output_timezone' => $outputTimezone, 'link_objects' => $linkObjects, 'reject_read_only_attributes' => $rejectReadOnly, 'openapi_examples' => $examples]];
+        $servers = [ServerProvider::DEFAULT_SERVER => ['base_uri' => $baseUri, 'version' => $version, 'output_timezone' => $outputTimezone, 'link_objects' => $linkObjects, 'reject_read_only_attributes' => $rejectReadOnly, 'reject_read_only_relationships' => $rejectReadOnlyRelationships, 'openapi_examples' => $examples]];
 
         $named = $config['servers'] ?? [];
         if (!\is_array($named)) {
@@ -1478,6 +1491,7 @@ final class JsonApiBundle extends AbstractBundle
                     : $outputTimezone,
                 'link_objects' => \is_bool($settings['link_objects'] ?? null) ? $settings['link_objects'] : $linkObjects,
                 'reject_read_only_attributes' => \is_bool($settings['reject_read_only_attributes'] ?? null) ? $settings['reject_read_only_attributes'] : $rejectReadOnly,
+                'reject_read_only_relationships' => \is_bool($settings['reject_read_only_relationships'] ?? null) ? $settings['reject_read_only_relationships'] : $rejectReadOnlyRelationships,
                 'openapi_examples' => \is_bool($settings['openapi_examples'] ?? null) ? $settings['openapi_examples'] : $examples,
             ];
         }
@@ -1493,7 +1507,7 @@ final class JsonApiBundle extends AbstractBundle
      * {@see ServerProvider} resolves a server by name through a locator over these
      * factories.
      *
-     * @param array<string, array{base_uri: string, version: string, output_timezone: ?string, link_objects: bool, reject_read_only_attributes: bool, openapi_examples: bool}> $servers
+     * @param array<string, array{base_uri: string, version: string, output_timezone: ?string, link_objects: bool, reject_read_only_attributes: bool, reject_read_only_relationships: bool, openapi_examples: bool}> $servers
      * @param list<class-string<ProfileInterface>>                                               $profiles the JSON:API profiles every server registers, in order (docs/configuration.md)
      */
     private function registerServers(ContainerConfigurator $container, array $servers, int $maxPerPage, int $maxIncludeDepth, bool $strictQueryParameters, array $profiles): void
@@ -1584,6 +1598,7 @@ final class JsonApiBundle extends AbstractBundle
                     '$outputTimezone' => $settings['output_timezone'],
                     '$linkObjects' => $settings['link_objects'],
                     '$rejectReadOnlyAttributes' => $settings['reject_read_only_attributes'],
+                    '$rejectReadOnlyRelationships' => $settings['reject_read_only_relationships'],
                     // Asked before a relationship's data renders and before a flattened
                     // write lands on a related row.
                     '$relationAuthorizer' => service(\haddowg\JsonApiBundle\Security\RelationAuthorizer::class),

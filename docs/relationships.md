@@ -1555,6 +1555,29 @@ existing relationship is gated.
 a full set, never an incremental `POST`-add or `DELETE`-remove, so those two gates apply
 only at the `…/relationships/{rel}` endpoint.
 
+#### A read-only relation in a whole-resource write
+
+A relation that is read-only for the request, by `readOnly()`, `readOnlyOnCreate()`,
+`readOnlyOnUpdate()` or a predicate, is not written from `data.relationships`. By default
+the handler skips the member and applies the rest of the body, so the response is a `201`
+or `200` that leaves the relationship as it was. With
+[`reject_read_only_relationships`](configuration.md#the-config-tree) on, the write is
+refused instead with `403` `RELATIONSHIP_WRITE_PROHIBITED`, one error per such
+relationship, each pointing at `/data/relationships/{rel}`:
+
+```yaml
+json_api:
+    reject_read_only_relationships: true
+```
+
+The check runs before validation and before the replacement gate, so a relation that is
+both read-only on update and `cannotReplace()` answers `RELATIONSHIP_WRITE_PROHIBITED`,
+and only a relation the request may write goes on to `FULL_REPLACEMENT_PROHIBITED`. It
+covers a create, an update, an action taking a document and each of those inside an Atomic
+Operations batch, where the pointer gains the operation's prefix. A hidden or undeclared
+relationship is ignored either way, and the relationship endpoints keep answering a
+read-only relation with the code for the verb.
+
 ### Fixed membership
 
 A to-many declared with core's `cannotChangeMembership()` keeps the members it has. A

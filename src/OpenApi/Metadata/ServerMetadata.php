@@ -18,6 +18,7 @@ use haddowg\JsonApi\OpenApi\Metadata\DeclaresMethodNotAllowed;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresOperationScopeTable;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresOperationSecurity;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresReadOnlyAttributeRejection;
+use haddowg\JsonApi\OpenApi\Metadata\DeclaresReadOnlyRelationshipRejection;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresRelationDataWithholding;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresStrictQueryParameters;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresThroughReadSecurity;
@@ -66,7 +67,7 @@ use haddowg\JsonApi\Scope\ScopeTable;
  * layer can refuse ({@see DeclaresOperationSecurity}), whether query parameters are
  * strict, which documents are checked, and the default include depth.
  */
-final readonly class ServerMetadata implements ContributesErrorCodes, DeclaresLinkObjects, DeclaresReadOnlyAttributeRejection, DeclaresExampleGeneration, DeclaresOperationScopeTable, DeclaresMethodNotAllowed, DeclaresOperationSecurity, DeclaresThroughReadSecurity, DeclaresRelationDataWithholding, DeclaresStrictQueryParameters, DeclaresDocumentValidation, DeclaresMaxIncludeDepth, PivotRowRelations
+final readonly class ServerMetadata implements ContributesErrorCodes, DeclaresLinkObjects, DeclaresReadOnlyAttributeRejection, DeclaresReadOnlyRelationshipRejection, DeclaresExampleGeneration, DeclaresOperationScopeTable, DeclaresMethodNotAllowed, DeclaresOperationSecurity, DeclaresThroughReadSecurity, DeclaresRelationDataWithholding, DeclaresStrictQueryParameters, DeclaresDocumentValidation, DeclaresMaxIncludeDepth, PivotRowRelations
 {
     /**
      * @param list<Server>                      $servers
@@ -114,6 +115,7 @@ final readonly class ServerMetadata implements ContributesErrorCodes, DeclaresLi
         private ?\Closure $refusesThrough = null,
         private ?PivotRowRelations $pivotRows = null,
         private ?\Closure $withholdsData = null,
+        private bool $rejectsReadOnlyRelationships = false,
     ) {}
 
     public function canWithholdRelationData(TypeMetadataInterface $type, RelationMetadataInterface $relation): bool
@@ -200,6 +202,11 @@ final readonly class ServerMetadata implements ContributesErrorCodes, DeclaresLi
     public function rejectsReadOnlyAttributes(): bool
     {
         return $this->rejectsReadOnlyAttributes;
+    }
+
+    public function rejectsReadOnlyRelationships(): bool
+    {
+        return $this->rejectsReadOnlyRelationships;
     }
 
     /**
