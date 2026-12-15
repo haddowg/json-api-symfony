@@ -112,7 +112,7 @@ abstract class IdentifierMetaConformanceTestCase extends JsonApiFunctionalTestCa
 
         $info = $document['info'] ?? null;
         self::assertIsArray($info);
-        self::assertSame(['contract' => \max(GeneratorContract::BASELINE, GeneratorContract::IDENTIFIER_META, GeneratorContract::REQUIRED_IDENTIFIER_META, $this->linkageTier())], $info['x-generator'] ?? null);
+        self::assertSame(['contract' => \max(GeneratorContract::BASELINE, GeneratorContract::IDENTIFIER_META, GeneratorContract::REQUIRED_IDENTIFIER_META, GeneratorContract::CLEAR_ONLY_LINKAGE, $this->linkageTier())], $info['x-generator'] ?? null);
 
         $components = $document['components'] ?? null;
         self::assertIsArray($components);

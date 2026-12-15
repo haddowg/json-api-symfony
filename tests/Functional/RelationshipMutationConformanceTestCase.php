@@ -392,6 +392,38 @@ abstract class RelationshipMutationConformanceTestCase extends JsonApiFunctional
 
     #[Test]
     #[Group('spec:updating-relationships')]
+    public function patchingNullToACannotReplaceRelationClearsIt(): void
+    {
+        // A to-one that forbids replacement can still be cleared, which is a removal.
+        $response = $this->handle('/articles/1/relationships/lockedAuthor', 'PATCH', ['data' => null]);
+
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        self::assertNull($this->linkageOf('/articles/1/relationships/author'));
+    }
+
+    #[Test]
+    public function theDocumentOffersAClearOnlyPatchForARelationThatForbidsReplacement(): void
+    {
+        $factory = static::getContainer()->get(DocumentFactory::class);
+        self::assertInstanceOf(DocumentFactory::class, $factory);
+        $paths = $factory->forServer()->toArray()['paths'] ?? null;
+        self::assertIsArray($paths);
+
+        $locked = $paths['/articles/{id}/relationships/lockedAuthor']['patch'] ?? null;
+        $open = $paths['/articles/{id}/relationships/author']['patch'] ?? null;
+        self::assertIsArray($locked);
+        self::assertIsArray($open);
+
+        self::assertSame('Clear the lockedAuthor relationship of an article', $locked['summary'] ?? null);
+        self::assertStringContainsString('"data":{"type":"null"}', (string) \json_encode($locked['requestBody'] ?? null));
+        // It answers and is secured as the replaceable relation's PATCH is.
+        self::assertSame(\array_keys($open['responses'] ?? []), \array_keys($locked['responses'] ?? []));
+        self::assertSame($open['security'] ?? null, $locked['security'] ?? null);
+        self::assertStringContainsString('FULL_REPLACEMENT_PROHIBITED', (string) \json_encode($locked['responses'][403] ?? null));
+    }
+
+    #[Test]
+    #[Group('spec:updating-relationships')]
     public function deletingFromACannotRemoveRelationIsForbidden(): void
     {
         // lockedComments reads the `comments` property but forbids removal.

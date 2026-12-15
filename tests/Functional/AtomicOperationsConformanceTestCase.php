@@ -514,6 +514,22 @@ abstract class AtomicOperationsConformanceTestCase extends JsonApiFunctionalTest
 
     #[Test]
     #[Group('spec:atomic')]
+    public function aBatchClearsARelationThatForbidsReplacement(): void
+    {
+        $response = $this->atomic([
+            [
+                'op' => 'update',
+                'ref' => ['type' => 'articles', 'id' => '1', 'relationship' => 'lockedAuthor'],
+                'data' => null,
+            ],
+        ]);
+
+        self::assertContains($response->getStatusCode(), [200, 204], (string) $response->getContent());
+        self::assertNull($this->linkageOf('/articles/1/relationships/author'));
+    }
+
+    #[Test]
+    #[Group('spec:atomic')]
     public function aGuardDeniedOperationRollsBackTheWholeBatch(): void
     {
         // Op 0 succeeds; op 1 replaces a `cannotReplace` relationship (`lockedAuthor`)
