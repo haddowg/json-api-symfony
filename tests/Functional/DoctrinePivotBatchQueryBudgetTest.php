@@ -158,6 +158,31 @@ final class DoctrinePivotBatchQueryBudgetTest extends JsonApiFunctionalTestCase
         self::assertSame(400, $response->getStatusCode(), (string) $response->getContent());
     }
 
+    #[Test]
+    #[Group('spec:fetching-relationships')]
+    public function aPivotRelationNothingAsksForReadsNoPivotRow(): void
+    {
+        foreach (['application/vnd.api+json', self::ACCEPT] as $accept) {
+            $statements = $this->statements('/playlists?page[size]=12&fields[playlists]=name,orderedTracks,tracks', $accept, $document);
+            self::assertSame([], \array_values(\array_filter($statements, static fn(string $sql): bool => \str_contains($sql, 'playlist_track'))), \implode("\n", $statements));
+
+            $data = $document['data'] ?? null;
+            self::assertIsArray($data);
+            self::assertCount(12, $data);
+            foreach ($data as $playlist) {
+                self::assertIsArray($playlist);
+                $relationships = $playlist['relationships'] ?? null;
+                self::assertIsArray($relationships);
+                foreach (['orderedTracks', 'tracks'] as $relation) {
+                    $relationship = $relationships[$relation] ?? null;
+                    self::assertIsArray($relationship);
+                    self::assertArrayHasKey('links', $relationship);
+                    self::assertArrayNotHasKey('data', $relationship);
+                }
+            }
+        }
+    }
+
     /**
      * An identifier's id and `meta.pivot`.
      *

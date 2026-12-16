@@ -29,7 +29,8 @@ final class InMemoryCpCrewResource extends CpCrewResource
 
                     return \array_values(\array_filter($members, static fn(CpMember $member): bool => isset($rows[(string) $member->id])));
                 })
-                ->fields(...self::staffFields()),
+                ->fields(...self::staffFields())
+                ->withData(),
         ];
     }
 }

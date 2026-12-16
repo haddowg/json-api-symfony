@@ -438,8 +438,8 @@ abstract class NestedPivotIncludeConformanceTestCase extends JsonApiFunctionalTe
     #[Group('spec:fetching-includes')]
     public function everyRenderedPivotLinkageCarriesItsPivot(): void
     {
-        // A crew's `staff` reads its members whatever was included, so its linkage renders
-        // with no include, and in memory every relation's linkage does.
+        // A crew's `staff` is declared withData(), so its linkage renders with no include,
+        // and in memory every relation's linkage does.
         foreach ([
             '/cp-crews/1',
             '/cp-crews/1?include=members',

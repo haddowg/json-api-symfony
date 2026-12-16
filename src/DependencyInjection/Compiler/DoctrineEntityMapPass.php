@@ -75,6 +75,7 @@ final class DoctrineEntityMapPass implements CompilerPassInterface
      */
     private const array LIFECYCLE_ONLY_DEFINITIONS = [
         DoctrineRelationshipLoadState::class,
+        \haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenPivotRelations::class,
         PivotAssociationResolver::class,
         DoctrineDecimalStorageCast::class,
         AppliedExtensions::class,

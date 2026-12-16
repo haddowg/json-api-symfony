@@ -9,6 +9,8 @@ use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\Mapping\MappingException as PersistenceMappingException;
 use haddowg\JsonApi\Resource\Field\RelationInterface;
 use haddowg\JsonApi\Serializer\RelationshipLoadStateInterface;
+use haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenPivotRelations;
+use haddowg\JsonApiBundle\DataProvider\Doctrine\PivotAssociationResolver;
 
 /**
  * The reference Doctrine load-state predicate: answers, **without triggering a
@@ -37,7 +39,9 @@ use haddowg\JsonApi\Serializer\RelationshipLoadStateInterface;
  * backing property name); a relation whose column does not name a Doctrine
  * association on the entity — or a non-entity model the entity manager does not
  * manage — is treated as loaded, so the predicate never changes behaviour for a
- * relation it cannot reason about.
+ * relation it cannot reason about. A `belongsToMany` read through an association
+ * entity's rows is the exception: nothing holds its members but the pivot query, so it
+ * is loaded only when the request wrote it ({@see WrittenPivotRelations}).
  *
  * Wired (through core's {@see \haddowg\JsonApi\Server\Server::withRelationshipLoadState()})
  * only on a Doctrine kernel; absent otherwise, in which case core treats every
@@ -45,7 +49,10 @@ use haddowg\JsonApi\Serializer\RelationshipLoadStateInterface;
  */
 final class DoctrineRelationshipLoadState implements RelationshipLoadStateInterface
 {
-    public function __construct(private readonly EntityManagerInterface $entityManager) {}
+    public function __construct(
+        private readonly EntityManagerInterface $entityManager,
+        private readonly ?WrittenPivotRelations $writtenPivotRelations = null,
+    ) {}
 
     public function isRelationshipLoaded(mixed $model, RelationInterface $relation): bool
     {
@@ -59,16 +66,19 @@ final class DoctrineRelationshipLoadState implements RelationshipLoadStateInterf
             return true;
         }
 
-        $association = $relation->column();
-        if ($association === null) {
+        $metadata = $this->metadataFor($model);
+        if ($metadata === null) {
             return true;
         }
 
-        $metadata = $this->metadataFor($model);
-        if ($metadata === null || !$metadata->isCollectionValuedAssociation($association)) {
-            // Not a Doctrine to-many association we can reason about: do not
-            // change behaviour — report loaded so linkage emits as it always has.
-            return true;
+        $association = $relation->column();
+        if ($association === null || !$metadata->isCollectionValuedAssociation($association)) {
+            // The entity holds nothing under this name. The members of a relation read
+            // through an association entity's rows only ever come from a query, so it is
+            // loaded only when this request wrote it, as a plain to-many's collection is.
+            // Any other value is the model's own and emits as it always has.
+            return !PivotAssociationResolver::readsRows($relation)
+                || $this->writtenPivotRelations?->has($model, $relation->name()) === true;
         }
 
         // getReflectionProperty() spans the whole supported doctrine/orm

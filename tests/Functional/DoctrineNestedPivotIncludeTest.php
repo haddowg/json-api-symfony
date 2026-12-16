@@ -121,4 +121,83 @@ final class DoctrineNestedPivotIncludeTest extends NestedPivotIncludeConformance
             self::assertLessThanOrEqual(2, \count($pivotReads), $path . "\n" . \implode("\n", $pivotReads));
         }
     }
+
+    #[Test]
+    #[Group('spec:fetching-relationships')]
+    public function aStoredPivotRelationNothingAsksForRendersLinksOnlyAndReadsNoRow(): void
+    {
+        $logger = static::getContainer()->get(QueryCountingLogger::class);
+        self::assertInstanceOf(QueryCountingLogger::class, $logger);
+
+        foreach (['/cp-crews?fields[cp-crews]=roster', '/cp-crews/1?fields[cp-crews]=roster', '/cp-ships?include=crew&fields[cp-crews]=roster'] as $path) {
+            $logger->reset();
+            $document = $this->get($path);
+
+            self::assertSame(0, $this->rosterLinkages($document), $path);
+            self::assertSame([], \array_values(\array_filter(
+                $logger->statements(),
+                static fn(string $sql): bool => \str_contains($sql, 'cp_shift'),
+            )), $path);
+        }
+
+        self::assertSame(0, $this->rosterLinkages($this->action('/cp-crews/2/-actions/muster')));
+        self::assertSame(0, $this->rosterLinkages(['data' => $this->atomicResult(['op' => 'update', 'ref' => ['type' => 'cp-crews', 'id' => '2'], 'data' => [
+            'type' => 'cp-crews',
+            'id' => '2',
+            'attributes' => ['name' => 'Navy'],
+        ]])['data'] ?? null]));
+
+        // Asked for, it renders with its pivot, and its endpoints serve it either way.
+        self::assertSame(self::REDS_STAFF, $this->pivots($this->linkage($this->get('/cp-crews/1?include=roster'), 'roster')));
+        self::assertSame(self::REDS_STAFF, $this->pivots($this->get('/cp-crews/1/roster')));
+        self::assertSame(self::REDS_STAFF, $this->pivots($this->get('/cp-crews/1/relationships/roster')));
+    }
+
+    #[Test]
+    #[Group('spec:atomic')]
+    public function anOperationThatSetsAStoredPivotRelationRendersItsLinkage(): void
+    {
+        $result = $this->atomicResult(['op' => 'add', 'data' => [
+            'type' => 'cp-crews',
+            'id' => '8',
+            'attributes' => ['name' => 'Golds'],
+            'relationships' => ['roster' => ['data' => [['type' => 'cp-members', 'id' => '2', 'meta' => ['pivot' => ['shift' => 3]]]]]],
+        ]]);
+
+        self::assertSame(['2' => ['shift' => 3, 'note' => null, 'role' => 'Golds:Grace']], $this->pivots($this->linkage(['data' => $result['data'] ?? null], 'roster')));
+    }
+
+    /**
+     * How many `roster` relationships in the document render `data`. Every one must
+     * render its links.
+     *
+     * @param array<array-key, mixed> $document
+     */
+    private function rosterLinkages(array $document): int
+    {
+        $data = $document['data'] ?? null;
+        self::assertIsArray($data);
+        $resources = \array_is_list($data) ? $data : [$data];
+        $included = $document['included'] ?? [];
+        self::assertIsArray($included);
+
+        $seen = 0;
+        $rendered = 0;
+        foreach ([...$resources, ...$included] as $resource) {
+            self::assertIsArray($resource);
+            if (($resource['type'] ?? null) !== 'cp-crews') {
+                continue;
+            }
+            $relationships = $resource['relationships'] ?? null;
+            self::assertIsArray($relationships);
+            $roster = $relationships['roster'] ?? null;
+            self::assertIsArray($roster);
+            self::assertArrayHasKey('links', $roster);
+            ++$seen;
+            $rendered += \array_key_exists('data', $roster) ? 1 : 0;
+        }
+        self::assertGreaterThan(0, $seen);
+
+        return $rendered;
+    }
 }

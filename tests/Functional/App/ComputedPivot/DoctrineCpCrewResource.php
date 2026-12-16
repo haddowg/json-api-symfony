@@ -25,6 +25,12 @@ final class DoctrineCpCrewResource extends CpCrewResource
                 ->extractUsing(static fn(mixed $crew, JsonApiRequestInterface $request): array => $crew instanceof CpCrew && isset($crew->shifts)
                     ? \array_values(\array_map(static fn(CpShift $shift): CpMember => $shift->member, $crew->shifts->toArray()))
                     : [])
+                ->fields(...self::staffFields())
+                ->withData(),
+            // The same rows as a relation nothing asks to render: its linkage follows
+            // withData() and includes, as a plain to-many's does.
+            BelongsToMany::make('roster', 'cp-members')
+                ->through(CpShift::class)
                 ->fields(...self::staffFields()),
         ];
     }
