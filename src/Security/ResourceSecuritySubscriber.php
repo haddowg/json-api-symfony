@@ -225,9 +225,16 @@ final class ResourceSecuritySubscriber implements EventSubscriberInterface
      */
     public function onBeforeMemberMove(BeforeMemberMoveEvent $event): void
     {
-        if ($event->from !== null
-            && $this->allows($event->relation->securityMutate() ?? $this->registry->securityFor($event->type, $event->serverName)?->forUpdate(), $event->from)) {
-            return;
+        if ($event->from !== null) {
+            // A polymorphic foreign key can name a parent of another type, which answers
+            // to its own update expression and not to this relation's.
+            $fromType = $event->fromType ?? $event->type;
+            $expression = $fromType === $event->type
+                ? $event->relation->securityMutate() ?? $this->registry->securityFor($event->type, $event->serverName)?->forUpdate()
+                : $this->registry->securityFor($fromType, $event->serverName)?->forUpdate();
+            if ($this->allows($expression, $event->from)) {
+                return;
+            }
         }
 
         $relatedType = $event->relation->relatedTypes()[0] ?? null;

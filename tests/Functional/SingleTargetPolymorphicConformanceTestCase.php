@@ -115,7 +115,7 @@ abstract class SingleTargetPolymorphicConformanceTestCase extends JsonApiFunctio
         self::assertInstanceOf(DocumentFactory::class, $factory);
         $document = $factory->forServer()->toArray();
 
-        self::assertSame(\max(GeneratorContract::BASELINE, $this->linkageTier()), $this->at($document, 'info', 'x-generator', 'contract'));
+        self::assertSame(\max(GeneratorContract::BASELINE, GeneratorContract::CLEAR_ONLY_LINKAGE, $this->linkageTier()), $this->at($document, 'info', 'x-generator', 'contract'));
 
         self::assertSame(
             ['anyOf' => [['oneOf' => [['$ref' => '#/components/schemas/AuthorsResourceIdentifier']], 'discriminator' => ['propertyName' => 'type', 'mapping' => ['authors' => '#/components/schemas/AuthorsResourceIdentifier']]], ['type' => 'null']]],

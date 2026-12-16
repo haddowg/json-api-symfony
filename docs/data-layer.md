@@ -309,6 +309,10 @@ Optional interfaces extend a persister:
   another parent, so the handler can dispatch a `BeforeMemberMoveEvent` and the
   security subscriber can check it (see
   [doctrine → moving a child between parents](doctrine.md#moving-a-child-between-parents)).
+- [`ReportsMovedToOneMemberInterface`](../src/DataPersister/ReportsMovedToOneMemberInterface.php)
+  (`movedToOneMember()`) reports the row a to-one replace would take from another parent,
+  for a persister whose has-one keeps its key on the related row. The handler gates it the
+  same way.
 - [`DeclaresWriteRefusalsInterface`](../src/DataPersister/DeclaresWriteRefusalsInterface.php)
   (`canRefuseDetachment()`, `canMissLinkage()`) tells the OpenAPI document which
   relationship write refusals the persister can raise. `canRefuseDetachment()` answers
