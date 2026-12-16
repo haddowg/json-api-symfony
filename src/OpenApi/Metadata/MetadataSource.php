@@ -14,7 +14,9 @@ use haddowg\JsonApi\OpenApi\Tag;
 use haddowg\JsonApi\Pagination\CursorPaginator;
 use haddowg\JsonApi\Pagination\PaginatorInterface;
 use haddowg\JsonApi\Resource\AbstractResource;
+use haddowg\JsonApi\Resource\Field\ConditionalRelationInterface;
 use haddowg\JsonApi\Resource\Field\ForeignKey;
+use haddowg\JsonApi\Resource\Field\Mode;
 use haddowg\JsonApi\Resource\Field\RelationInterface;
 use haddowg\JsonApi\Scope\ScopeCatalogInterface;
 use haddowg\JsonApi\Scope\ScopeTable;
@@ -27,6 +29,9 @@ use haddowg\JsonApiBundle\Atomic\AtomicParticipation;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterInterface;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterRegistry;
 use haddowg\JsonApiBundle\DataPersister\DeclaresWriteRefusalsInterface;
+use haddowg\JsonApiBundle\DataPersister\Doctrine\DoctrineDataPersister;
+use haddowg\JsonApiBundle\DataPersister\ReportsMovedMembersInterface;
+use haddowg\JsonApiBundle\DataPersister\ReportsMovedToOneMemberInterface;
 use haddowg\JsonApiBundle\DataPersister\WritesForeignKeysInterface;
 use haddowg\JsonApiBundle\DataProvider\Polymorphism;
 use haddowg\JsonApiBundle\DataProvider\RelatedReadRouter;
@@ -34,6 +39,7 @@ use haddowg\JsonApiBundle\DataProvider\RelationCriteriaFactory;
 use haddowg\JsonApiBundle\Http\ResponseHeadersRegistry;
 use haddowg\JsonApiBundle\Http\SunsetDate;
 use haddowg\JsonApiBundle\OpenApi\DocumentUrlProvider;
+use haddowg\JsonApiBundle\Operation\MemberMoveRule;
 use haddowg\JsonApiBundle\Operation\Operation;
 use haddowg\JsonApiBundle\Operation\RelationFillHook;
 use haddowg\JsonApiBundle\Scope\ScopeTableProvider;
@@ -654,6 +660,7 @@ final class MetadataSource
             $relatedResource,
             fn(): bool => $this->refusesForeignKeyDetachment($server, $relation) ?? self::canRefuseDetachment($this->persisterFor($type), $type, $relation),
             fn(): bool => $this->canMissLinkage($this->persisterFor($type), $type, $relation),
+            fn(): bool => $this->canRefuseMemberMove($server, $type, $relation),
         );
     }
 
@@ -684,6 +691,32 @@ final class MetadataSource
         $writer = $this->persisterFor($relatedType);
 
         return $foreignKey === null || !$writer instanceof WritesForeignKeysInterface || $writer->requiresForeignKey($relatedType, $foreignKey);
+    }
+
+    /**
+     * Whether a write through `$relation` can meet a member that may not change parent:
+     * each member has one parent, because the relation is written through a foreign key
+     * or the persister reports its moves, and the related type's to-one back to the parent
+     * refuses replacement outright or by a predicate.
+     */
+    private function canRefuseMemberMove(Server $server, string $type, RelationInterface $relation): bool
+    {
+        $persister = $this->persisterFor($type);
+        $singleParent = match (true) {
+            ForeignKey::nameOf($relation) !== null => !RelationFillHook::declaredOn($relation),
+            $persister instanceof DoctrineDataPersister => $persister->canMoveMembers($type, $relation),
+            $relation->isToMany() => $persister instanceof ReportsMovedMembersInterface,
+            default => $persister instanceof ReportsMovedToOneMemberInterface,
+        };
+        if (!$singleParent) {
+            return false;
+        }
+
+        $inverse = MemberMoveRule::inverseOf($server, $type, $relation, $persister);
+
+        // A to-one that can't say whether it has a predicate may have one.
+        return $inverse !== null
+            && (!$inverse->allowsReplace() || !$inverse instanceof ConditionalRelationInterface || $inverse->hasMutationPredicate(Mode::Replace));
     }
 
     /**

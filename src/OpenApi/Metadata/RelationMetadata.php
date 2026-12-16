@@ -12,6 +12,7 @@ use haddowg\JsonApi\OpenApi\Metadata\DeclaresFixedMembership;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresIdentifiedMembers;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresIdentifierMeta;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresLinkageResolution;
+use haddowg\JsonApi\OpenApi\Metadata\DeclaresMemberMoveRefusal;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresPolymorphicRelation;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresQueriedMembers;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresRelationDefaultSort;
@@ -54,7 +55,7 @@ use haddowg\JsonApiBundle\DataProvider\RelationCriteriaFactory;
  * names is resolved by the {@see MetadataSource} from the owning type's persister and
  * the related types' providers.
  */
-final readonly class RelationMetadata implements RelationMetadataInterface, DeclaresWriteOnlyRelation, DeclaresDeprecatedRelation, DeclaresRelationUriFieldName, DeclaresAlwaysCounted, DeclaresRelationExampleId, DeclaresPolymorphicRelation, DeclaresIdentifiedMembers, DeclaresQueriedMembers, DeclaresIdentifierMeta, DeclaresRelationDefaultSort, DeclaresFixedMembership, DeclaresDroppedFilterDefaults, DeclaresDetachmentRefusal, DeclaresLinkageResolution, \haddowg\JsonApi\OpenApi\Metadata\DeclaresOpenRelationMeta
+final readonly class RelationMetadata implements RelationMetadataInterface, DeclaresWriteOnlyRelation, DeclaresDeprecatedRelation, DeclaresRelationUriFieldName, DeclaresAlwaysCounted, DeclaresRelationExampleId, DeclaresPolymorphicRelation, DeclaresIdentifiedMembers, DeclaresQueriedMembers, DeclaresIdentifierMeta, DeclaresRelationDefaultSort, DeclaresFixedMembership, DeclaresDroppedFilterDefaults, DeclaresDetachmentRefusal, DeclaresLinkageResolution, DeclaresMemberMoveRefusal, \haddowg\JsonApi\OpenApi\Metadata\DeclaresOpenRelationMeta
 {
     /**
      * @param list<string> $relatedIncludablePaths the related type's includable paths (resolved by the source)
@@ -62,6 +63,7 @@ final readonly class RelationMetadata implements RelationMetadataInterface, Decl
      * @param ?AbstractResource $relatedResource    a monomorphic to-many's related resource, where a positioned relation's field lives
      * @param \Closure(): bool|null $canRefuseDetachment whether the persister can refuse to leave a member without its required parent, read only when the projection asks; null answers yes
      * @param \Closure(): bool|null $canMissLinkage      whether linkage can name a related resource the data layer answers `404` for, read only when the projection asks; null answers yes
+     * @param \Closure(): bool|null $canRefuseMemberMove whether a write can be refused for moving a member that may not change parent, read only when the projection asks; null answers no
      */
     public function __construct(
         private RelationInterface $relation,
@@ -72,6 +74,7 @@ final readonly class RelationMetadata implements RelationMetadataInterface, Decl
         private ?AbstractResource $relatedResource = null,
         private ?\Closure $canRefuseDetachment = null,
         private ?\Closure $canMissLinkage = null,
+        private ?\Closure $canRefuseMemberMove = null,
     ) {}
 
     /**
@@ -90,6 +93,11 @@ final readonly class RelationMetadata implements RelationMetadataInterface, Decl
     public function canMissLinkage(): bool
     {
         return $this->canMissLinkage === null || ($this->canMissLinkage)();
+    }
+
+    public function canRefuseMemberMove(): bool
+    {
+        return $this->canRefuseMemberMove !== null && ($this->canRefuseMemberMove)();
     }
 
     public function name(): string
