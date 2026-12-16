@@ -1775,9 +1775,25 @@ identifiers:
   `isInitialized()` is consulted directly (it neither iterates nor initialises);
   a plain array / `ArrayCollection` (a fresh entity or an eager fetch) counts as
   loaded;
-- a **to-one** is *always* loaded — a lazy `ManyToOne` proxy already carries its
-  identifier, so emitting the linkage reads the foreign key off the proxy and
-  never hits the database.
+- an owner-side **to-one**, a `BelongsTo` or `MorphTo`, is not lazy and always renders
+  its identifier: a `ManyToOne` proxy already carries it, so emitting the linkage
+  reads the key off the proxy and never hits the database;
+- a **`HasOne`** is loaded when its target is in memory. Which side of the association
+  it is declared over decides what that means:
+    - On the inverse side of a `OneToOne` (`mappedBy`), Doctrine can't make a proxy. It
+      loads the target, or finds there is none, as it hydrates the parent, with one
+      query per parent unless something fetch-joins it. That side is always loaded, so
+      it renders its identifier or `null`. The query runs whether or not the relation
+      renders, so a [query extension](custom-data-providers.md) that fetch-joins the
+      association is the way to save it.
+    - On the owning side the parent's row holds the key and the entity holds a proxy.
+      That side renders links only until the proxy is initialised: by an include, by
+      the write that set it, or by anything else that loaded the target. Declare it
+      `withData()` to render the identifier on every read, which costs no query.
+
+A `HasOne` is lazy whatever holds its key. It is the declaration for a to-one whose key
+the related row holds. A to-one whose key the parent's own row holds is a `BelongsTo`:
+declare it as one and it renders its identifier on every read.
 
 The example's albums→tracks relation relies on the lazy default — no opt-in needed:
 

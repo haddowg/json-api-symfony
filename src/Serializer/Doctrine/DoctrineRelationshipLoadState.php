@@ -30,9 +30,11 @@ use haddowg\JsonApiBundle\DataProvider\Doctrine\PivotAssociationResolver;
  *    initialises it. A plain array/`ArrayCollection` (a freshly-instantiated,
  *    not-yet-persisted entity, or an eager fetch) counts as loaded.
  *
- *  - **To-one**: always loaded. A lazy `ManyToOne` proxy already carries its
- *    identifier, so emitting the resource-identifier linkage reads the foreign
- *    key off the proxy and never triggers a database load.
+ *  - **To-one**: an owner-side `BelongsTo` or `MorphTo` is always loaded. A lazy
+ *    `ManyToOne` proxy already carries its identifier, so emitting the linkage reads the
+ *    key off the proxy and never triggers a database load. A `HasOne` is loaded when
+ *    its target is in memory: always on the inverse side of a one-to-one, which Doctrine
+ *    loads with the parent, and on the owning side once the proxy is initialised.
  *
  * The JSON:API relationship maps to its storage association by the relation
  * field's {@see \haddowg\JsonApi\Resource\Field\FieldInterface::column()} (the
@@ -56,10 +58,8 @@ final class DoctrineRelationshipLoadState implements RelationshipLoadStateInterf
 
     public function isRelationshipLoaded(mixed $model, RelationInterface $relation): bool
     {
-        // A to-one (proxy or hydrated) carries its identifier already; reading
-        // the linkage never triggers a load, so it is always "loaded".
         if (!$relation->isToMany()) {
-            return true;
+            return $this->isToOneLoaded($model, $relation);
         }
 
         if (!\is_object($model)) {
@@ -101,6 +101,41 @@ final class DoctrineRelationshipLoadState implements RelationshipLoadStateInterf
         }
 
         return true;
+    }
+
+    /**
+     * Whether a lazy to-one's target is in memory. Core asks only for a `HasOne`: an
+     * owner-side `BelongsTo` or `MorphTo` always emits its identifier.
+     *
+     * On the inverse side of a one-to-one Doctrine can't make a proxy, so it loads the
+     * target, or finds there is none, as it hydrates the parent: that side is loaded. On
+     * the owning side the parent holds a key and, until something reads the target, an
+     * uninitialised proxy: that side is loaded only once the proxy is.
+     */
+    private function isToOneLoaded(mixed $model, RelationInterface $relation): bool
+    {
+        // An owner-side to-one emits its identifier whatever is loaded.
+        if (!\is_object($model) || !$relation->emitsDataOnlyWhenLoaded()) {
+            return true;
+        }
+
+        $metadata = $this->metadataFor($model);
+        $association = $relation->column();
+        if ($metadata === null || $association === null || !$metadata->hasAssociation($association) || !$metadata->isSingleValuedAssociation($association)) {
+            return true;
+        }
+
+        $reflection = $metadata->getReflectionProperty($association);
+        if ($reflection === null || !$reflection->isInitialized($model)) {
+            return false;
+        }
+
+        $target = $reflection->getValue($model);
+        if (!\is_object($target)) {
+            return $metadata->isAssociationInverseSide($association);
+        }
+
+        return !$this->entityManager->getUnitOfWork()->isUninitializedObject($target);
     }
 
     /**

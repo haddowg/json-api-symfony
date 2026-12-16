@@ -87,7 +87,11 @@ convention links **without** forcing a fetch; `withData()` opts one back to eage
 On the Doctrine path the bundle backs the lazy default with a storage-aware
 load-state seam (`DoctrineRelationshipLoadState`, owned by
 [doctrine.md](doctrine.md)): an uninitialised `PersistentCollection` reports "not
-loaded", so the rendered relationship carries `links` but omits the `data` member.
+loaded", so the rendered relationship carries `links` but omits the `data` member. A
+`HasOne` whose target isn't loaded does the same, which in practice is one declared over
+the owning side of an association: the inverse side of a `OneToOne` is loaded by Doctrine
+with its parent, so it renders. Declare a to-one whose key the parent's own row holds as
+a `BelongsTo`, which always renders its identifier.
 [`AlbumResource`](../examples/music-catalog-symfony/src/Resource/AlbumResource.php)'s
 `HasMany::make('tracks')` keeps the lazy default, and `GET /albums/1` renders
 `tracks` with links and no `data`, while the explicit
