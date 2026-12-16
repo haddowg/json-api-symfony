@@ -6,8 +6,11 @@ namespace haddowg\JsonApiBundle\Examples\MusicCatalog\Tests;
 
 use haddowg\JsonApiBundle\Examples\MusicCatalog\DataFixtures\SeedManifest;
 use haddowg\JsonApiBundle\OpenApi\DocumentFactory;
+use haddowg\JsonApiBundle\OpenApi\Metadata\MetadataSource;
 use haddowg\JsonApiBundle\Testing\SchemaConformanceTrait;
 use haddowg\JsonApiBundle\Testing\SchemaDocumentKind;
+use haddowg\JsonApiBundle\Tests\Functional\Support\SchemaReachability;
+use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
 
@@ -513,6 +516,30 @@ final class OpenApiDocsTest extends MusicCatalogKernelTestCase
 
         self::assertSame([], $factory->projectionForServer('default')->missingExamples);
         self::assertSame([], $factory->projectionForServer('admin')->missingExamples);
+    }
+
+    #[Test]
+    public function neitherServersDocumentCarriesASchemaNothingReaches(): void
+    {
+        $factory = static::getContainer()->get(DocumentFactory::class);
+        self::assertInstanceOf(DocumentFactory::class, $factory);
+        $metadata = static::getContainer()->get(MetadataSource::class);
+        self::assertInstanceOf(MetadataSource::class, $metadata);
+
+        foreach (['default', 'admin'] as $server) {
+            self::assertSame([], SchemaReachability::unreached($factory->forServer($server)->toArray(), $metadata->forServer($server)), $server);
+        }
+        // `reissues` is only the reissue action's document input, so nothing renders it.
+        self::assertArrayNotHasKey('ReissuesResource', $factory->forServer('default')->components->schemas);
+    }
+
+    #[Test]
+    public function validatingAgainstASchemaTheDocumentDroppedSaysSo(): void
+    {
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('The generated document has no "ReissuesDocument" schema, because no operation answers with it.');
+
+        $this->assertBodyMatchesGeneratedComponent('{"data":null}', 'ReissuesDocument');
     }
 
     /**

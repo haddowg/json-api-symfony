@@ -134,6 +134,15 @@ trait SchemaConformanceTrait
             $document = SparseFieldsetSchema::relax($document, $normalized);
         }
 
+        $schemas = $document->components->schemas ?? null;
+        if (!$schemas instanceof \stdClass || !isset($schemas->{$component})) {
+            \PHPUnit\Framework\Assert::fail(\sprintf(
+                'The generated document has no "%s" schema, because no operation answers with it. '
+                . 'A document keeps only the schema components something references.',
+                $component,
+            ));
+        }
+
         $validator = new Validator();
         $resolver = $validator->resolver();
         \assert($resolver !== null);
