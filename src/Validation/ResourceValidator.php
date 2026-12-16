@@ -150,9 +150,10 @@ final class ResourceValidator
      * value to evaluate, and folding it would flip an absent optional into a
      * present-null that trips `NotNull`/the comparison), so it is dropped before
      * the merge — an incoming explicit `null` still overrides because the
-     * incoming partial is merged last. On create there is no existing object and
-     * the incoming document is validated as today (merge-before-validate,
-     * ADR 0028).
+     * incoming partial is merged last. A rule declared for updates only skips a
+     * stored value the partial left out ({@see sparesUnsent()}, ADR 0127). On create
+     * there is no existing object and the incoming document is validated as today
+     * (merge-before-validate, ADR 0028).
      *
      * For a `belongsToMany` pivot relation present in the write body, the existing
      * pivot rows (keyed by relation name, read by the handler through the
@@ -299,9 +300,12 @@ final class ResourceValidator
             // A stored list folded in on update is not re-validated element by element:
             // its elements render without their write-only children, so a whole-element
             // check would fail a list the client never sent.
-            $constraints[$field->name()] = $this->fieldConstraint($field, $creating, request: $request, value: $value, elements: $creating || \array_key_exists($field->name(), $incoming));
+            $sent = $creating || \array_key_exists($field->name(), $incoming);
+            $constraints[$field->name()] = $this->fieldConstraint($field, $creating, request: $request, value: $value, elements: $sent, sent: $sent);
             foreach ($this->compareConstraints($field, $creating) as $compare) {
-                $compares[] = [$field->name(), $compare];
+                if ($sent || \array_key_exists($compare->field, $incoming) || !self::sparesUnsent($compare)) {
+                    $compares[] = [$field->name(), $compare];
+                }
             }
         }
 
@@ -704,7 +708,7 @@ final class ResourceValidator
         $meta = $stored === null ? $incoming : \array_merge($stored, $incoming);
 
         $errors = $this->pivotMemberErrors($relation, $incoming, $this->pointers->forRelationshipEndpointLinkageMeta('', $index), $creating);
-        foreach ($this->endpointPivotMetaErrors($this->pivotMetaCollection($relation, $creating), $meta, $index) as $metaError) {
+        foreach ($this->endpointPivotMetaErrors($this->pivotMetaCollection($relation, $creating, $incoming), $meta, $index) as $metaError) {
             $errors[] = $metaError;
         }
         $pointer = fn(string $field): string => $this->pointers->forRelationshipEndpointLinkageMeta('[' . $field . ']', $index);
@@ -713,6 +717,7 @@ final class ResourceValidator
         foreach ($this->pivotCompareErrors(
             $relation,
             $meta,
+            $incoming,
             $creating,
             fn(string $owner): string => $this->pointers->forRelationshipEndpointLinkageMeta($owner, $index),
         ) as $compareError) {
@@ -1282,7 +1287,7 @@ final class ResourceValidator
         $meta = $stored === null ? $meta : \array_merge($stored, $meta);
 
         $errors = $this->pivotMemberErrors($relation, $incomingMeta, $this->pointers->forLinkageMeta($name, '', $index), $creating);
-        $collection = $this->pivotMetaCollection($relation, $creating);
+        $collection = $this->pivotMetaCollection($relation, $creating, $incomingMeta);
         if ($collection === null) {
             return $errors; // no writable pivot fields → nothing more to validate
         }
@@ -1304,6 +1309,7 @@ final class ResourceValidator
         foreach ($this->pivotCompareErrors(
             $relation,
             $meta,
+            $incomingMeta,
             $creating,
             fn(string $owner): string => $this->pointers->forLinkageMeta($name, $owner, $index),
         ) as $compareError) {
@@ -1391,12 +1397,14 @@ final class ResourceValidator
      * and unknown keys — including a supplied readOnly pivot field — are ignored
      * (`allowExtraFields: true`). Returns `null` when the relation has no writable
      * pivot field in this context (nothing to validate).
+     *
+     * @param array<array-key, mixed> $incoming the pivot meta the member sent
      */
-    private function pivotMetaCollection(PivotRelationInterface $relation, bool $creating): ?Collection
+    private function pivotMetaCollection(PivotRelationInterface $relation, bool $creating, array $incoming): ?Collection
     {
         $fields = [];
         foreach ($relation->writablePivotFields($creating) as $field) {
-            $fields[$field->name()] = $this->fieldConstraint($field, $creating);
+            $fields[$field->name()] = $this->fieldConstraint($field, $creating, sent: $creating || \array_key_exists($field->name(), $incoming));
         }
 
         return $fields === [] ? null : new Collection(fields: $fields, allowExtraFields: true);
@@ -1413,16 +1421,20 @@ final class ResourceValidator
      * pointer (`/data/relationships/<rel>/data[/<n>]/meta/<owner>`) and the
      * relationship-endpoint one (`/data[/<n>]/meta/<owner>`).
      *
-     * @param array<string, mixed>      $meta    the merged per-member pivot meta
-     * @param \Closure(string): string  $pointer maps a bracketed owner (`[position]`) to its meta pointer
+     * @param array<string, mixed>      $meta     the merged per-member pivot meta
+     * @param array<array-key, mixed>   $incoming the pivot meta the member sent
+     * @param \Closure(string): string  $pointer  maps a bracketed owner (`[position]`) to its meta pointer
      *
      * @return list<Error>
      */
-    private function pivotCompareErrors(PivotRelationInterface $relation, array $meta, bool $creating, \Closure $pointer): array
+    private function pivotCompareErrors(PivotRelationInterface $relation, array $meta, array $incoming, bool $creating, \Closure $pointer): array
     {
         $errors = [];
         foreach ($relation->writablePivotFields($creating) as $field) {
             foreach ($this->compareConstraints($field, $creating) as $compare) {
+                if (!$creating && !\array_key_exists($field->name(), $incoming) && !\array_key_exists($compare->field, $incoming) && self::sparesUnsent($compare)) {
+                    continue;
+                }
                 $detail = $this->compareViolation($field->name(), $compare, $meta);
                 if ($detail === null) {
                     continue;
@@ -1711,10 +1723,13 @@ final class ResourceValidator
      *                       structured list element), so its presence is required on
      *                       update as on create
      * @param bool $elements whether a structured list's elements are validated
+     * @param bool $sent     whether the request sent the value; false for a stored one
+     *                       folded in on an update, which the rules declared for updates
+     *                       only leave alone ({@see sparesUnsent()})
      */
-    private function fieldConstraint(FieldInterface $field, bool $creating, bool $descend = true, ?JsonApiRequestInterface $request = null, mixed $value = null, bool $whole = false, bool $elements = true): RequiredField|Optional
+    private function fieldConstraint(FieldInterface $field, bool $creating, bool $descend = true, ?JsonApiRequestInterface $request = null, mixed $value = null, bool $whole = false, bool $elements = true, bool $sent = true): RequiredField|Optional
     {
-        $constraints = $this->presentValueConstraints($field, $creating, $descend, $request, $value, $elements);
+        $constraints = $this->presentValueConstraints($field, $creating, $descend, $request, $value, $elements, $sent);
 
         // Presence is only mandatory on create; a partial update never requires a member,
         // except inside a value it writes whole.
@@ -1729,11 +1744,11 @@ final class ResourceValidator
      *
      * @return list<\Symfony\Component\Validator\Constraint>
      */
-    private function presentValueConstraints(FieldInterface $field, bool $creating, bool $descend, ?JsonApiRequestInterface $request, mixed $value, bool $elements): array
+    private function presentValueConstraints(FieldInterface $field, bool $creating, bool $descend, ?JsonApiRequestInterface $request, mixed $value, bool $elements, bool $sent = true): array
     {
-        $constraints = $this->valueConstraints($field, $creating, $descend, $request, $elements);
+        $constraints = $this->valueConstraints($field, $creating, $descend, $request, $elements, $sent);
 
-        $isRequired = $this->hasRequired($field, $creating, $request, $value);
+        $isRequired = $this->hasRequired($field, $creating, $request, $value, $sent);
         $isNullable = $this->hasNullable($field, $creating, $request, $value);
 
         if ($isRequired) {
@@ -1793,10 +1808,11 @@ final class ResourceValidator
      * @param ?JsonApiRequestInterface $request threaded into a widened {@see \haddowg\JsonApi\Resource\Constraint\When}
      *                                           condition (null on the filter/pivot/id paths)
      * @param bool $elements whether a structured {@see ArrayList}'s elements are validated
+     * @param bool $sent     whether the request sent the value ({@see sparesUnsent()})
      *
      * @return list<\Symfony\Component\Validator\Constraint>
      */
-    private function valueConstraints(FieldInterface $field, bool $creating, bool $descend = true, ?JsonApiRequestInterface $request = null, bool $elements = true): array
+    private function valueConstraints(FieldInterface $field, bool $creating, bool $descend = true, ?JsonApiRequestInterface $request = null, bool $elements = true, bool $sent = true): array
     {
         $constraints = [];
 
@@ -1806,7 +1822,7 @@ final class ResourceValidator
         // One level only — a child that is itself structured is not descended into here
         // ($descend is false one level in), which also bounds the recursion.
         if ($descend && ($field instanceof Map || $field instanceof Obj)) {
-            $constraints[] = $this->nestedCollection($field, $creating, $request, elements: $elements);
+            $constraints[] = $this->nestedCollection($field, $creating, $request, elements: $elements, sent: $sent);
         }
 
         // A structured list validates its elements at any depth: each element is a fresh
@@ -1817,6 +1833,9 @@ final class ResourceValidator
 
         foreach ($field->constraints() as $constraint) {
             if (!$constraint->context()->appliesTo($creating)) {
+                continue;
+            }
+            if (!$sent && self::sparesUnsent($constraint)) {
                 continue;
             }
             if ($constraint instanceof Required || $constraint instanceof Nullable) {
@@ -1878,7 +1897,7 @@ final class ResourceValidator
      * nested Map's *own* children are not
      * descended into, which also guards against unbounded recursion.
      */
-    private function nestedCollection(Map|Obj $structured, bool $creating, ?JsonApiRequestInterface $request = null, bool $whole = false, bool $elements = true): Collection
+    private function nestedCollection(Map|Obj $structured, bool $creating, ?JsonApiRequestInterface $request = null, bool $whole = false, bool $elements = true, bool $sent = true): Collection
     {
         $fields = [];
         foreach ($structured->children() as $child) {
@@ -1893,7 +1912,7 @@ final class ResourceValidator
 
             // descend: false — one level only; a nested Map child's own children are
             // not validated here, which also bounds the recursion.
-            $fields[$child->name()] = $this->fieldConstraint($child, $creating, descend: false, request: $request, whole: $whole, elements: $elements);
+            $fields[$child->name()] = $this->fieldConstraint($child, $creating, descend: false, request: $request, whole: $whole, elements: $elements, sent: $sent);
         }
 
         return new Collection(fields: $fields, allowExtraFields: true);
@@ -1974,14 +1993,14 @@ final class ResourceValidator
      *
      * @param array<array-key, mixed> $value
      */
-    private function variantCollection(Obj $variant, array $value, bool $creating, ?JsonApiRequestInterface $request, bool $whole = false, bool $elements = true): Collection
+    private function variantCollection(Obj $variant, array $value, bool $creating, ?JsonApiRequestInterface $request, bool $whole = false, bool $elements = true, bool $sent = true): Collection
     {
         $fields = [];
         foreach ($variant->children() as $child) {
             if ($this->skipsChild($child, $creating, $request, $whole)) {
                 continue;
             }
-            $fields[$child->name()] = $this->fieldConstraint($child, $creating, descend: false, request: $request, value: $value[$child->name()] ?? null, whole: $whole, elements: $elements);
+            $fields[$child->name()] = $this->fieldConstraint($child, $creating, descend: false, request: $request, value: $value[$child->name()] ?? null, whole: $whole, elements: $elements, sent: $sent);
         }
 
         return new Collection(fields: $fields, allowExtraFields: true);
@@ -2082,7 +2101,7 @@ final class ResourceValidator
             // An undiscriminated union is written whole, so an update must carry
             // everything the variant requires.
             $elements = $creating || \array_key_exists($field->name(), $incoming);
-            $violations = $this->validator->validate($value, $this->variantCollection($variant, $value, $creating, $request, whole: $field->writesWhole(), elements: $elements));
+            $violations = $this->validator->validate($value, $this->variantCollection($variant, $value, $creating, $request, whole: $field->writesWhole(), elements: $elements, sent: $elements));
             foreach ($violations as $violation) {
                 $errors[] = $this->error((string) $violation->getMessage(), '[' . $field->name() . ']' . (string) $violation->getPropertyPath());
             }
@@ -2170,6 +2189,9 @@ final class ResourceValidator
                 if (!$constraint instanceof Shape || !$constraint->context()->appliesTo($creating)) {
                     continue;
                 }
+                if (!$creating && !\array_key_exists($field->name(), $incoming) && self::sparesUnsent($constraint)) {
+                    continue;
+                }
                 if (\array_key_exists($field->name(), $incoming)) {
                     $objects ??= $this->objectAttributes($request);
                     $value = $this->objectValue($objects, $field->name(), $value);
@@ -2226,9 +2248,9 @@ final class ResourceValidator
      * unaffected. The `When` condition receives the incoming value (null when absent)
      * and the request, matching the execution-site signature.
      */
-    private function hasRequired(FieldInterface $field, bool $creating, ?JsonApiRequestInterface $request = null, mixed $value = null): bool
+    private function hasRequired(FieldInterface $field, bool $creating, ?JsonApiRequestInterface $request = null, mixed $value = null, bool $sent = true): bool
     {
-        return $this->hasPresenceRule($field, Required::class, $creating, $request, $value);
+        return $this->hasPresenceRule($field, Required::class, $creating, $request, $value, $sent);
     }
 
     private function hasNullable(FieldInterface $field, bool $creating, ?JsonApiRequestInterface $request = null, mixed $value = null): bool
@@ -2244,10 +2266,13 @@ final class ResourceValidator
      *
      * @param class-string<ConstraintInterface> $ruleClass
      */
-    private function hasPresenceRule(FieldInterface $field, string $ruleClass, bool $creating, ?JsonApiRequestInterface $request, mixed $value): bool
+    private function hasPresenceRule(FieldInterface $field, string $ruleClass, bool $creating, ?JsonApiRequestInterface $request, mixed $value, bool $sent = true): bool
     {
         foreach ($field->constraints() as $constraint) {
             if (!$constraint->context()->appliesTo($creating)) {
+                continue;
+            }
+            if (!$sent && self::sparesUnsent($constraint)) {
                 continue;
             }
             if ($constraint instanceof $ruleClass) {
@@ -2265,5 +2290,16 @@ final class ResourceValidator
         }
 
         return false;
+    }
+
+    /**
+     * Whether a rule leaves alone the stored value of a member an update didn't send. A
+     * rule declared for updates only narrows what an update may send, and a create or the
+     * server may have stored a value outside it. A `When` still runs: its condition can
+     * read the rest of the request.
+     */
+    private static function sparesUnsent(ConstraintInterface $constraint): bool
+    {
+        return !$constraint->context()->onCreate && !$constraint instanceof When;
     }
 }
