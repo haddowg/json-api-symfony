@@ -164,6 +164,7 @@ use haddowg\JsonApiBundle\Server\ServerProvider;
 use haddowg\JsonApiBundle\Server\TypeMetadataResolver;
 use haddowg\JsonApiBundle\Validation\FilterValueValidator;
 use haddowg\JsonApiBundle\Validation\ReadOnlyAttributeGuard;
+use haddowg\JsonApiBundle\Validation\ReadOnlyRelationshipGuard;
 use haddowg\JsonApiBundle\Validation\ResourceValidator;
 use haddowg\JsonApiBundle\Validation\ValidationFailed;
 use haddowg\JsonApiBundle\Validation\WireTypeValidator;
@@ -2776,6 +2777,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         $this->windowBatcher?->check($server, $type, $request);
 
         ReadOnlyAttributeGuard::check($server, $this->types->resourceFor($server, $type), $body, creating: true);
+        ReadOnlyRelationshipGuard::check($server, $this->types->resourceFor($server, $type), $body, creating: true);
         $this->validate($server, $type, $body, creating: true);
 
         // The typed meta goes on both requests, for the hydrator and the hooks.
@@ -3027,6 +3029,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         // not re-sent does not spuriously 422.
         $this->windowBatcher?->check($server, $type, $request);
         ReadOnlyAttributeGuard::check($server, $this->types->resourceFor($server, $type), $body, creating: false);
+        ReadOnlyRelationshipGuard::check($server, $this->types->resourceFor($server, $type), $body, creating: false);
         $this->validate($server, $type, $body, creating: false, existingObject: $entity);
 
         // As for create: replace the associations named in `data.relationships`

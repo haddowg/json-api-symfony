@@ -171,6 +171,7 @@ final class ServerFactory
         // Puts a value core writes to an entity in the form its column stores; null on
         // an application without Doctrine.
         private readonly ?StorageCastInterface $storageCast = null,
+        private readonly bool $rejectReadOnlyRelationships = false,
     ) {}
 
     /**
@@ -250,6 +251,9 @@ final class ServerFactory
             // A write sending an attribute the client cannot write is a 403 rather than
             // ignored (json_api.reject_read_only_attributes, or the named server's own).
             ->withReadOnlyAttributesRejected($this->rejectReadOnlyAttributes)
+            // The same for a relationship in a create or update body
+            // (json_api.reject_read_only_relationships, or the named server's own).
+            ->withReadOnlyRelationshipsRejected($this->rejectReadOnlyRelationships)
             // The relation authorizer, bound to this server so it can
             // resolve a polymorphic relation's row type and read this server's security
             // declarations; read lazily, since the server it resolves through is the

@@ -870,7 +870,9 @@ hydrated by core (a scalar linkage id would land on a typed association property
 So the handler:
 
 1. extracts the writable relationships from the body
-   (`extractRelationships()`, reapplying core's read-only relationship gate);
+   (`extractRelationships()`, reapplying core's read-only relationship gate, after
+   `ReadOnlyRelationshipGuard` has refused the body when the server
+   [rejects read-only relationships](relationships.md#a-read-only-relation-in-a-whole-resource-write));
 2. strips `data.relationships` (`withoutRelationships()`) before core hydrates;
 3. after hydration, sets each named association through
    `mutateRelationship(… Mode::Replace, flush: false)` so the persister resolves
