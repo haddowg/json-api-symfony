@@ -1589,8 +1589,8 @@ read-only relation with the code for the verb.
 A to-many declared with core's `cannotChangeMembership()` keeps the members it has. A
 replacement may restate them in any order, with repeats, but it must name exactly the
 current members, compared by `type` and `id`; a member sent with only a `lid` counts as
-new. Anything else is `403` `MEMBERSHIP_CHANGE_PROHIBITED` at
-`/data/relationships/{rel}`:
+new. Anything else is `403` `MEMBERSHIP_CHANGE_PROHIBITED`, pointing at
+[the linkage](#where-a-refusal-points):
 
 ```php
 HasMany::make('tracks', 'tracks')->cannotChangeMembership(),
@@ -1649,6 +1649,25 @@ update refuses all three verbs with the code that matches each one. When it is
 unconditionally read-only, the OpenAPI document lists only the relationship `GET` for it
 and leaves it out of the update request body; a `readOnly(fn)` predicate is judged per
 request, so the document keeps the mutations.
+
+#### Where a refusal points
+
+`FULL_REPLACEMENT_PROHIBITED`, `ADDITION_PROHIBITED`, `REMOVAL_PROHIBITED`,
+`MEMBERSHIP_CHANGE_PROHIBITED` and `RELATIONSHIP_TYPE_INAPPROPRIATE` point at the linkage they
+refuse, and where that is depends on the body:
+
+| Raised for | `source.pointer` |
+| --- | --- |
+| linkage in a create or update body, or an action's document | `/data/relationships/<name>` |
+| the body of the relationship's own endpoint | `/data` |
+| a relationship operation in an Atomic Operations batch | `/atomic:operations/<n>/data` |
+| linkage in a resource operation in a batch | `/atomic:operations/<n>/data/relationships/<name>` |
+
+A relationship endpoint's body is `{"data": <linkage>}` with no `relationships` member, so
+the resource form would point at nothing there. The handler rethrows any of the five raised
+while it handles a relationship endpoint or a relationship operation in its endpoint form,
+whoever raised it: its own guards, a persister or a listener. A persister or listener of your
+own can keep throwing `new FullReplacementProhibited($name)` on either path.
 
 ### Hidden relations
 
