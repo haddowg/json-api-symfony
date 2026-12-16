@@ -514,6 +514,62 @@ abstract class AtomicOperationsConformanceTestCase extends JsonApiFunctionalTest
 
     #[Test]
     #[Group('spec:atomic')]
+    public function aBatchClearsARelationThatForbidsReplacement(): void
+    {
+        $response = $this->atomic([
+            [
+                'op' => 'update',
+                'ref' => ['type' => 'articles', 'id' => '1', 'relationship' => 'lockedAuthor'],
+                'data' => null,
+            ],
+        ]);
+
+        self::assertContains($response->getStatusCode(), [200, 204], (string) $response->getContent());
+        self::assertNull($this->linkageOf('/articles/1/relationships/author'));
+    }
+
+    #[Test]
+    #[Group('spec:atomic')]
+    public function aRefusalPointsAtTheLinkageInTheOperationItArrivedIn(): void
+    {
+        // The same bytes the other adapter answers, for a relationship operation and for
+        // linkage in a resource operation.
+        $relationship = $this->atomic([
+            ['op' => 'update', 'ref' => ['type' => 'articles', 'id' => '1', 'relationship' => 'lockedAuthor'], 'data' => ['type' => 'authors', 'id' => '2']],
+        ]);
+        self::assertSame(
+            '{"errors":[{"status":"403","code":"FULL_REPLACEMENT_PROHIBITED","title":"Full replacement is prohibited","detail":"Full replacement of relationship \'lockedAuthor\' is prohibited!","source":{"pointer":"\\/atomic:operations\\/0\\/data"}}],"jsonapi":{"version":"1.1","ext":["https:\\/\\/jsonapi.org\\/ext\\/atomic"]}}',
+            $relationship->getContent(),
+        );
+        $resource = $this->atomic([
+            ['op' => 'update', 'ref' => ['type' => 'articles', 'id' => '1'], 'data' => ['type' => 'articles', 'id' => '1', 'relationships' => ['lockedAuthor' => ['data' => ['type' => 'authors', 'id' => '2']]]]],
+        ]);
+        self::assertSame(
+            '{"errors":[{"status":"403","code":"FULL_REPLACEMENT_PROHIBITED","title":"Full replacement is prohibited","detail":"Full replacement of relationship \'lockedAuthor\' is prohibited!","source":{"pointer":"\\/atomic:operations\\/0\\/data\\/relationships\\/lockedAuthor"}}],"jsonapi":{"version":"1.1","ext":["https:\\/\\/jsonapi.org\\/ext\\/atomic"]}}',
+            $resource->getContent(),
+        );
+
+        $removal = $this->atomic([
+            ['op' => 'remove', 'ref' => ['type' => 'articles', 'id' => '1', 'relationship' => 'lockedComments'], 'data' => [['type' => 'comments', 'id' => '1']]],
+        ]);
+        self::assertSame('REMOVAL_PROHIBITED', $this->errors($removal)[0]['code'] ?? null);
+        self::assertSame('/atomic:operations/0/data', $this->member($this->errors($removal)[0], 'source', 'pointer'));
+
+        $addition = $this->atomic([
+            ['op' => 'add', 'ref' => ['type' => 'articles', 'id' => '1', 'relationship' => 'readOnlyComments'], 'data' => [['type' => 'comments', 'id' => '1']]],
+        ]);
+        self::assertSame('ADDITION_PROHIBITED', $this->errors($addition)[0]['code'] ?? null);
+        self::assertSame('/atomic:operations/0/data', $this->member($this->errors($addition)[0], 'source', 'pointer'));
+
+        $cardinality = $this->atomic([
+            ['op' => 'add', 'ref' => ['type' => 'articles', 'id' => '1', 'relationship' => 'author'], 'data' => [['type' => 'authors', 'id' => '2']]],
+        ]);
+        self::assertSame('RELATIONSHIP_TYPE_INAPPROPRIATE', $this->errors($cardinality)[0]['code'] ?? null);
+        self::assertSame('/atomic:operations/0/data', $this->member($this->errors($cardinality)[0], 'source', 'pointer'));
+    }
+
+    #[Test]
+    #[Group('spec:atomic')]
     public function aGuardDeniedOperationRollsBackTheWholeBatch(): void
     {
         // Op 0 succeeds; op 1 replaces a `cannotReplace` relationship (`lockedAuthor`)
@@ -532,10 +588,10 @@ abstract class AtomicOperationsConformanceTestCase extends JsonApiFunctionalTest
         ]);
 
         self::assertSame(403, $response->getStatusCode(), (string) $response->getContent());
-        // The guard's error carries its own pointer (the relationship member), which the
-        // loop prefixes with the failing operation index.
+        // A relationship operation's body is the linkage, so the guard points at `/data`,
+        // which the loop prefixes with the failing operation index.
         self::assertSame(
-            '/atomic:operations/1/data/relationships/lockedAuthor',
+            '/atomic:operations/1/data',
             $this->member($this->errors($response)[0], 'source', 'pointer'),
         );
 

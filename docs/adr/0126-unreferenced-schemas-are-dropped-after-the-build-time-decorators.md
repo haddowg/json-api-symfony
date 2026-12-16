@@ -1,0 +1,3 @@
+# Unreferenced schemas are dropped after the build-time decorators
+
+Core drops every schema component nothing references as the last step of the projection, which would run before a build-time decorator and so remove a generated schema the decorator is about to reference from a path of its own. The document factory projects the document unpruned, runs the decorators, and prunes then, so the reference keeps the schema. Core's pass removes only schemas it generated, so a schema a decorator adds itself stays whether or not anything references it. A serve-time decorator still sees the finished document and cannot bring a dropped schema back.

@@ -309,6 +309,15 @@ Optional interfaces extend a persister:
   another parent, so the handler can dispatch a `BeforeMemberMoveEvent` and the
   security subscriber can check it (see
   [doctrine → moving a child between parents](doctrine.md#moving-a-child-between-parents)).
+- [`IdentifiesInverseRelationInterface`](../src/DataPersister/IdentifiesInverseRelationInterface.php)
+  (`inverseOf()`) names the related type's to-one that holds the parent of a relation the
+  persister writes, so a write that would move a member can respect that to-one's
+  `cannotReplace()` (see
+  [a member that may not change parent](lifecycle-hooks.md#a-member-that-may-not-change-parent)).
+- [`ReportsMovedToOneMemberInterface`](../src/DataPersister/ReportsMovedToOneMemberInterface.php)
+  (`movedToOneMember()`) reports the row a to-one replace would take from another parent,
+  for a persister whose has-one keeps its key on the related row. The handler gates it the
+  same way.
 - [`DeclaresWriteRefusalsInterface`](../src/DataPersister/DeclaresWriteRefusalsInterface.php)
   (`canRefuseDetachment()`, `canMissLinkage()`) tells the OpenAPI document which
   relationship write refusals the persister can raise. `canRefuseDetachment()` answers
@@ -866,7 +875,9 @@ hydrated by core (a scalar linkage id would land on a typed association property
 So the handler:
 
 1. extracts the writable relationships from the body
-   (`extractRelationships()`, reapplying core's read-only relationship gate);
+   (`extractRelationships()`, reapplying core's read-only relationship gate, after
+   `ReadOnlyRelationshipGuard` has refused the body when the server
+   [rejects read-only relationships](relationships.md#a-read-only-relation-in-a-whole-resource-write));
 2. strips `data.relationships` (`withoutRelationships()`) before core hydrates;
 3. after hydration, sets each named association through
    `mutateRelationship(… Mode::Replace, flush: false)` so the persister resolves

@@ -1,0 +1,3 @@
+# A member move reads the related type's to-one the persister names
+
+Core's `MEMBER_MOVE_PROHIBITED` asks whether the member type's to-one back to its parent refuses replacement, and only the data layer knows which to-one that is. A relation declared with a foreign key names it. For a relation the persister writes, the persister answers through the optional `IdentifiesInverseRelationInterface`, which the Doctrine persister implements from the association's `mappedBy`. A persister without it gets the rule only when the related type has exactly one to-one to the parent type, because guessing between several could refuse a move through the wrong declaration.

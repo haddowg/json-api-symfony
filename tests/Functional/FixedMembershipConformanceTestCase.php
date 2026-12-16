@@ -50,7 +50,7 @@ abstract class FixedMembershipConformanceTestCase extends JsonApiFunctionalTestC
             ['type' => 'comments', 'id' => '1'],
         ]]);
 
-        $this->assertMembershipChangeProhibited($response, 'fixedComments');
+        $this->assertMembershipChangeProhibited($response);
         self::assertSame(['1', '2'], $this->memberIds('fixedComments'));
     }
 
@@ -64,7 +64,7 @@ abstract class FixedMembershipConformanceTestCase extends JsonApiFunctionalTestC
             ['type' => 'comments', 'id' => '4'],
         ]]);
 
-        $this->assertMembershipChangeProhibited($response, 'fixedComments');
+        $this->assertMembershipChangeProhibited($response);
         self::assertSame(['1', '2'], $this->memberIds('fixedComments'));
     }
 
@@ -99,7 +99,7 @@ abstract class FixedMembershipConformanceTestCase extends JsonApiFunctionalTestC
             ]]],
         ]]);
 
-        $this->assertMembershipChangeProhibited($response, 'fixedComments');
+        $this->assertMembershipChangeProhibited($response, '/data/relationships/fixedComments');
         self::assertSame(['1', '2'], $this->memberIds('fixedComments'));
         self::assertSame('JSON:API in PHP', $this->title('1'));
     }
@@ -124,7 +124,7 @@ abstract class FixedMembershipConformanceTestCase extends JsonApiFunctionalTestC
     public function aClosureFixesTheMembersOnlyForTheRequestsItMatches(): void
     {
         $refused = $this->handle('/articles/1/relationships/gatedComments', 'PATCH', ['data' => [['type' => 'comments', 'id' => '1']]]);
-        $this->assertMembershipChangeProhibited($refused, 'gatedComments');
+        $this->assertMembershipChangeProhibited($refused);
 
         $add = $this->handle('/articles/1/relationships/gatedComments', 'POST', ['data' => [['type' => 'comments', 'id' => '4']]]);
         self::assertSame('ADDITION_PROHIBITED', $this->error($add)['code'] ?? null);
@@ -187,7 +187,7 @@ abstract class FixedMembershipConformanceTestCase extends JsonApiFunctionalTestC
         self::assertSame(403, $response->getStatusCode(), (string) $response->getContent());
         $error = $this->error($response);
         self::assertSame('MEMBERSHIP_CHANGE_PROHIBITED', $error['code'] ?? null);
-        self::assertSame('/atomic:operations/1/data/relationships/fixedComments', self::dig($error, 'source', 'pointer'));
+        self::assertSame('/atomic:operations/1/data', self::dig($error, 'source', 'pointer'));
         self::assertSame('JSON:API in PHP', $this->title('1'));
         self::assertSame(['1', '2'], $this->memberIds('fixedComments'));
     }
@@ -243,12 +243,12 @@ abstract class FixedMembershipConformanceTestCase extends JsonApiFunctionalTestC
         self::assertSame(\max(GeneratorContract::BASELINE, GeneratorContract::FIXED_MEMBERSHIP, $this->linkageTier()), self::dig($document, 'info', 'x-generator', 'contract'));
     }
 
-    private function assertMembershipChangeProhibited(Response $response, string $relation): void
+    private function assertMembershipChangeProhibited(Response $response, string $pointer = '/data'): void
     {
         self::assertSame(403, $response->getStatusCode(), (string) $response->getContent());
         $error = $this->error($response);
         self::assertSame('MEMBERSHIP_CHANGE_PROHIBITED', $error['code'] ?? null);
-        self::assertSame('/data/relationships/' . $relation, self::dig($error, 'source', 'pointer'));
+        self::assertSame($pointer, self::dig($error, 'source', 'pointer'));
     }
 
     /**

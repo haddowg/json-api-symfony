@@ -97,14 +97,11 @@ final class DocumentFactory
     public function projectionForServer(?string $serverName = null): Projection
     {
         $serverName ??= ServerProvider::DEFAULT_SERVER;
-        $projection = $this->projector->projectWithDiagnostics($this->metadata->forServer($serverName));
+        $unpruned = $this->projector->projectUnpruned($this->metadata->forServer($serverName));
 
-        return new Projection(
-            $this->decorate($projection->document, $serverName),
-            $projection->missingExamples,
-            $projection->undeclaredScopes,
-            $projection->scopeScheme,
-        );
+        // Unreferenced schemas go after the decorators have run, so a schema only a
+        // decorator's path references stays.
+        return $unpruned->prune($this->decorate($unpruned->document, $serverName));
     }
 
     /**
@@ -118,10 +115,9 @@ final class DocumentFactory
      */
     public function combined(): OpenApi
     {
-        return $this->decorate(
-            $this->projector->project($this->metadata->combined()),
-            \haddowg\JsonApiBundle\Controller\OpenApiController::COMBINED_KEY,
-        );
+        $unpruned = $this->projector->projectUnpruned($this->metadata->combined());
+
+        return $unpruned->prune($this->decorate($unpruned->document, \haddowg\JsonApiBundle\Controller\OpenApiController::COMBINED_KEY))->document;
     }
 
     /**

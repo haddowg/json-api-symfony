@@ -37,6 +37,7 @@ use haddowg\JsonApiBundle\DataPersister\BuildsPivotRowsInterface;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterInterface;
 use haddowg\JsonApiBundle\DataPersister\DeclaresWriteRefusalsInterface;
 use haddowg\JsonApiBundle\DataPersister\DefersRelationshipWritesInterface;
+use haddowg\JsonApiBundle\DataPersister\IdentifiesInverseRelationInterface;
 use haddowg\JsonApiBundle\DataPersister\MovedMember;
 use haddowg\JsonApiBundle\DataPersister\PositionTargets;
 use haddowg\JsonApiBundle\DataPersister\ReportsMovedMembersInterface;
@@ -92,7 +93,7 @@ use Symfony\Contracts\Service\ResetInterface;
  * (`404`), rather than passing the raw wire string to `getReference` (which would
  * build a proxy that errors on initialization, surfacing as a `500`).
  */
-final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWriteRefusalsInterface, DefersRelationshipWritesInterface, BuildsPivotRowsInterface, TransactionalDataPersisterInterface, ReportsMovedMembersInterface, StoresDateTimesInterface, StoresDecimalsInterface, WritesLinkRowsInterface, WritesPositionsInterface, WritesPolymorphicForeignKeysInterface, ResetInterface
+final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWriteRefusalsInterface, DefersRelationshipWritesInterface, BuildsPivotRowsInterface, TransactionalDataPersisterInterface, ReportsMovedMembersInterface, IdentifiesInverseRelationInterface, StoresDateTimesInterface, StoresDecimalsInterface, WritesLinkRowsInterface, WritesPositionsInterface, WritesPolymorphicForeignKeysInterface, ResetInterface
 {
     private readonly DoctrineIdentifiers $ids;
 
@@ -1009,6 +1010,27 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
 
         return $this->entityManager->getClassMetadata($this->entityClassFor($relatedType))
             ->isSingleValuedAssociation($metadata->getAssociationMappedByTargetField($property));
+    }
+
+    /**
+     * The candidate mapped on the field the parent's inverse association is `mappedBy`.
+     */
+    public function inverseOf(string $type, RelationInterface $relation, string $relatedType, array $candidates): ?RelationInterface
+    {
+        $metadata = $this->entityManager->getClassMetadata($this->entityClassFor($type));
+        $property = $relation->column() ?? $relation->name();
+        if (!$metadata->hasAssociation($property) || !$metadata->isAssociationInverseSide($property)) {
+            return null;
+        }
+
+        $owningField = $metadata->getAssociationMappedByTargetField($property);
+        foreach ($candidates as $candidate) {
+            if (($candidate->column() ?? $candidate->name()) === $owningField) {
+                return $candidate;
+            }
+        }
+
+        return null;
     }
 
     /**
