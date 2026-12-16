@@ -719,8 +719,11 @@ Before an add or replace, the persister reports each child whose parent would ch
 for it. The bundle's security subscriber allows the move when the caller passes the
 relation's mutate gate (or the type's `securityUpdate`) for the parent the child
 leaves, or the child type's `securityUpdate` for the child itself. A child with no
-parent needs the latter. Anything else is a `403`, and nothing is written. A type with
-no security declared moves children as before.
+parent needs the latter. A parent of another type, which a polymorphic foreign key can
+name, answers to its own type's `securityUpdate`. Anything else is a `403`, and nothing is written. A type with
+no security declared moves children as before. A listener of your own on the same event can
+refuse a move for its own reason: see
+[moving a member between parents](lifecycle-hooks.md#moving-a-member-between-parents).
 
 The same check runs for a relation written by a `fillUsing()` hook, before the hook. It
 judges the linkage the request sends, not what the hook writes, so a listener can refuse
