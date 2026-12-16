@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.32.1](https://github.com/haddowg/json-api-symfony/compare/v2.32.0...v2.32.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* judge an update-only rule only on a value the update sends ([8b2b124](https://github.com/haddowg/json-api-symfony/commit/8b2b124c9c829004fa540845cf1b2210d546f32f))
+
 ## [2.32.0](https://github.com/haddowg/json-api-symfony/compare/v2.31.0...v2.32.0) (2026-12-16)
 
 
