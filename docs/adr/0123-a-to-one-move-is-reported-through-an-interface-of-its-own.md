@@ -1,0 +1,3 @@
+# A to-one move is reported through an interface of its own
+
+`ReportsMovedMembersInterface::movedMembers()` takes to-many linkage, so a persister whose has-one keeps its key on the related row had no way to report that replacing it takes the row from another parent, and the write ran with no move gate. Widening the method's parameter would break every implementer, so a to-one move is reported through a separate optional `ReportsMovedToOneMemberInterface`. The Doctrine persister does not implement it, because Doctrine stores nothing for the inverse side of a one-to-one and its to-one writes move no row.
