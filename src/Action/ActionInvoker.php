@@ -55,6 +55,7 @@ use haddowg\JsonApiBundle\Server\ServerProvider;
 use haddowg\JsonApiBundle\Server\TypeMetadataResolver;
 use haddowg\JsonApiBundle\Validation\FilterValueValidator;
 use haddowg\JsonApiBundle\Validation\ReadOnlyAttributeGuard;
+use haddowg\JsonApiBundle\Validation\ReadOnlyRelationshipGuard;
 use haddowg\JsonApiBundle\Validation\ResourceValidator;
 use haddowg\JsonApiBundle\Validation\ValidationFailed;
 use haddowg\JsonApiBundle\Validation\WireTypeValidator;
@@ -605,6 +606,7 @@ final readonly class ActionInvoker
         $creating = $body->getMethod() !== 'PATCH';
         $resource = $this->types->resourceFor($server, $inputType);
         ReadOnlyAttributeGuard::check($server, $resource, $body, creating: $creating);
+        ReadOnlyRelationshipGuard::check($server, $resource, $body, creating: $creating);
         if ($resource === null) {
             return;
         }

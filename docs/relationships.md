@@ -1551,17 +1551,46 @@ impossible to ever set, since such a relation has no relationship endpoint eithe
 guest may `POST /badges` with the gated `medals` embedded; only a *replacement* of an
 existing relationship is gated.
 
-`cannotAdd()`/`cannotRemove()` have **no embedded analogue**: an embedded write is always
-a full set, never an incremental `POST`-add or `DELETE`-remove, so those two gates apply
-only at the `…/relationships/{rel}` endpoint.
+An embedded to-one sent as `null` clears the relationship, which is a removal. The handler
+checks `cannotRemove()` for it, and a refused clear is `RemovalProhibited` (403,
+`REMOVAL_PROHIBITED`) at `/data/relationships/{rel}`. A `PATCH` of `null` to the to-one's
+relationship endpoint is refused with the same code. A non-null to-one is a replacement and
+answers to `cannotReplace()`.
+
+An embedded to-many is always the full set, never an incremental add or remove, so
+`cannotAdd()` and `cannotRemove()` apply to a to-many only at its
+`…/relationships/{rel}` endpoint.
+
+#### A read-only relation in a whole-resource write
+
+A relation that is read-only for the request, by `readOnly()`, `readOnlyOnCreate()`,
+`readOnlyOnUpdate()` or a predicate, is not written from `data.relationships`. By default
+the handler skips the member and applies the rest of the body, so the response is a `201`
+or `200` that leaves the relationship as it was. With
+[`reject_read_only_relationships`](configuration.md#the-config-tree) on, the write is
+refused instead with `403` `RELATIONSHIP_WRITE_PROHIBITED`, one error per such
+relationship, each pointing at `/data/relationships/{rel}`:
+
+```yaml
+json_api:
+    reject_read_only_relationships: true
+```
+
+The check runs before validation and before the replacement gate, so a relation that is
+both read-only on update and `cannotReplace()` answers `RELATIONSHIP_WRITE_PROHIBITED`,
+and only a relation the request may write goes on to `FULL_REPLACEMENT_PROHIBITED`. It
+covers a create, an update, an action taking a document and each of those inside an Atomic
+Operations batch, where the pointer gains the operation's prefix. A hidden or undeclared
+relationship is ignored either way, and the relationship endpoints keep answering a
+read-only relation with the code for the verb.
 
 ### Fixed membership
 
 A to-many declared with core's `cannotChangeMembership()` keeps the members it has. A
 replacement may restate them in any order, with repeats, but it must name exactly the
 current members, compared by `type` and `id`; a member sent with only a `lid` counts as
-new. Anything else is `403` `MEMBERSHIP_CHANGE_PROHIBITED` at
-`/data/relationships/{rel}`:
+new. Anything else is `403` `MEMBERSHIP_CHANGE_PROHIBITED`, pointing at
+[the linkage](#where-a-refusal-points):
 
 ```php
 HasMany::make('tracks', 'tracks')->cannotChangeMembership(),
@@ -1620,6 +1649,25 @@ update refuses all three verbs with the code that matches each one. When it is
 unconditionally read-only, the OpenAPI document lists only the relationship `GET` for it
 and leaves it out of the update request body; a `readOnly(fn)` predicate is judged per
 request, so the document keeps the mutations.
+
+#### Where a refusal points
+
+`FULL_REPLACEMENT_PROHIBITED`, `ADDITION_PROHIBITED`, `REMOVAL_PROHIBITED`,
+`MEMBERSHIP_CHANGE_PROHIBITED` and `RELATIONSHIP_TYPE_INAPPROPRIATE` point at the linkage they
+refuse, and where that is depends on the body:
+
+| Raised for | `source.pointer` |
+| --- | --- |
+| linkage in a create or update body, or an action's document | `/data/relationships/<name>` |
+| the body of the relationship's own endpoint | `/data` |
+| a relationship operation in an Atomic Operations batch | `/atomic:operations/<n>/data` |
+| linkage in a resource operation in a batch | `/atomic:operations/<n>/data/relationships/<name>` |
+
+A relationship endpoint's body is `{"data": <linkage>}` with no `relationships` member, so
+the resource form would point at nothing there. The handler rethrows any of the five raised
+while it handles a relationship endpoint or a relationship operation in its endpoint form,
+whoever raised it: its own guards, a persister or a listener. A persister or listener of your
+own can keep throwing `new FullReplacementProhibited($name)` on either path.
 
 ### Hidden relations
 

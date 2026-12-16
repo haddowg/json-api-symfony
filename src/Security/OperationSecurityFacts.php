@@ -15,6 +15,7 @@ use haddowg\JsonApiBundle\Action\ActionRegistry;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterRegistry;
 use haddowg\JsonApiBundle\DataPersister\Doctrine\DoctrineDataPersister;
 use haddowg\JsonApiBundle\DataPersister\ReportsMovedMembersInterface;
+use haddowg\JsonApiBundle\DataPersister\ReportsMovedToOneMemberInterface;
 use haddowg\JsonApiBundle\OpenApi\Metadata\RelationMetadata;
 
 /**
@@ -173,19 +174,20 @@ final class OperationSecurityFacts
     }
 
     /**
-     * Whether a to-many write can take a member from another parent, which needs the
+     * Whether a relationship write can take a member from another parent, which needs the
      * related type's update expression when the parent's own gate refuses: the type's
      * persister reports such moves.
      */
     private function movesMembers(string $server, TypeMetadataInterface $type, RelationMetadataInterface $relation): bool
     {
-        if (!$relation->isToMany() || !$this->persisters?->supportsType($type->type())) {
+        if (!$this->persisters?->supportsType($type->type())) {
             return false;
         }
         // A write through a foreign key can point any related row at the parent.
         $throughForeignKey = $relation instanceof RelationMetadata && ForeignKey::nameOf($relation->relation()) !== null;
         $persister = $this->persisters->forType($type->type());
-        if (!$throughForeignKey && (!$persister instanceof ReportsMovedMembersInterface
+        $reports = $relation->isToMany() ? $persister instanceof ReportsMovedMembersInterface : $persister instanceof ReportsMovedToOneMemberInterface;
+        if (!$throughForeignKey && (!$reports
             || ($persister instanceof DoctrineDataPersister && $relation instanceof RelationMetadata && !$persister->canMoveMembers($type->type(), $relation->relation())))) {
             return false;
         }

@@ -13,6 +13,7 @@ use haddowg\JsonApi\Resource\ProvidesRelationAuthorizerInterface;
 use haddowg\JsonApi\Resource\ProvidesResourcesInterface;
 use haddowg\JsonApi\Resource\ProvidesStorageCastInterface;
 use haddowg\JsonApi\Resource\RejectsReadOnlyAttributesInterface;
+use haddowg\JsonApi\Resource\RejectsReadOnlyRelationshipsInterface;
 use haddowg\JsonApi\Resource\RelationAuthorizerInterface;
 use haddowg\JsonApi\Resource\SerializerResolverInterface;
 use haddowg\JsonApi\Resource\SingletonContext;
@@ -45,7 +46,7 @@ use haddowg\JsonApi\Serializer\SerializerInterface;
  * builds renders in the server's zone, is withheld from a caller the relation's read
  * expression refuses, and a resource it resolves keeps its server's write rules and links.
  */
-final class PivotSubstitutingResolver implements SerializerResolverInterface, ProvidesResourcesInterface, ProvidesOutputTimezoneInterface, ProvidesRelationAuthorizerInterface, ProvidesStorageCastInterface, RejectsReadOnlyAttributesInterface, DeclaresRelatedOnlyTypesInterface, DeclaresSingletonTypesInterface
+final class PivotSubstitutingResolver implements SerializerResolverInterface, ProvidesResourcesInterface, ProvidesOutputTimezoneInterface, ProvidesRelationAuthorizerInterface, ProvidesStorageCastInterface, RejectsReadOnlyAttributesInterface, RejectsReadOnlyRelationshipsInterface, DeclaresRelatedOnlyTypesInterface, DeclaresSingletonTypesInterface
 {
     /**
      * @param array<string, SerializerInterface> $substitutes the serializers of further types to substitute, keyed by type
@@ -124,6 +125,11 @@ final class PivotSubstitutingResolver implements SerializerResolverInterface, Pr
     public function rejectsReadOnlyAttributes(): bool
     {
         return $this->inner instanceof RejectsReadOnlyAttributesInterface && $this->inner->rejectsReadOnlyAttributes();
+    }
+
+    public function rejectsReadOnlyRelationships(): bool
+    {
+        return $this->inner instanceof RejectsReadOnlyRelationshipsInterface && $this->inner->rejectsReadOnlyRelationships();
     }
 
     public function isRelatedOnly(string $type): bool

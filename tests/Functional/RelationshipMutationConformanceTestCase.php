@@ -392,6 +392,46 @@ abstract class RelationshipMutationConformanceTestCase extends JsonApiFunctional
 
     #[Test]
     #[Group('spec:updating-relationships')]
+    public function patchingNullToACannotReplaceRelationClearsIt(): void
+    {
+        // A to-one that forbids replacement can still be cleared, which is a removal.
+        $response = $this->handle('/articles/1/relationships/lockedAuthor', 'PATCH', ['data' => null]);
+
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        self::assertNull($this->linkageOf('/articles/1/relationships/author'));
+    }
+
+    #[Test]
+    public function theDocumentOffersAClearOnlyPatchForARelationThatForbidsReplacement(): void
+    {
+        $factory = static::getContainer()->get(DocumentFactory::class);
+        self::assertInstanceOf(DocumentFactory::class, $factory);
+        $paths = $factory->forServer()->toArray()['paths'] ?? null;
+        self::assertIsArray($paths);
+
+        $operations = [];
+        foreach (['lockedAuthor', 'author'] as $relation) {
+            $path = $paths['/articles/{id}/relationships/' . $relation] ?? null;
+            self::assertIsArray($path);
+            $operation = $path['patch'] ?? null;
+            self::assertIsArray($operation);
+            $responses = $operation['responses'] ?? null;
+            self::assertIsArray($responses);
+            $operations[$relation] = [$operation, $responses];
+        }
+        [$locked, $lockedResponses] = $operations['lockedAuthor'];
+        [$open, $openResponses] = $operations['author'];
+
+        self::assertSame('Clear the lockedAuthor relationship of an article', $locked['summary'] ?? null);
+        self::assertStringContainsString('"data":{"type":"null"}', (string) \json_encode($locked['requestBody'] ?? null));
+        // It answers and is secured as the replaceable relation's PATCH is.
+        self::assertSame(\array_keys($openResponses), \array_keys($lockedResponses));
+        self::assertSame($open['security'] ?? null, $locked['security'] ?? null);
+        self::assertStringContainsString('FULL_REPLACEMENT_PROHIBITED', (string) \json_encode($lockedResponses[403] ?? null));
+    }
+
+    #[Test]
+    #[Group('spec:updating-relationships')]
     public function deletingFromACannotRemoveRelationIsForbidden(): void
     {
         // lockedComments reads the `comments` property but forbids removal.
@@ -629,6 +669,44 @@ abstract class RelationshipMutationConformanceTestCase extends JsonApiFunctional
         $firstError = $errors[0] ?? null;
         self::assertIsArray($firstError);
         self::assertSame((string) $status, $firstError['status'] ?? null);
+    }
+
+    #[Test]
+    #[Group('spec:updating-relationships')]
+    public function aRefusalPointsAtTheLinkageInTheBodyItArrivedIn(): void
+    {
+        // The same bytes the other adapter answers, at the endpoint and in a resource body.
+        $endpoint = $this->handle('/articles/1/relationships/lockedAuthor', 'PATCH', ['data' => ['type' => 'authors', 'id' => '2']]);
+        self::assertSame(
+            '{"errors":[{"status":"403","code":"FULL_REPLACEMENT_PROHIBITED","title":"Full replacement is prohibited","detail":"Full replacement of relationship \'lockedAuthor\' is prohibited!","source":{"pointer":"\\/data"}}],"jsonapi":{"version":"1.1"}}',
+            $endpoint->getContent(),
+        );
+        $embedded = $this->handle('/articles/1', 'PATCH', ['data' => ['type' => 'articles', 'id' => '1', 'relationships' => ['lockedAuthor' => ['data' => ['type' => 'authors', 'id' => '2']]]]]);
+        self::assertSame(
+            '{"errors":[{"status":"403","code":"FULL_REPLACEMENT_PROHIBITED","title":"Full replacement is prohibited","detail":"Full replacement of relationship \'lockedAuthor\' is prohibited!","source":{"pointer":"\\/data\\/relationships\\/lockedAuthor"}}],"jsonapi":{"version":"1.1"}}',
+            $embedded->getContent(),
+        );
+
+        $comment = ['data' => [['type' => 'comments', 'id' => '1']]];
+        self::assertSame(['REMOVAL_PROHIBITED', '/data'], $this->codeAndPointer($this->handle('/articles/1/relationships/lockedComments', 'DELETE', $comment)));
+        self::assertSame(['ADDITION_PROHIBITED', '/data'], $this->codeAndPointer($this->handle('/articles/1/relationships/readOnlyComments', 'POST', $comment)));
+        self::assertSame(['FULL_REPLACEMENT_PROHIBITED', '/data'], $this->codeAndPointer($this->handle('/articles/1/relationships/readOnlyComments', 'PATCH', $comment)));
+        self::assertSame(['RELATIONSHIP_TYPE_INAPPROPRIATE', '/data'], $this->codeAndPointer($this->handle('/articles/1/relationships/author', 'POST', ['data' => [['type' => 'authors', 'id' => '2']]])));
+        self::assertSame(['RELATIONSHIP_TYPE_INAPPROPRIATE', '/data'], $this->codeAndPointer($this->handle('/articles/1/relationships/author', 'DELETE', ['data' => [['type' => 'authors', 'id' => '2']]])));
+    }
+
+    /**
+     * @return array{0: mixed, 1: mixed}
+     */
+    private function codeAndPointer(Response $response): array
+    {
+        $errors = $this->decode($response)['errors'] ?? null;
+        self::assertIsArray($errors);
+        $first = $errors[0] ?? null;
+        self::assertIsArray($first);
+        $source = $first['source'] ?? null;
+
+        return [$first['code'] ?? null, \is_array($source) ? ($source['pointer'] ?? null) : null];
     }
 
     private function assertReadOnlyToManyRefuses(string $method, string $code): void

@@ -289,7 +289,7 @@ final class AuthorizationTest extends MusicCatalogKernelTestCase
             ])
             ->getErrors()
             ->assertStatus(403)
-            ->assertHasError(status: '403', pointer: '/data/relationships/owner', code: 'FULL_REPLACEMENT_PROHIBITED');
+            ->assertHasError(status: '403', pointer: '/data', code: 'FULL_REPLACEMENT_PROHIBITED');
 
         $this->browser()
             ->actingAs(self::OWNER)
