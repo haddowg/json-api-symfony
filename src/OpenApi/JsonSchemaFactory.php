@@ -84,7 +84,7 @@ final class JsonSchemaFactory
 
         if (!\in_array($type, ProjectedTypes::forServer($this->serverMetadata($serverName)), true)) {
             throw new \InvalidArgumentException(\sprintf(
-                'Unknown JSON:API type "%s" for server "%s".',
+                'Unknown JSON:API type "%s" for server "%s": it is not registered there, or no operation renders it, as for a type that is only an action\'s document input.',
                 $type,
                 $serverName,
             ));
