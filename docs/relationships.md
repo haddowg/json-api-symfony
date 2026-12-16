@@ -87,7 +87,11 @@ convention links **without** forcing a fetch; `withData()` opts one back to eage
 On the Doctrine path the bundle backs the lazy default with a storage-aware
 load-state seam (`DoctrineRelationshipLoadState`, owned by
 [doctrine.md](doctrine.md)): an uninitialised `PersistentCollection` reports "not
-loaded", so the rendered relationship carries `links` but omits the `data` member.
+loaded", so the rendered relationship carries `links` but omits the `data` member. A
+`HasOne` whose target isn't loaded does the same, which in practice is one declared over
+the owning side of an association: the inverse side of a `OneToOne` is loaded by Doctrine
+with its parent, so it renders. Declare a to-one whose key the parent's own row holds as
+a `BelongsTo`, which always renders its identifier.
 [`AlbumResource`](../examples/music-catalog-symfony/src/Resource/AlbumResource.php)'s
 `HasMany::make('tracks')` keeps the lazy default, and `GET /albums/1` renders
 `tracks` with links and no `data`, while the explicit
@@ -972,10 +976,12 @@ recognised on that related endpoint
 > **Pivot rides every linkage that renders data.** Whatever makes a pivot relation's
 > linkage data render, each identifier carries its `meta.pivot`: an `?include`,
 > `withData()`, a relation whose value is already loaded on the model (a collection
-> something else initialised, the members a write just set, or an `extractUsing()`
-> relation the data layer can't see into), or a relation with no links to render
-> instead (`withoutLinks()`). A lazy relation whose data stays out of the document renders links only, and
-> no pivot is read for it. The pivot values are read once per include path for every
+> something else initialised or the members a write just set), or a relation with no
+> links to render instead (`withoutLinks()`). A lazy relation whose data stays out of
+> the document renders links only, and no pivot is read for it. Under Doctrine a
+> relation read through an association entity is lazy like any other to-many, whether
+> or not it also declares `extractUsing()`: declare it `withData()` to render its
+> linkage on every read. The pivot values are read once per include path for every
 > parent at it, and only when a member's pivot renders.
 > The related type's provider reads the stored values on every path, through
 > `PivotAwareProviderInterface`. Doctrine reads them from the association entity; the

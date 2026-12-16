@@ -1775,9 +1775,25 @@ identifiers:
   `isInitialized()` is consulted directly (it neither iterates nor initialises);
   a plain array / `ArrayCollection` (a fresh entity or an eager fetch) counts as
   loaded;
-- a **to-one** is *always* loaded — a lazy `ManyToOne` proxy already carries its
-  identifier, so emitting the linkage reads the foreign key off the proxy and
-  never hits the database.
+- an owner-side **to-one**, a `BelongsTo` or `MorphTo`, is not lazy and always renders
+  its identifier: a `ManyToOne` proxy already carries it, so emitting the linkage
+  reads the key off the proxy and never hits the database;
+- a **`HasOne`** is loaded when its target is in memory. Which side of the association
+  it is declared over decides what that means:
+    - On the inverse side of a `OneToOne` (`mappedBy`), Doctrine can't make a proxy. It
+      loads the target, or finds there is none, as it hydrates the parent, with one
+      query per parent unless something fetch-joins it. That side is always loaded, so
+      it renders its identifier or `null`. The query runs whether or not the relation
+      renders, so a [query extension](custom-data-providers.md) that fetch-joins the
+      association is the way to save it.
+    - On the owning side the parent's row holds the key and the entity holds a proxy.
+      That side renders links only until the proxy is initialised: by an include, by
+      the write that set it, or by anything else that loaded the target. Declare it
+      `withData()` to render the identifier on every read, which costs no query.
+
+A `HasOne` is lazy whatever holds its key. It is the declaration for a to-one whose key
+the related row holds. A to-one whose key the parent's own row holds is a `BelongsTo`:
+declare it as one and it renders its identifier on every read.
 
 The example's albums→tracks relation relies on the lazy default — no opt-in needed:
 
@@ -1790,6 +1806,37 @@ A relation whose `column()` does not name a Doctrine association on the entity (
 a non-entity model the `EntityManager` does not manage) is treated as loaded, so
 the predicate never changes behaviour for a relation it cannot reason about. In
 non-Doctrine apps the seam is absent and core treats every relation as loaded.
+
+A `belongsToMany` read through an association entity is the exception. Its members
+only ever come from the pivot query, so the entity holds nothing under the relation's
+name and the relation is not loaded. It renders links only, and runs no pivot query,
+until it is included or declared `withData()`:
+
+```php
+BelongsToMany::make('tracks', 'tracks')
+    ->through(PlaylistTrack::class)
+    ->fields(Integer::make('position'))
+    ->withData(), // render the linkage, with its pivot, on every read
+```
+
+A write that sets the relation's members counts as loading it, so the response to that
+write renders the linkage it set, as it does for a plain to-many. When the relation is
+named after the parent's `OneToMany` to the association entity, an initialised
+collection counts as loaded too.
+
+Two kinds of relation still render their linkage with no include and no `withData()`,
+because their value is not something storage loads later:
+
+- A computed to-many, one declared with `extractUsing()` and no association entity.
+  The closure's result is the relation's value, so it renders wherever its parent does.
+  The closure runs once per parent in the request (see
+  [computed relations](#computed-relations-load-their-targets-together)).
+- An identified polymorphic relation, a `MorphTo` or `MorphToMany` declared with
+  `identifiedBy()` or `identifiedByRows()`. The stored type and id pair is its value, so
+  the linkage renders from the pair without loading a target. `identifiedByRows()` reads
+  the link rows of the whole page of parents in one query.
+
+A sparse fieldset that leaves the relation out skips its read.
 
 Source: [`DoctrineRelationshipLoadState`](../src/Serializer/Doctrine/DoctrineRelationshipLoadState.php).
 The lazy-linkage rendering convention (and the `withData()` eager opt-in) is core's —

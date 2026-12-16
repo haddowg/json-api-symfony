@@ -247,7 +247,8 @@ final class DoctrinePivotIdFormsTest extends JsonApiFunctionalTestCase
     #[Test]
     public function aPivotLinkageRenderedWithoutAnIncludeCarriesEachMembersPivot(): void
     {
-        // A team's squad reads its members through the seats whatever was included.
+        // A team's squad is declared withData(), so it reads its members through the seats
+        // whatever was included.
         [$ann, $bob] = [\strtolower(self::ANN), \strtolower(self::BOB)];
         $red = self::team(self::RED);
 

@@ -40,7 +40,8 @@ final class PifTeamResource extends AbstractResource
             BelongsToMany::make('squad', 'pif-squads')
                 ->through(PifSeat::class)
                 ->fields(Str::make('role')->nullable()->build())
-                ->countable(),
+                ->countable()
+                ->withData(),
             BelongsTo::make('coach', 'pif-coaches')->nullable(),
         ];
     }

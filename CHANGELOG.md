@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.32.0](https://github.com/haddowg/json-api-symfony/compare/v2.31.0...v2.32.0) (2026-12-16)
+
+
+### Features
+
+* let a server reject a read-only relationship in a write body ([#497](https://github.com/haddowg/json-api-symfony/issues/497)) ([ed2629b](https://github.com/haddowg/json-api-symfony/commit/ed2629b47714cd632fbf03096be943136aaa8132))
+* refuse a write that would move a member that may not change parent ([#500](https://github.com/haddowg/json-api-symfony/issues/500)) ([6f54e33](https://github.com/haddowg/json-api-symfony/commit/6f54e33550a55ea86e9ef92ac43d399b09adcc84))
+
+
+### Bug Fixes
+
+* drop unreferenced schemas after the build-time decorators ([#505](https://github.com/haddowg/json-api-symfony/issues/505)) ([e57e444](https://github.com/haddowg/json-api-symfony/commit/e57e4441a5057f20c4b93297c78bfa1f49b42744))
+* gate every member move before the write's hooks ([#498](https://github.com/haddowg/json-api-symfony/issues/498)) ([e08316a](https://github.com/haddowg/json-api-symfony/commit/e08316a8cc7e724b38bed0957faf3dff5ecc5b1a))
+* point a relationship refusal at the linkage in a relationship endpoint's body ([#504](https://github.com/haddowg/json-api-symfony/issues/504)) ([55a2a79](https://github.com/haddowg/json-api-symfony/commit/55a2a794f8185cdcb33c985e4993f7e4eeb6ca80))
+* render a HasOne's identifier only when its target is loaded ([#503](https://github.com/haddowg/json-api-symfony/issues/503)) ([0d9fd70](https://github.com/haddowg/json-api-symfony/commit/0d9fd7008791f067fa11ae32bbeb8283bf7e18b5))
+* render a pivot relation's linkage only when it is asked for ([#501](https://github.com/haddowg/json-api-symfony/issues/501)) ([0a1c5fb](https://github.com/haddowg/json-api-symfony/commit/0a1c5fb043ed1cf0aed2e9b1950ec207b7b3b297))
+
 ## [2.31.0](https://github.com/haddowg/json-api-symfony/compare/v2.30.0...v2.31.0) (2026-12-14)
 
 

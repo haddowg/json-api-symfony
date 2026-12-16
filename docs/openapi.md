@@ -443,6 +443,31 @@ json_api:
     public_path: '%kernel.project_dir%/public/openapi'   # writes <server>.json (+ .yaml + <server>.schemas.json) at cache:warmup
 ```
 
+## Schemas nothing references are dropped
+
+The finished document carries only the schema components something references. A type that
+serves no collection has no `<Type>Collection`, one nothing links to has no
+`<Type>ResourceIdentifier`, and so on. Two kinds of schema stay whether or not anything
+references them: `ErrorDocument`, the catalogue of every error the server can return, and the
+`<Type>Resource` of each type with an operation of its own.
+
+A type with no operation of its own that nothing renders leaves no component at all. A type
+that is only an action's document input is one: its request body stays, and its
+`<Type>Resource` goes. Such a type leaves `schemas.json` too, since the JSON Schema bundle
+describes the same types the document keeps a `<Type>Resource` for, and `json-api:json-schema:export --type=<type>` for it fails
+as an unknown type.
+
+The bundle drops the unreferenced schemas after a build-time decorator (`OpenApiFactoryInterface`, [below](#wholesale-customisation-the-decorator)) has run. So:
+
+- a path or component your build-time decorator adds can reference a generated schema no
+  generated operation uses, and that schema stays with everything it references;
+- a schema your build-time decorator adds itself stays, referenced or not;
+- a [serve decorator](#per-request-customisation) runs on the finished document, so it can't reference a generated schema no
+  operation uses. That schema is already gone. Reference it from a build-time decorator.
+
+The test helpers that validate a response against a named schema fail with a message saying
+the document has no such schema when you name one that was dropped.
+
 ## Serving the JSON Schemas
 
 Each type's resource object is also published as a standalone **JSON Schema 2020-12**
@@ -1206,6 +1231,9 @@ scheme, per-individual-operation tags, vendor extensions, hand-written examples,
 rewriting any part of the document — implement `OpenApiFactoryInterface`. It is
 autoconfigured and applied **after** the projection on every build path (warmer,
 controller, CLI), so your decorator gets the last word.
+
+The bundle [drops unreferenced schemas](#schemas-nothing-references-are-dropped) after your
+decorator, so a path it adds may reference a generated schema nothing else uses.
 
 ```php
 use haddowg\JsonApi\OpenApi\OpenApi;

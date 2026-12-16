@@ -9,6 +9,7 @@ use Doctrine\ORM\PersistentCollection;
 use Doctrine\ORM\Tools\SchemaTool;
 use haddowg\JsonApi\Resource\Field\BelongsTo;
 use haddowg\JsonApi\Resource\Field\HasMany;
+use haddowg\JsonApi\Resource\Field\HasOne;
 use haddowg\JsonApiBundle\Serializer\Doctrine\DoctrineRelationshipLoadState;
 use haddowg\JsonApiBundle\Tests\Functional\App\ArticleFixtures;
 use haddowg\JsonApiBundle\Tests\Functional\App\Doctrine\ArticleEntity;
@@ -135,8 +136,35 @@ final class DoctrineRelationshipLoadStateTest extends JsonApiFunctionalTestCase
         $article = $this->entityManager->find(ArticleEntity::class, '1');
         self::assertInstanceOf(ArticleEntity::class, $article);
 
-        // A to-one is always loaded — a lazy ManyToOne proxy carries its id, so
+        // An owner-side to-one is always loaded: a lazy ManyToOne proxy carries its id, so
         // emitting the resource identifier needs no database round-trip.
+        self::assertTrue($predicate->isRelationshipLoaded($article, $relation));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-relationships')]
+    public function aHasOneOfAModelThatIsNotAnEntityReportsLoaded(): void
+    {
+        $predicate = new DoctrineRelationshipLoadState($this->entityManager);
+        $relation = HasOne::make('author', 'authors')->build();
+
+        // A plain object holds its relations in memory.
+        self::assertTrue($predicate->isRelationshipLoaded(new \stdClass(), $relation));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-relationships')]
+    public function aHasOneOnTheOwningSideIsLoadedOnceItsTargetIs(): void
+    {
+        $predicate = new DoctrineRelationshipLoadState($this->entityManager);
+        $relation = HasOne::make('lazyAuthor', 'authors')->storedAs('author')->build();
+
+        $article = $this->entityManager->find(ArticleEntity::class, '1');
+        self::assertInstanceOf(ArticleEntity::class, $article);
+        self::assertFalse($predicate->isRelationshipLoaded($article, $relation));
+
+        self::assertNotNull($article->author);
+        $this->entityManager->initializeObject($article->author);
         self::assertTrue($predicate->isRelationshipLoaded($article, $relation));
     }
 

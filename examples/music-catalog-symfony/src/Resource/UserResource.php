@@ -11,10 +11,10 @@ use haddowg\JsonApi\Resource\Constraint\Comparison;
 use haddowg\JsonApi\Resource\Constraint\MinLength;
 use haddowg\JsonApi\Resource\Constraint\Pattern;
 use haddowg\JsonApi\Resource\Field\ArrayHash;
+use haddowg\JsonApi\Resource\Field\BelongsTo;
 use haddowg\JsonApi\Resource\Field\Date;
 use haddowg\JsonApi\Resource\Field\Email;
 use haddowg\JsonApi\Resource\Field\HasMany;
-use haddowg\JsonApi\Resource\Field\HasOne;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\Ip;
 use haddowg\JsonApi\Resource\Field\Str;
@@ -96,9 +96,10 @@ final class UserResource extends AbstractResource
                 ->compareWith('password', Comparison::EqualTo),
 
             // Default relation reader: `playlists` reads the OneToMany and `library`
-            // the OneToOne straight off the entity associations.
+            // the OneToOne straight off the entity associations. The user's own row
+            // holds the library's key, so `library` is a BelongsTo.
             HasMany::make('playlists', 'playlists'),
-            HasOne::make('library', 'libraries'),
+            BelongsTo::make('library', 'libraries')->nullable(),
         ];
     }
 
