@@ -76,17 +76,17 @@ final class DoctrineFixedMembershipPivotTest extends JsonApiFunctionalTestCase
             ]]],
         ]]);
 
-        $this->assertProhibited($response);
+        $this->assertProhibited($response, '/data/relationships/tracks');
         self::assertSame(['1'], $this->trackIds('2'));
     }
 
-    private function assertProhibited(Response $response): void
+    private function assertProhibited(Response $response, string $pointer = '/data'): void
     {
         self::assertSame(403, $response->getStatusCode(), (string) $response->getContent());
         $error = self::dig($this->decode($response), 'errors', 0);
         self::assertIsArray($error);
         self::assertSame('MEMBERSHIP_CHANGE_PROHIBITED', $error['code'] ?? null);
-        self::assertSame('/data/relationships/tracks', self::dig($error, 'source', 'pointer'));
+        self::assertSame($pointer, self::dig($error, 'source', 'pointer'));
     }
 
     /**

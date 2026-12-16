@@ -76,7 +76,7 @@ abstract class FixedMembershipMorphConformanceTestCase extends JsonApiFunctional
             'relationships' => ['companies' => ['data' => $this->identifiers(\array_slice($this->visible(), 1))]],
         ]]);
 
-        $this->assertProhibited($response);
+        $this->assertProhibited($response, '/data/relationships/companies');
         $this->assertUnchanged();
     }
 
@@ -99,13 +99,13 @@ abstract class FixedMembershipMorphConformanceTestCase extends JsonApiFunctional
         return $this->hides() ? \array_values(\array_diff(self::USER_ONE, ['agencies:2'])) : self::USER_ONE;
     }
 
-    private function assertProhibited(Response $response): void
+    private function assertProhibited(Response $response, string $pointer = '/data'): void
     {
         self::assertSame(403, $response->getStatusCode(), (string) $response->getContent());
         $error = self::dig($this->decode($response), 'errors', 0);
         self::assertIsArray($error);
         self::assertSame('MEMBERSHIP_CHANGE_PROHIBITED', $error['code'] ?? null);
-        self::assertSame('/data/relationships/companies', self::dig($error, 'source', 'pointer'));
+        self::assertSame($pointer, self::dig($error, 'source', 'pointer'));
     }
 
     private function assertUnchanged(): void
