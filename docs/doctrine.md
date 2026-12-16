@@ -725,6 +725,10 @@ no security declared moves children as before. A listener of your own on the sam
 refuse a move for its own reason: see
 [moving a member between parents](lifecycle-hooks.md#moving-a-member-between-parents).
 
+A child whose own to-one to its parent is declared `cannotReplace()` can't be moved at all.
+The write is a `403` `MEMBER_MOVE_PROHIBITED` before any of those checks: see
+[a member that may not change parent](lifecycle-hooks.md#a-member-that-may-not-change-parent).
+
 The same check runs for a relation written by a `fillUsing()` hook, before the hook. It
 judges the linkage the request sends, not what the hook writes, so a listener can refuse
 a hook that would never actually move the child. A relation declared with a foreign key
