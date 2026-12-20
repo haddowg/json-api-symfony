@@ -7,6 +7,7 @@ namespace haddowg\JsonApiBundle\Tests\Functional\App\Resource;
 use haddowg\JsonApi\Pagination\PagePaginator;
 use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\BelongsToMany;
+use haddowg\JsonApi\Resource\Field\DateTime;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\Integer;
 use haddowg\JsonApi\Resource\Field\Str;
@@ -54,6 +55,14 @@ final class PivotPlaylistResource extends AbstractResource
                 ->storedAs('tracks')
                 ->fields(Integer::make('position')->build())
                 ->withData(),
+            // The same rows again, with a second writable field and a read-only one.
+            BelongsToMany::make('weightedTracks', 'tracks')
+                ->storedAs('tracks')
+                ->fields(
+                    Integer::make('position')->build(),
+                    Integer::make('weight')->build(),
+                    DateTime::make('addedAt')->readOnly()->build(),
+                ),
         ];
     }
 }

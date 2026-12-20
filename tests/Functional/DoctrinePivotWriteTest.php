@@ -114,6 +114,32 @@ final class DoctrinePivotWriteTest extends JsonApiFunctionalTestCase
 
     #[Test]
     #[Group('spec:updating-relationships')]
+    public function addingAMemberAlreadyPresentUpdatesOnlyTheWritablePivotFieldsItSends(): void
+    {
+        $before = $this->byId($this->fetchDocument('/playlists/1/tracks?sort=position'));
+        self::assertSame(1, $this->pivotField($before['1'] ?? [], 'position'));
+        self::assertSame(100, $this->pivotField($before['1'] ?? [], 'weight'));
+        self::assertSame('2024-01-01T00:00:00+00:00', $this->pivotField($before['1'] ?? [], 'addedAt'));
+
+        $response = $this->handle(
+            self::BASE_URI . '/playlists/1/relationships/tracks',
+            'POST',
+            ['data' => [['type' => 'tracks', 'id' => '1', 'meta' => ['pivot' => ['weight' => 50, 'addedAt' => '1999-12-31T00:00:00+00:00']]]]],
+        );
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+
+        // Intro keeps the position it didn't send and its read-only addedAt, and Outro's
+        // row is untouched.
+        $after = $this->byId($this->fetchDocument('/playlists/1/tracks?sort=position'));
+        self::assertSame(['1', '2', '3'], \array_map(strval(...), \array_keys($after)));
+        self::assertSame(1, $this->pivotField($after['1'] ?? [], 'position'));
+        self::assertSame(50, $this->pivotField($after['1'] ?? [], 'weight'));
+        self::assertSame('2024-01-01T00:00:00+00:00', $this->pivotField($after['1'] ?? [], 'addedAt'));
+        self::assertSame($before['2'] ?? null, $after['2'] ?? null);
+    }
+
+    #[Test]
+    #[Group('spec:updating-relationships')]
     public function aPivotValueViolatingAConstraintIs422WithNoWrite(): void
     {
         // position 0 violates min(1): a 422 pointed at the linkage meta, and no write

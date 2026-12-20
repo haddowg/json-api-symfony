@@ -701,12 +701,12 @@ Every documentable element has a **generated default description**, and every on
 them is **overridable** declaratively (never by reaching into the document with a
 decorator). There are three override surfaces:
 
-- a **type's resource-object schema** — `#[AsJsonApiResource(description: …)]`, or the
+- a **type's resource-object schema**: `#[AsJsonApiResource(description: …)]`, or the
   resource's `getDescription(): ?string` method hook;
-- a **CRUD operation** (collection / fetch-one / create / update / delete) —
+- a **CRUD operation** (collection / fetch-one / create / update / delete):
   `#[AsJsonApiResource(operationDescriptions: […])]` keyed by the `Operation` case name,
   or the resource's `describeOperation(OperationType $op): ?string` method hook;
-- a **relationship** — `->describedAs(…)` on the relation field describes it for a
+- a **relationship**: `->describedAs(…)` on the relation field describes it for a
   reader, and `->describedAsOnWrite(…)` adds a text for a client writing it (see
   [Describing a relation for its writers](#describing-a-relation-for-its-writers)).
 
