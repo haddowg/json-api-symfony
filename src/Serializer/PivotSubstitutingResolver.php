@@ -6,6 +6,7 @@ namespace haddowg\JsonApiBundle\Serializer;
 
 use haddowg\JsonApi\Exception\NoResourceRegistered;
 use haddowg\JsonApi\Resource\AbstractResource;
+use haddowg\JsonApi\Resource\DeclaresFetchOneTypesInterface;
 use haddowg\JsonApi\Resource\DeclaresRelatedOnlyTypesInterface;
 use haddowg\JsonApi\Resource\DeclaresSingletonTypesInterface;
 use haddowg\JsonApi\Resource\ProvidesOutputTimezoneInterface;
@@ -46,7 +47,7 @@ use haddowg\JsonApi\Serializer\SerializerInterface;
  * builds renders in the server's zone, is withheld from a caller the relation's read
  * expression refuses, and a resource it resolves keeps its server's write rules and links.
  */
-final class PivotSubstitutingResolver implements SerializerResolverInterface, ProvidesResourcesInterface, ProvidesOutputTimezoneInterface, ProvidesRelationAuthorizerInterface, ProvidesStorageCastInterface, RejectsReadOnlyAttributesInterface, RejectsReadOnlyRelationshipsInterface, DeclaresRelatedOnlyTypesInterface, DeclaresSingletonTypesInterface
+final class PivotSubstitutingResolver implements SerializerResolverInterface, ProvidesResourcesInterface, ProvidesOutputTimezoneInterface, ProvidesRelationAuthorizerInterface, ProvidesStorageCastInterface, RejectsReadOnlyAttributesInterface, RejectsReadOnlyRelationshipsInterface, DeclaresRelatedOnlyTypesInterface, DeclaresFetchOneTypesInterface, DeclaresSingletonTypesInterface
 {
     /**
      * @param array<string, SerializerInterface> $substitutes the serializers of further types to substitute, keyed by type
@@ -135,6 +136,11 @@ final class PivotSubstitutingResolver implements SerializerResolverInterface, Pr
     public function isRelatedOnly(string $type): bool
     {
         return $this->inner instanceof DeclaresRelatedOnlyTypesInterface && $this->inner->isRelatedOnly($type);
+    }
+
+    public function servesFetchOne(string $type): bool
+    {
+        return !$this->inner instanceof DeclaresFetchOneTypesInterface || $this->inner->servesFetchOne($type);
     }
 
     public function isSingleton(string $type): bool

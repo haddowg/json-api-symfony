@@ -14,17 +14,26 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 final class ClInMemoryTestKernel extends ClDoctrineTestKernel
 {
-    public static function provider(string $type): InMemoryDataProvider
+    /**
+     * @param array<string, object> $items
+     */
+    public static function provider(string $type, array $items = []): InMemoryDataProvider
     {
-        return new InMemoryDataProvider($type, [], static fn(object $item): string => $item instanceof ClNote || $item instanceof ClSignal || $item instanceof ClBeacon ? $item->id : '');
+        return new InMemoryDataProvider($type, $items, static fn(object $item): string => $item instanceof ClNote || $item instanceof ClSignal || $item instanceof ClBeacon || $item instanceof ClLog ? $item->id : '');
     }
 
     public static function persister(string $type, InMemoryDataProvider $provider): InMemoryDataPersister
     {
-        return new InMemoryDataPersister($type, $provider->store(), static fn(): object => match ($type) {
-            'cl-notes' => new ClNote(),
-            'cl-signals' => new ClSignal(),
-            default => new ClBeacon(),
+        return new InMemoryDataPersister($type, $provider->store(), static function () use ($type): object {
+            if ($type === 'cl-notes') {
+                $note = new ClNote();
+                // The in-memory store reads a to-many as a plain list.
+                $note->logs = [];
+
+                return $note;
+            }
+
+            return $type === 'cl-signals' ? new ClSignal() : new ClBeacon();
         });
     }
 
@@ -43,16 +52,21 @@ final class ClInMemoryTestKernel extends ClDoctrineTestKernel
         $services->set(ClNoteResource::class);
         $services->set(InMemoryClSignalResource::class);
         $services->set(ClBeaconResource::class);
+        $services->set(InMemoryClLogResource::class);
+        $services->set('test.cl_fixtures', ClFixtures::class);
 
-        foreach (['cl-notes', 'cl-signals', 'cl-beacons'] as $type) {
-            $services->set('test.' . $type . '_provider', InMemoryDataProvider::class)
-                ->factory([self::class, 'provider'])
-                ->args([$type])
+        foreach (['cl-notes' => 'notes', 'cl-signals' => null, 'cl-beacons' => null, 'cl-logs' => 'logs'] as $type => $seed) {
+            $provider = $services->set('test.' . $type . '_provider', InMemoryDataProvider::class)
                 ->tag(JsonApiBundle::DATA_PROVIDER_TAG);
-            $services->set('test.' . $type . '_persister', InMemoryDataPersister::class)
-                ->factory([self::class, 'persister'])
-                ->args([$type, service('test.' . $type . '_provider')])
-                ->tag(JsonApiBundle::DATA_PERSISTER_TAG);
+            $seed !== null
+                ? $provider->factory([service('test.cl_fixtures'), $seed])
+                : $provider->factory([self::class, 'provider'])->args([$type]);
+            if ($type !== 'cl-logs') {
+                $services->set('test.' . $type . '_persister', InMemoryDataPersister::class)
+                    ->factory([self::class, 'persister'])
+                    ->args([$type, service('test.' . $type . '_provider')])
+                    ->tag(JsonApiBundle::DATA_PERSISTER_TAG);
+            }
         }
     }
 }

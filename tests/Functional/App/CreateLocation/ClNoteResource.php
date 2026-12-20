@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\Tests\Functional\App\CreateLocation;
 
 use haddowg\JsonApi\Resource\AbstractResource;
+use haddowg\JsonApi\Resource\Field\HasMany;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\Str;
 
@@ -20,6 +21,7 @@ class ClNoteResource extends AbstractResource
         return [
             Id::make()->allowClientId(),
             Str::make('name'),
+            HasMany::make('logs', 'cl-logs')->readOnly(),
         ];
     }
 }

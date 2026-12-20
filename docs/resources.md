@@ -195,6 +195,10 @@ becomes a route, the per-capability defaults — is owned by [routing](routing.m
 and [capability-composition](capability-composition.md); the attribute here is just
 where you declare it.
 
+A list without `FetchOne` leaves `/{type}/{id}` unserved, so nothing points a client
+there: the type's resources render no [`self` link](#self-links-by-convention) and a
+create answers `201` with no `Location` header.
+
 #### `readOnly`: the suppress-every-write shorthand
 
 The most common trim is "reads only, no writes". `operations` can spell that out, but
@@ -685,8 +689,11 @@ Two spec-recommended `self` links render by convention with no configuration:
   not-yet-persisted echo) or when a hand-written `getLinks()` already supplies a
   `self` (which wins). Opt a resource out by overriding `emitsSelfLink(): bool` to
   return `false` — that resource then has no `data.links.self`, while the top-level
-  document self is unaffected. The OpenAPI document
-  [describes the type without one](openapi.md#links-and-describedby).
+  document self is unaffected. A type whose
+  [operations](#the-operation-allow-list) leave out `FetchOne` renders none either,
+  wherever its resources appear, since nothing is served at that URL. Its relationship
+  links and a `self` from `getLinks()` still render. The OpenAPI document
+  [describes either type without one](openapi.md#links-and-describedby).
 - **Top-level document self** — every data/resource document (single, collection,
   related, relationship, meta — but **not** error documents) carries
   `links.self` = the request URI. On a paginated collection the page's own self

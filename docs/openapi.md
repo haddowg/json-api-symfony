@@ -318,7 +318,8 @@ listed there by its name. So is an action the resource links with an
 `describedAs()` when it sets one.
 
 A type whose resources carry no `self` link can't extend `ResourceLinks`, which lists
-`self`. That is a [related-only](resources.md#relatedonly-a-type-with-no-endpoints-of-its-own)
+`self`. That is a type whose [operations](resources.md#the-operation-allow-list) leave out
+fetch-one, a [related-only](resources.md#relatedonly-a-type-with-no-endpoints-of-its-own)
 type, or one whose resource or serializer returns `false` from
 [`emitsSelfLink()`](resources.md#self-links-by-convention). Its `<Type>ResourceLinks` is
 an object of its own, holding its named links and the same open `additionalProperties`,
@@ -333,12 +334,12 @@ and it gets one even with no named link:
 ```
 
 The operation examples that show one of its resource objects, such as its create response
-or another type's related documents, show no `self` either. Opting out drops only the
-resource `self`, as it does in a response: the type keeps its paths, its relationship
-links and the top-level document `self`. The document says a type has no `self` only when
-it opts out or is related-only, never because it serves no fetch-one route, since such a
-type still renders its `self`. A document with a type that opts out and isn't related-only
-declares a higher `info.x-generator.contract`, which core's
+or another type's related documents, show no `self` either. Only the resource `self` is
+dropped, as in a response: the type keeps its paths, its relationship links and the
+top-level document `self`. The document reads a missing fetch-one from the type's
+operations and an opt-out from `emitsSelfLink()`, so neither needs declaring twice. A
+document with such a type that has paths of its own declares a higher
+`info.x-generator.contract`, which core's
 [OpenAPI page](https://github.com/haddowg/json-api/blob/main/docs/openapi.md#the-generator-contract-x-generator)
 explains.
 

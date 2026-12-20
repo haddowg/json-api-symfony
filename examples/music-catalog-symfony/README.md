@@ -225,6 +225,10 @@ document `links.self` is **unaffected** — the opt-out is resource-scoped, not
 document-scoped. (A hand-written `getLinks()` self still wins over the convention.)
 `tests/SelfLinkTest.php` proves both links and the opt-out end to end.
 
+A type that serves no fetch-one route renders no `data.links.self` either, with nothing
+to declare. Every type in this catalogue that has paths of its own serves one, so only
+`devices` and the related-only `reissues` render none.
+
 The OpenAPI document describes `devices` the same way. Its resource objects reference a
 `DevicesResourceLinks` component that lists no `self`, and the generated examples of a
 device show none (`tests/OpenApiDocsTest.php`).

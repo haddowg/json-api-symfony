@@ -18,8 +18,8 @@ use Symfony\Component\HttpKernel\Kernel;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 
 /**
- * Serves `cl-notes`, the create-only `cl-signals` and the self-link-less `cl-beacons`
- * over Doctrine.
+ * Serves `cl-notes`, the create-only `cl-signals`, the collection-only `cl-logs` and the
+ * self-link-less `cl-beacons` over Doctrine, with Atomic Operations enabled.
  */
 class ClDoctrineTestKernel extends Kernel
 {
@@ -78,6 +78,7 @@ class ClDoctrineTestKernel extends Kernel
         $container->extension('json_api', [
             'base_uri' => 'https://example.test',
             'version' => '1.1',
+            'atomic_operations' => ['enabled' => true],
         ]);
 
         $services = $container->services();
@@ -113,6 +114,7 @@ class ClDoctrineTestKernel extends Kernel
         $services->set(DoctrineClNoteResource::class);
         $services->set(DoctrineClSignalResource::class);
         $services->set(DoctrineClBeaconResource::class);
+        $services->set(DoctrineClLogResource::class);
     }
 
     protected function configureRoutes(RoutingConfigurator $routes): void

@@ -126,6 +126,7 @@ final class ServerFactory
      * @param array<string, class-string<\haddowg\JsonApi\Hydrator\HydratorInterface>>            $standaloneHydrators   standalone hydrator per type, no resource, this server only
      * @param list<class-string<ProfileInterface>>                                                $profiles              the JSON:API profiles this server registers, in registration order (docs/configuration.md); default {@see self::DEFAULT_PROFILES}
      * @param list<string>                                                                        $relatedOnlyTypes      the types this server serves only as related, included or action input types
+     * @param list<string>                                                                        $typesWithoutFetchOne  the types whose operations leave out fetch-one on this server
      */
     public function __construct(
         private readonly ResourceLocator $resources,
@@ -172,6 +173,7 @@ final class ServerFactory
         // an application without Doctrine.
         private readonly ?StorageCastInterface $storageCast = null,
         private readonly bool $rejectReadOnlyRelationships = false,
+        private readonly array $typesWithoutFetchOne = [],
     ) {}
 
     /**
@@ -219,6 +221,9 @@ final class ServerFactory
             // Related-only types serve no endpoint of their own, so core renders no
             // link to one on their resources or relationship objects.
             ->withRelatedOnlyTypes(...$this->relatedOnlyTypes)
+            // A resource's `self` names its fetch-one route, so core renders none for a
+            // type that serves no such route.
+            ->withoutFetchOne(...$this->typesWithoutFetchOne)
             // The server-wide default paginator (the tail of core's `relation →
             // related resource → server default` fallback), resolved per server.
             ->withDefaultPaginator($this->resolveDefaultPaginator())
