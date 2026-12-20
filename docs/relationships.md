@@ -1482,6 +1482,11 @@ POST  /tracks/3/relationships/playlists {"data":[{…}]}                     →
 DELETE /tracks/1/relationships/playlists {"data":[{…}]}                    → 200, removed
 ```
 
+To tell a client something only a write needs to know, declare
+[`describedAsOnWrite()`](openapi.md#describing-a-relation-for-its-writers) on the
+relation. The OpenAPI document shows it on these operations and in the request bodies
+that write the relation.
+
 A whole-resource write threads the same path — a `favorites` create carrying a
 to-one `user` in `data.relationships` writes the FK, and a `tracks` PATCH
 carrying `album` replaces the association.

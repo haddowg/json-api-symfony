@@ -28,7 +28,7 @@ reference-data type sourced from `symfony/intl`.
 | --- | --- | --- |
 | `artists` | `Artist` entity | singular `filter[slug]`, shared full-text `filter[q]` (over `name` + `bio`), computed `trackCount`, includable `hasMany albums` (discography via `?include=albums`) |
 | `albums` | `Album` entity | multi-server (default + `admin`), directional `CompareField` (**merge-before-validate** witness on update), `Map releaseInfo` (JSON column), default-include `artist`, `WhereHas tracks`, shared full-text `filter[q]`, **relation-scoped `filter`/`sort`** on `tracks` |
-| `tracks` | `Track` entity | **serializer override** (`TrackSerializer`), `storedAs` rename, `ArrayList genres`, `like` filter, shared full-text `filter[q]`, plain `belongsToMany playlists` (`cannotReplace`), **pagination menu** on its collection (`MultiPaginator`: page by default, cursor or offset on request) |
+| `tracks` | `Track` entity | **serializer override** (`TrackSerializer`), `storedAs` rename, `ArrayList genres`, `like` filter, shared full-text `filter[q]`, plain `belongsToMany playlists` (`cannotReplace`, described for readers with `describedAs()` and for writers with `describedAsOnWrite()`), **pagination menu** on its collection (`MultiPaginator`: page by default, cursor or offset on request) |
 | `playlists` | `Playlist` entity | **hydrator override** (`PlaylistHydrator`), **UUID id** (`uuid()->generated()`), derived `slug`, **lifecycle hooks** (`beforeCreate` stamp + `beforeDelete` 409 guard), **authorization** (`securityDelete` admin-only + `securityUpdate` owner Voter), **pivot** `belongsToMany orderedTracks` (`PlaylistEntry` association entity: required writable `position` + cross-pivot `weight >= position` + server-owned `addedAt` as `meta.pivot`, set/reordered via linkage `meta`, `?filter`/`?sort`, **merge-before-validate** per member) |
 | `users` | `User` entity | **admin-server-only**, **cursor (keyset) pagination** on its collection (`page[after]`/`page[before]`, keyset on the `id` PK; the catalogue's only cursor-only collection), `UniqueEntity` on `email`, write-only `password`, validation-composition trio, `getAllowedIncludePaths` whitelist (include safeguard C) |
 | `accounts` | `User` entity | **singleton** at `/me` (`$singleton` + `resolveSingletonId()` from the signed-in user), `GET`/`PATCH /me`, `/me/playlists`, scoped to the caller's own row by `OwnAccountExtension` |
@@ -224,6 +224,10 @@ A `GET /devices/{id}` then carries **no** `data.links.self`, while the top-level
 document `links.self` is **unaffected** — the opt-out is resource-scoped, not
 document-scoped. (A hand-written `getLinks()` self still wins over the convention.)
 `tests/SelfLinkTest.php` proves both links and the opt-out end to end.
+
+The OpenAPI document describes `devices` the same way. Its resource objects reference a
+`DevicesResourceLinks` component that lists no `self`, and the generated examples of a
+device show none (`tests/OpenApiDocsTest.php`).
 
 ## Cache and deprecation response headers
 

@@ -22,6 +22,7 @@ use haddowg\JsonApi\Scope\ScopeCatalogInterface;
 use haddowg\JsonApi\Scope\ScopeTable;
 use haddowg\JsonApi\Serializer\DeclaresDocumentMetaInterface;
 use haddowg\JsonApi\Serializer\IncludeControlsInterface;
+use haddowg\JsonApi\Serializer\SelfLinkAwareInterface;
 use haddowg\JsonApi\Server\Server;
 use haddowg\JsonApiBundle\Action\ActionDescriptor;
 use haddowg\JsonApiBundle\Action\ActionRegistry;
@@ -507,9 +508,10 @@ final class MetadataSource
 
         $declaredDeprecation = $this->responseHeaders?->declaredDeprecationFor($type, $serverName);
 
-        // The root safeguards apply through the serializer the server renders the type with.
-        $includeControls = $server->hasSerializerFor($type) ? $server->serializerFor($type) : null;
-        $includeControls = $includeControls instanceof IncludeControlsInterface ? $includeControls : null;
+        // The root safeguards and the self link opt-out apply through the serializer the
+        // server renders the type with.
+        $serializer = $server->hasSerializerFor($type) ? $server->serializerFor($type) : null;
+        $includeControls = $serializer instanceof IncludeControlsInterface ? $serializer : null;
 
         return new TypeMetadata(
             type: $type,
@@ -581,6 +583,7 @@ final class MetadataSource
             documentMeta: self::documentMetaDeclarer($resource ?? ($server->hasSerializerFor($type) ? $server->serializerFor($type) : null)),
             requestMeta: $resource ?? ($server->hasHydratorFor($type) ? $server->hydratorFor($type) : null),
             resourceMeta: $resource ?? ($server->hasSerializerFor($type) ? $server->serializerFor($type) : null),
+            emitsSelfLink: !$serializer instanceof SelfLinkAwareInterface || $serializer->emitsSelfLink(),
         );
     }
 

@@ -4,6 +4,11 @@ declare(strict_types=1);
 
 namespace haddowg\JsonApiBundle\Tests\Functional;
 
+use haddowg\JsonApi\OpenApi\GeneratorContract;
+use haddowg\JsonApiBundle\OpenApi\DocumentFactory;
+use haddowg\JsonApiBundle\Testing\SchemaConformanceTrait;
+use haddowg\JsonApiBundle\Testing\SchemaDocumentKind;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
 
 /**
@@ -15,7 +20,9 @@ use PHPUnit\Framework\Attributes\Test;
  */
 abstract class ComputedPivotConformanceTestCase extends JsonApiFunctionalTestCase
 {
+    use SchemaConformanceTrait;
     private const array ADA = ['role' => 'Reds:Ada', 'badge' => 'ADA'];
+
     private const array LINUS = ['role' => 'Reds:Linus'];
 
     #[Test]
@@ -86,6 +93,43 @@ abstract class ComputedPivotConformanceTestCase extends JsonApiFunctionalTestCas
 
         self::assertSame(201, $response->getStatusCode(), (string) $response->getContent());
         self::assertSame(['2' => ['role' => 'Blues:Grace', 'badge' => 'GRACE']], $this->pivots($this->get('/cp-crews/9/members')));
+    }
+
+    #[Test]
+    #[Group('spec:openapi')]
+    public function aTypeThatRendersNoSelfLinkIsDescribedWithoutOne(): void
+    {
+        $response = $this->handle('/crew-members/1');
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        $data = $this->decode($response)['data'] ?? null;
+        self::assertIsArray($data);
+        self::assertArrayNotHasKey('self', (array) ($data['links'] ?? []));
+        $this->assertResponseMatchesGeneratedSchema($response, 'cp-members', SchemaDocumentKind::Single);
+
+        $factory = static::getContainer()->get(DocumentFactory::class);
+        self::assertInstanceOf(DocumentFactory::class, $factory);
+        $document = $factory->forServer()->toArray();
+
+        $links = self::dig($document, 'components', 'schemas', 'CpMembersResourceLinks');
+        self::assertIsArray($links);
+        self::assertArrayNotHasKey('allOf', $links);
+        self::assertArrayNotHasKey('self', (array) ($links['properties'] ?? []));
+        self::assertSame(['$ref' => '#/components/schemas/CpMembersResourceLinks'], self::dig($document, 'components', 'schemas', 'CpMembersResource', 'properties', 'links'));
+        // A crew renders its self link, so it keeps the shared component.
+        self::assertSame(['$ref' => '#/components/schemas/ResourceLinks'], self::dig($document, 'components', 'schemas', 'CpCrewsResource', 'properties', 'links'));
+
+        self::assertGreaterThanOrEqual(GeneratorContract::SELF_LINK_OPT_OUT, self::dig($document, 'info', 'x-generator', 'contract'));
+    }
+
+    private static function dig(mixed $value, string ...$keys): mixed
+    {
+        foreach ($keys as $key) {
+            self::assertIsArray($value);
+            self::assertArrayHasKey($key, $value);
+            $value = $value[$key];
+        }
+
+        return $value;
     }
 
     /**

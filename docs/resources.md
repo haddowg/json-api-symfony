@@ -685,7 +685,8 @@ Two spec-recommended `self` links render by convention with no configuration:
   not-yet-persisted echo) or when a hand-written `getLinks()` already supplies a
   `self` (which wins). Opt a resource out by overriding `emitsSelfLink(): bool` to
   return `false` — that resource then has no `data.links.self`, while the top-level
-  document self is unaffected.
+  document self is unaffected. The OpenAPI document
+  [describes the type without one](openapi.md#links-and-describedby).
 - **Top-level document self** — every data/resource document (single, collection,
   related, relationship, meta — but **not** error documents) carries
   `links.self` = the request URI. On a paginated collection the page's own self

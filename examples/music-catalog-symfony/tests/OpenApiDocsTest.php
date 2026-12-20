@@ -509,6 +509,75 @@ final class OpenApiDocsTest extends MusicCatalogKernelTestCase
     }
 
     #[Test]
+    public function aRelationsWriteDescriptionFollowsTheGeneratedSentenceOfItsWrites(): void
+    {
+        // `tracks.playlists` declares one description for readers and another for writers.
+        foreach (['/docs.json', '/admin/docs.json'] as $url) {
+            $document = $this->decode($this->handle($url));
+            $relationship = $this->nested($document, 'paths', '/tracks/{id}/relationships/playlists');
+
+            self::assertSame('The playlists this track is on.', $this->nested($relationship, 'get')['description'] ?? null, $url);
+            self::assertSame(
+                'Adds the supplied members to the `playlists` relationship of a track. A track is on a playlist at most once.',
+                $this->nested($relationship, 'post')['description'] ?? null,
+                $url,
+            );
+            self::assertSame(
+                'Removes the supplied members from the `playlists` relationship of a track. A track is on a playlist at most once.',
+                $this->nested($relationship, 'delete')['description'] ?? null,
+                $url,
+            );
+            // `cannotReplace()` leaves no PATCH to describe.
+            self::assertArrayNotHasKey('patch', $relationship, $url);
+
+            self::assertSame(
+                'A track is on a playlist at most once.',
+                $this->nested($document, 'components', 'schemas', 'TracksCreateRequest', 'properties', 'data', 'properties', 'relationships', 'properties', 'playlists')['description'] ?? null,
+                $url,
+            );
+            $description = $this->nested($document, 'components', 'schemas', 'TracksPlaylistsRelationship')['description'] ?? null;
+            self::assertIsString($description, $url);
+            self::assertStringStartsWith('The playlists this track is on. ', $description, $url);
+        }
+    }
+
+    #[Test]
+    public function aTypeThatRendersNoSelfLinkIsDescribedWithoutOne(): void
+    {
+        $document = $this->decode($this->handle('/docs.json'));
+        $mediaType = 'application/vnd.api+json';
+
+        // `devices` opts out of its resource `self` link, so it can't share `ResourceLinks`.
+        $links = $this->nested($document, 'components', 'schemas', 'DevicesResourceLinks');
+        self::assertArrayNotHasKey('allOf', $links);
+        self::assertArrayNotHasKey('properties', $links);
+        self::assertSame(
+            ['$ref' => '#/components/schemas/DevicesResourceLinks'],
+            $this->nested($document, 'components', 'schemas', 'DevicesResource', 'properties', 'links'),
+        );
+        self::assertArrayNotHasKey(
+            'links',
+            $this->nested($document, 'paths', '/devices/{id}', 'get', 'responses', '200', 'content', $mediaType, 'example', 'data'),
+        );
+        self::assertArrayNotHasKey(
+            'links',
+            $this->nested($document, 'paths', '/devices', 'post', 'responses', '201', 'content', $mediaType, 'example', 'data'),
+        );
+
+        // A type that renders it keeps the shared component.
+        self::assertSame(
+            ['$ref' => '#/components/schemas/ResourceLinks'],
+            $this->nested($document, 'components', 'schemas', 'GenresResource', 'properties', 'links'),
+        );
+
+        // A served device matches the schema that describes it.
+        $created = $this->handle('/devices', 'POST', ['data' => ['type' => 'devices', 'attributes' => ['label' => 'Patio speaker']]]);
+        self::assertSame(201, $created->getStatusCode(), (string) $created->getContent());
+        self::assertArrayNotHasKey('links', $this->nested($this->decode($created), 'data'));
+        $this->assertResponseMatchesGeneratedSchema($created, 'devices', SchemaDocumentKind::Single);
+    }
+
+    #[Test]
     public function everyFieldTheDocumentsNeedDeclaresAnExample(): void
     {
         $factory = static::getContainer()->get(DocumentFactory::class);

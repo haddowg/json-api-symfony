@@ -317,9 +317,34 @@ listed there by its name. So is an action the resource links with an
 [`ActionLink`](actions.md#showing-an-action-link-only-in-some-states), described by its
 `describedAs()` when it sets one.
 
+A type whose resources carry no `self` link can't extend `ResourceLinks`, which lists
+`self`. That is a [related-only](resources.md#relatedonly-a-type-with-no-endpoints-of-its-own)
+type, or one whose resource or serializer returns `false` from
+[`emitsSelfLink()`](resources.md#self-links-by-convention). Its `<Type>ResourceLinks` is
+an object of its own, holding its named links and the same open `additionalProperties`,
+and it gets one even with no named link:
+
+```json
+"DevicesResourceLinks": {
+  "type": "object",
+  "description": "The `links` of a resource object of type `devices`. Its resource objects carry no `self` link.",
+  "additionalProperties": { "$ref": "#/components/schemas/LinkObject" }
+}
+```
+
+The operation examples that show one of its resource objects, such as its create response
+or another type's related documents, show no `self` either. Opting out drops only the
+resource `self`, as it does in a response: the type keeps its paths, its relationship
+links and the top-level document `self`. The document says a type has no `self` only when
+it opts out or is related-only, never because it serves no fetch-one route, since such a
+type still renders its `self`. A document with a type that opts out and isn't related-only
+declares a higher `info.x-generator.contract`, which core's
+[OpenAPI page](https://github.com/haddowg/json-api/blob/main/docs/openapi.md#the-generator-contract-x-generator)
+explains.
+
 A resource's [declared links](resources.md#declared-links) are named, optional properties
-of that second `allOf` entry. A bare link takes the open `LinkObject` schema; a link
-object gets its own schema with `href`, each static member as a `const`, and a `meta`
+of the second `allOf` entry of a `<Type>ResourceLinks` that extends `ResourceLinks`. A
+bare link takes the open `LinkObject` schema; a link object gets its own schema with `href`, each static member as a `const`, and a `meta`
 object built from the declared members the way attributes are. The operation examples
 carry each link, built from its `example()` and its meta members' examples, and a missing
 one is reported like a missing attribute example, as `links.<name>` or
@@ -681,8 +706,9 @@ decorator). There are three override surfaces:
 - a **CRUD operation** (collection / fetch-one / create / update / delete) —
   `#[AsJsonApiResource(operationDescriptions: […])]` keyed by the `Operation` case name,
   or the resource's `describeOperation(OperationType $op): ?string` method hook;
-- a **relationship**'s related + relationship operations — `->describedAs(…)` on the
-  relation field (the one description applies to every endpoint of that relationship).
+- a **relationship** — `->describedAs(…)` on the relation field describes it for a
+  reader, and `->describedAsOnWrite(…)` adds a text for a client writing it (see
+  [Describing a relation for its writers](#describing-a-relation-for-its-writers)).
 
 ```php
 use haddowg\JsonApi\OpenApi\Metadata\OperationType;
@@ -726,6 +752,46 @@ Precedence is **method hook → attribute → generated default**: when a resour
 both, the method hook wins (it is the more specific, runtime surface). Returning `null`
 (the method default) or omitting the attribute key leaves the generated default in place.
 An unknown `operationDescriptions` key fails the build with a clear error.
+
+#### Describing a relation for its writers
+
+`describedAs()` says what a relation is. `describedAsOnWrite()` adds a second text for a
+client writing it, for what a reader doesn't need to know: what a write does, who may send
+it, what it sets off.
+
+```php
+BelongsToMany::make('playlists', 'playlists')
+    ->cannotReplace()
+    ->describedAs('The playlists this track is on.')
+    ->describedAsOnWrite('A track is on a playlist at most once.'),
+```
+
+The write text is the `describedAsOnWrite()` text, or the `describedAs()` text when the
+relation declares none. The document shows it wherever the relation is written:
+
+| Where | Shows |
+| --- | --- |
+| The relation's property under `relationships` in a create or update request, and in an atomic `add` or `update` | the write text, as that property's `description` |
+| `<Type><Rel>WriteRelationship` and `<Type><Rel>RelationshipRequest`, the components only writes use | the write text |
+| The relationship `PATCH`, `POST` and `DELETE` operations | the generated sentence, then the write text |
+| `<Type><Rel>Relationship`, the resource schema, and the related and relationship `GET` operations | the `describedAs()` text |
+
+A relationship write always starts with the sentence the document generates for it, so
+the operation says whether it replaces, adds or removes whatever you wrote:
+
+```yaml
+/tracks/{id}/relationships/playlists:
+  post:
+    description: >-
+      Adds the supplied members to the `playlists` relationship of a track. A track is on a
+      playlist at most once.
+```
+
+Neither text changes a response. A relation with neither gets the generated sentence
+alone on its writes and no description on its request property. The bundle reads the
+write text off any relation implementing core's `WriteDescribedRelationInterface`, which
+every relation built with core's builders does, whether a resource declares it or an
+`#[AsJsonApiRelations]` provider does.
 
 The generated summaries and descriptions name one resource with the singular of its type
 name and the right article, so `agencies` reads "Fetch an agency" and `export-jobs`
@@ -989,9 +1055,30 @@ leaves out the tool for an operation carrying `x-mcp: false`. An `x-mcp` object 
 `name`, `title` or `description` keeps the tool and overrides those fields instead. It
 applies to every operation that becomes a tool: the CRUD operations, custom actions, the
 related reads, and the relationship read of a relation with no related endpoint, which
-becomes a `<type>_<relation>_linkage` tool keyed `fetchRelationship.<relation>`. Relationship
-writes, and the relationship read of a relation that has a related endpoint, never become
-tools, so `x-mcp` on them is ignored.
+becomes a `<type>_<relation>_linkage` tool keyed `fetchRelationship.<relation>`. The
+relationship read of a relation that has a related endpoint never becomes a tool, so
+`x-mcp` on it is ignored.
+
+A to-many relation's `addRelationship.<relation>` and `removeRelationship.<relation>`
+become `<type>_<relation>_add` and `<type>_<relation>_remove` tools when the type's update
+request leaves the relation out, because the update tool then can't change its members.
+The music catalog's `tracks.playlists` is one: `cannotReplace()` keeps it out of the
+update, so an MCP server gets `tracks_playlists_add` and `tracks_playlists_remove`. For a relation the
+update does write, the two become tools only when the operation declares an `x-mcp` of
+`true` or an object:
+
+```php
+#[AsJsonApiResource(
+    operationExtensions: [
+        'addRelationship.tracks' => ['x-mcp' => true],
+        'removeRelationship.tracks' => ['x-mcp' => ['description' => 'Take tracks off a playlist.']],
+    ],
+)]
+final class PlaylistResource extends AbstractResource { /* … */ }
+```
+
+`x-mcp: false` leaves either tool out, as it does for any other operation.
+`updateRelationship.<relation>` never becomes a tool, so `x-mcp` on it is ignored.
 
 The relationship read of a [`queriedBy()`](relationships.md#members-a-closure-queries-with-queriedby)
 relation, and its related read when it has one, carry `x-mcp: {"parentLinkage": false}`, which

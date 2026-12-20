@@ -18,6 +18,7 @@ use haddowg\JsonApi\OpenApi\Metadata\DeclaresQueriedMembers;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresRelationDefaultSort;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresRelationExampleId;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresRelationUriFieldName;
+use haddowg\JsonApi\OpenApi\Metadata\DeclaresRelationWriteDescription;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresWriteOnlyRelation;
 use haddowg\JsonApi\OpenApi\Metadata\RelationMetadataInterface;
 use haddowg\JsonApi\OpenApi\Schema;
@@ -29,6 +30,7 @@ use haddowg\JsonApi\Resource\Field\DropsFilterDefaultsInterface;
 use haddowg\JsonApi\Resource\Field\ExemplifiedRelationInterface;
 use haddowg\JsonApi\Resource\Field\GuardsMembershipInterface;
 use haddowg\JsonApi\Resource\Field\RelationInterface;
+use haddowg\JsonApi\Resource\Field\WriteDescribedRelationInterface;
 use haddowg\JsonApi\Resource\Sort\SortMatcher;
 use haddowg\JsonApiBundle\DataProvider\PivotFields;
 use haddowg\JsonApiBundle\DataProvider\Polymorphism;
@@ -55,7 +57,7 @@ use haddowg\JsonApiBundle\DataProvider\RelationCriteriaFactory;
  * names is resolved by the {@see MetadataSource} from the owning type's persister and
  * the related types' providers.
  */
-final readonly class RelationMetadata implements RelationMetadataInterface, DeclaresWriteOnlyRelation, DeclaresDeprecatedRelation, DeclaresRelationUriFieldName, DeclaresAlwaysCounted, DeclaresRelationExampleId, DeclaresPolymorphicRelation, DeclaresIdentifiedMembers, DeclaresQueriedMembers, DeclaresIdentifierMeta, DeclaresRelationDefaultSort, DeclaresFixedMembership, DeclaresDroppedFilterDefaults, DeclaresDetachmentRefusal, DeclaresLinkageResolution, DeclaresMemberMoveRefusal, \haddowg\JsonApi\OpenApi\Metadata\DeclaresOpenRelationMeta
+final readonly class RelationMetadata implements RelationMetadataInterface, DeclaresWriteOnlyRelation, DeclaresDeprecatedRelation, DeclaresRelationUriFieldName, DeclaresAlwaysCounted, DeclaresRelationExampleId, DeclaresPolymorphicRelation, DeclaresIdentifiedMembers, DeclaresQueriedMembers, DeclaresIdentifierMeta, DeclaresRelationDefaultSort, DeclaresFixedMembership, DeclaresDroppedFilterDefaults, DeclaresDetachmentRefusal, DeclaresLinkageResolution, DeclaresMemberMoveRefusal, \haddowg\JsonApi\OpenApi\Metadata\DeclaresOpenRelationMeta, DeclaresRelationWriteDescription
 {
     /**
      * @param list<string> $relatedIncludablePaths the related type's includable paths (resolved by the source)
@@ -142,6 +144,11 @@ final readonly class RelationMetadata implements RelationMetadataInterface, Decl
     public function description(): ?string
     {
         return $this->relation->getDescription();
+    }
+
+    public function writeDescription(): ?string
+    {
+        return $this->relation instanceof WriteDescribedRelationInterface ? $this->relation->getWriteDescription() : null;
     }
 
     /**
