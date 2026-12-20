@@ -189,8 +189,8 @@ use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
  * Writes share one shape — resolve the persister, drive core's per-type hydrator
  * ({@see Server::hydratorFor()}), commit, render:
  *  - {@see CreateResourceOperation} hydrates a fresh {@see DataPersisterInterface::instantiate()}
- *    instance from the request body and persists it, rendering `201` with a
- *    `Location` header;
+ *    instance from the request body and persists it, rendering `201`, with a
+ *    `Location` header when the type serves fetch-one;
  *  - {@see UpdateResourceOperation} loads the target through the read provider
  *    (a `404` when absent), hydrates the body onto it, and persists it (`200`);
  *  - {@see DeleteResourceOperation} loads the target (a `404` when absent),
@@ -2833,20 +2833,17 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         // Pivot relations render their meta.pivot as a fetch renders them.
         $serializer = $this->withPivotLinkage($server, $type, [$entity], $serializer, $request);
 
-        // The Location uses the resource's URI segment (its uriType), so it matches
-        // the route the client will GET (docs/routing.md); a bare pair has no resource, so
-        // it falls back to the type.
-        $uriType = $this->types->resourceFor($server, $type)?->uriType() ?? $type;
+        $response = DataResponse::fromResource($entity, $serializer)->withStatus(201);
 
-        // The Location prefix is resolved from the request the SAME way the body's
-        // links are (an empty base_uri yields the request-host-absolute origin, a
-        // configured base is used verbatim), so the Location and the created
-        // resource's own `links.self` stay equal under either base (core docs/links-and-meta.md).
-        $baseUri = \haddowg\JsonApi\Server\RequestBaseUri::resolve($server->baseUri(), $request->getUri());
-
-        $response = DataResponse::fromResource($entity, $serializer)
-            ->withStatus(201)
-            ->withHeader('Location', $baseUri . '/' . $uriType . '/' . $serializer->getId($entity));
+        // A Location names `/{uriType}/{id}`, so it is sent only when the type serves that
+        // URL: a type with no fetch-one route, or a singleton, has nothing there.
+        if ($this->exposes($type, Operation::FetchOne, $request) && !$this->isSingleton($type, $request)) {
+            // A bare pair has no resource, so its segment is the type.
+            $uriType = $this->types->resourceFor($server, $type)?->uriType() ?? $type;
+            // The same base the body's links use.
+            $baseUri = \haddowg\JsonApi\Server\RequestBaseUri::resolve($server->baseUri(), $request->getUri());
+            $response = $response->withHeader('Location', $baseUri . '/' . $uriType . '/' . $serializer->getId($entity));
+        }
 
         // After-create then after-save hooks (post-commit) may replace the 201;
         // after-save fires last, so it has the final word. Under an active Atomic
@@ -4352,6 +4349,15 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         $descriptor = $this->descriptors->forType($this->serverName($request), $type);
 
         return $descriptor !== null && \in_array($operation->value, $descriptor['operations'], true);
+    }
+
+    /**
+     * Whether `$type` is a singleton on the request's server, served at `/{uriType}`
+     * with no id.
+     */
+    private function isSingleton(string $type, JsonApiRequestInterface $request): bool
+    {
+        return ($this->descriptors?->forType($this->serverName($request), $type)['singleton'] ?? false) === true;
     }
 
     /**

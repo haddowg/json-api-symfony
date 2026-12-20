@@ -229,11 +229,13 @@ type stays the type:
 | The rendered `data.type` member | the JSON:API `type` |
 | The create `Location` header + convention self/related links | `uriType` |
 
-The `Location` header on a `201` is built from the segment:
-`$server->baseUri() . '/' . $uriType . '/' . $serializer->getId($entity)` (see
+The `Location` header on a `201` is built from the segment, as
+`{base}/{uriType}/{id}` (see
 [`CrudOperationHandler`](../src/Operation/CrudOperationHandler.php)), resolving
 `uriType` via the resource and **falling back to the type** for a bare
-serializer/hydrator pair that declares no resource. See [routing](routing.md) for the
+serializer/hydrator pair that declares no resource. A create sends it only when the type
+[serves fetch-one](data-layer.md), so the header never names a URL the server doesn't
+serve. See [routing](routing.md) for the
 full generated route set.
 
 > **Docs-only:** the music-catalog example app overrides no `uriType` (core's example

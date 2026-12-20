@@ -250,17 +250,48 @@ class JsonApiBrowser extends KernelBrowser
     }
 
     /**
-     * Asserts a `201 Created`: the status, the JSON:API content type, and a
-     * `Location` header (#11c).
+     * Asserts a `201 Created`: the status, the JSON:API content type, and a `Location`
+     * header. The header is not required after a create of a type that serves no
+     * fetch-one route, which sends none.
      */
     public function assertCreated(): self
     {
         $document = $this->getDocument();
         $document->assertStatus(Response::HTTP_CREATED);
         $document->assertContentType();
-        $document->assertHeader('Location');
+        if ($this->createdResourceIsServed()) {
+            $document->assertHeader('Location');
+        }
 
         return $this;
+    }
+
+    /**
+     * False only when the last request was a create of a type whose `/{uriType}/{id}` the
+     * router doesn't serve. Any other request, a custom action included, answers true.
+     */
+    private function createdResourceIsServed(): bool
+    {
+        $attributes = $this->getRequest()->attributes;
+        $type = $attributes->get(TargetResolver::TYPE_ATTRIBUTE);
+        $router = $this->getContainer()->get('router');
+        if (!\is_string($type) || $attributes->has(JsonApiRouteLoader::ACTION_ATTRIBUTE) || !$router instanceof RouterInterface) {
+            return true;
+        }
+
+        $serverName = $attributes->get('_jsonapi_server');
+        foreach ($router->getRouteCollection() as $route) {
+            if ($route->getDefault('_jsonapi_server') === $serverName
+                && $route->getDefault(TargetResolver::TYPE_ATTRIBUTE) === $type
+                && !$route->hasDefault(JsonApiRouteLoader::ACTION_ATTRIBUTE)
+                && $route->getDefault(TargetResolver::SINGLETON_ATTRIBUTE) !== true
+                && $route->getMethods() === ['GET']
+                && \str_ends_with($route->getPath(), '/{' . TargetResolver::ID_ATTRIBUTE . '}')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

@@ -405,7 +405,7 @@ the browser, so they chain; `assertFetchedOne()` and `assertFetchedMany()` retur
 | `assertStatus($status)` | the HTTP status |
 | `assertContentType($expected = 'application/vnd.api+json')` | the `Content-Type` |
 | `assertHeader($name, $expected = null)` | the header is present, and equals `$expected` when given |
-| `assertCreated()` | `201`, the JSON:API content type and a `Location` header |
+| `assertCreated()` | `201`, the JSON:API content type and a `Location` header. The header isn't required after a create of a type that serves no fetch-one route, which sends none |
 | `assertNoContent()` | `204` and an empty body |
 | `assertFetchedOne()` | `200` and the JSON:API content type; returns the `JsonApiDocument` |
 | `assertFetchedMany()` | `200`, the content type and a collection as `data`; returns the `JsonApiDocument` |
