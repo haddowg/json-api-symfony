@@ -68,6 +68,16 @@ final class ServerFactoryProfilesTest extends TestCase
         );
     }
 
+    #[Test]
+    public function theServerIsToldWhichTypesServeNoFetchOne(): void
+    {
+        $server = $this->factory(typesWithoutFetchOne: ['signals'])->create();
+
+        self::assertFalse($server->servesFetchOne('signals'));
+        self::assertTrue($server->servesFetchOne('articles'));
+        self::assertTrue($this->factory()->create()->servesFetchOne('signals'));
+    }
+
     /**
      * The URIs of the profiles the built Server registered, in registration order.
      *
@@ -83,8 +93,9 @@ final class ServerFactoryProfilesTest extends TestCase
 
     /**
      * @param list<class-string<ProfileInterface>>|null $profiles null uses the ServerFactory default
+     * @param list<string>                              $typesWithoutFetchOne
      */
-    private function factory(?array $profiles = null): ServerFactory
+    private function factory(?array $profiles = null, array $typesWithoutFetchOne = []): ServerFactory
     {
         $psr17 = new Psr17Factory();
 
@@ -116,6 +127,7 @@ final class ServerFactoryProfilesTest extends TestCase
             version: '1.1',
             handler: $handler,
             profiles: $profiles ?? ServerFactory::DEFAULT_PROFILES,
+            typesWithoutFetchOne: $typesWithoutFetchOne,
         );
     }
 }

@@ -385,6 +385,11 @@ final class ResourceLocatorPass implements CompilerPassInterface
                 $descriptorsByServer[$server] ?? [],
                 static fn(array $descriptor): bool => $descriptor['relatedOnly'] ?? false,
             )));
+            // The same allow-list the route loader emits the fetch-one route from.
+            $factory->setArgument('$typesWithoutFetchOne', \array_map(\strval(...), \array_keys(\array_filter(
+                $descriptorsByServer[$server] ?? [],
+                static fn(array $descriptor): bool => !\in_array(Operation::FetchOne->value, $descriptor['operations'], true),
+            ))));
         }
 
         // Custom actions: collect the ACTION_TAG handler services

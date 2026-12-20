@@ -13,6 +13,7 @@ use haddowg\JsonApi\OpenApi\Metadata\DeclaresNamedOperationExtensions;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresOperationExamples;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresOperationExtensions;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresResourceLinks;
+use haddowg\JsonApi\OpenApi\Metadata\DeclaresSelfLink;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresSingularName;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresSortExample;
 use haddowg\JsonApi\OpenApi\Metadata\OperationExample;
@@ -732,12 +733,13 @@ final class MetadataSourceTest extends TestCase
      * @param array<string, bool>                                                       $exampleGeneration whether each server generates operation examples, by server name
      * @param list<DataPersisterInterface>                                              $persisters       further persisters to register
      * @param list<string>                                                              $optedOutOfAtomic the types whose descriptor declares `atomic: false`
+     * @param bool                                                                      $withoutSelfLinks whether `people` and `snippets` opt out of their resource `self` link
      */
-    private function source(?ResourceSecurityRegistry $security = null, ?ServerDocumentConfig $config = null, bool $atomicEnabled = false, string $atomicPath = '/operations', ?ResourceDescriptionRegistry $descriptions = null, bool $describedArticle = false, array $articleResponses = [], ?array $profiles = null, array $exampleGeneration = [], ?DataPersisterInterface $persister = null, array $persisters = [], array $optedOutOfAtomic = []): MetadataSource
+    private function source(?ResourceSecurityRegistry $security = null, ?ServerDocumentConfig $config = null, bool $atomicEnabled = false, string $atomicPath = '/operations', ?ResourceDescriptionRegistry $descriptions = null, bool $describedArticle = false, array $articleResponses = [], ?array $profiles = null, array $exampleGeneration = [], ?DataPersisterInterface $persister = null, array $persisters = [], array $optedOutOfAtomic = [], bool $withoutSelfLinks = false): MetadataSource
     {
         $article = $describedArticle ? new DescribedArticleResource() : new ArticleResource();
-        $person = new PersonResource();
-        $snippetSerializer = new SnippetSerializer();
+        $person = $withoutSelfLinks ? new SelfLinklessPersonResource() : new PersonResource();
+        $snippetSerializer = $withoutSelfLinks ? new SelfLinklessSnippetSerializer() : new SnippetSerializer();
 
         $resourceLocator = $this->resourceLocator([$article, $person]);
         $relations = new RelationsRegistry($this->emptyContainer());
@@ -794,6 +796,42 @@ final class MetadataSourceTest extends TestCase
             // linkage can miss.
             persisters: $persister !== null || $persisters !== [] ? new DataPersisterRegistry($persister !== null ? [$persister, ...$persisters] : $persisters) : null,
             relatedReads: $persister !== null || $persisters !== [] ? new RelatedReadRouter(new DataProviderRegistry([])) : null,
+        );
+    }
+
+    #[Test]
+    public function aTypeEmitsItsSelfLinkUnlessItsSerializerOptsOut(): void
+    {
+        $server = $this->source()->forServer();
+        foreach (['articles', 'people', 'snippets'] as $type) {
+            $metadata = $this->typeNamed($server, $type);
+            self::assertInstanceOf(DeclaresSelfLink::class, $metadata);
+            self::assertTrue($metadata->emitsSelfLink(), $type);
+        }
+
+        $server = $this->source(withoutSelfLinks: true)->forServer();
+        foreach (['articles' => true, 'people' => false, 'snippets' => false] as $type => $emits) {
+            $metadata = $this->typeNamed($server, $type);
+            self::assertInstanceOf(DeclaresSelfLink::class, $metadata);
+            self::assertSame($emits, $metadata->emitsSelfLink(), $type);
+        }
+    }
+
+    #[Test]
+    public function aTypeOptingOutOfItsSelfLinkIsProjectedWithResourceLinksOfItsOwn(): void
+    {
+        $document = (new OpenApiProjector())->project($this->source(withoutSelfLinks: true)->forServer())->toArray();
+
+        $links = $this->at($document, 'components', 'schemas', 'PeopleResourceLinks');
+        self::assertArrayNotHasKey('allOf', $links);
+        self::assertArrayNotHasKey('self', (array) ($links['properties'] ?? []));
+        self::assertSame(
+            ['$ref' => '#/components/schemas/PeopleResourceLinks'],
+            $this->at($document, 'components', 'schemas', 'PeopleResource', 'properties', 'links'),
+        );
+        self::assertSame(
+            ['$ref' => '#/components/schemas/ResourceLinks'],
+            $this->at($document, 'components', 'schemas', 'ArticlesResource', 'properties', 'links'),
         );
     }
 
@@ -1100,6 +1138,73 @@ final class PersonResource extends AbstractResource
             Id::make()->allowClientId(),
             Str::make('name'),
         ];
+    }
+}
+
+/**
+ * The `people` type, opting out of its resource `self` link.
+ */
+final class SelfLinklessPersonResource extends AbstractResource
+{
+    public static string $type = 'people';
+
+    public function fields(): array
+    {
+        return [
+            Id::make()->allowClientId(),
+            Str::make('name'),
+        ];
+    }
+
+    public function emitsSelfLink(): bool
+    {
+        return false;
+    }
+}
+
+/**
+ * A standalone `snippets` serializer that opts out of its resource `self` link.
+ */
+final class SelfLinklessSnippetSerializer implements \haddowg\JsonApi\Serializer\SerializerInterface, \haddowg\JsonApi\Serializer\SelfLinkAwareInterface
+{
+    public function emitsSelfLink(): bool
+    {
+        return false;
+    }
+
+    public function getType(mixed $object): string
+    {
+        return 'snippets';
+    }
+
+    public function getId(mixed $object): string
+    {
+        return '1';
+    }
+
+    public function getAttributes(mixed $object, \haddowg\JsonApi\Request\JsonApiRequestInterface $request): array
+    {
+        return [];
+    }
+
+    public function getRelationships(mixed $object, \haddowg\JsonApi\Request\JsonApiRequestInterface $request): array
+    {
+        return [];
+    }
+
+    public function getLinks(mixed $object, \haddowg\JsonApi\Request\JsonApiRequestInterface $request): ?\haddowg\JsonApi\Schema\Link\ResourceLinks
+    {
+        return null;
+    }
+
+    public function getMeta(mixed $object, \haddowg\JsonApi\Request\JsonApiRequestInterface $request): array
+    {
+        return [];
+    }
+
+    public function getDefaultIncludedRelationships(mixed $object): array
+    {
+        return [];
     }
 }
 

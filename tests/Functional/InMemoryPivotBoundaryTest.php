@@ -127,6 +127,37 @@ final class InMemoryPivotBoundaryTest extends JsonApiFunctionalTestCase
     }
 
     #[Test]
+    #[Group('spec:updating-relationships')]
+    public function addingAMemberAlreadyPresentUpdatesOnlyTheWritablePivotFieldsItSends(): void
+    {
+        $playlists = static::getContainer()->get('test.pivot_playlists_provider');
+        self::assertInstanceOf(InMemoryDataProvider::class, $playlists);
+        $playlist = $playlists->store()->find('1');
+        self::assertNotNull($playlist);
+        $addedAt = new \DateTimeImmutable('2024-01-01T00:00:00+00:00');
+        $playlists->store()->writePivotRows($playlist, 'tracks', [
+            '1' => ['position' => 1, 'weight' => 100, 'addedAt' => $addedAt],
+            '2' => ['position' => 2, 'weight' => 100, 'addedAt' => $addedAt],
+        ]);
+
+        $response = $this->handle(self::BASE_URI . '/playlists/1/relationships/weightedTracks', 'POST', ['data' => [
+            ['type' => 'tracks', 'id' => '1', 'meta' => ['pivot' => ['weight' => 50, 'addedAt' => '1999-12-31T00:00:00+00:00']]],
+        ]]);
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+
+        // Intro keeps the position it didn't send and its read-only addedAt, and Outro's
+        // row is untouched.
+        self::assertSame([
+            '1' => ['position' => 1, 'weight' => 50, 'addedAt' => '2024-01-01T00:00:00+00:00'],
+            '2' => ['position' => 2, 'weight' => 100, 'addedAt' => '2024-01-01T00:00:00+00:00'],
+        ], $this->pivots($this->decode($this->handle(self::BASE_URI . '/playlists/1/relationships/weightedTracks'))['data'] ?? null));
+        self::assertSame([
+            '1' => ['position' => 1, 'weight' => 50, 'addedAt' => $addedAt],
+            '2' => ['position' => 2, 'weight' => 100, 'addedAt' => $addedAt],
+        ], $playlists->store()->pivotRows($playlist, 'tracks'));
+    }
+
+    #[Test]
     #[Group('spec:errors')]
     public function aMemberWithNoPivotRowFailsTheRenderAsADataIntegrityError(): void
     {

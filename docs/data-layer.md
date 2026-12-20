@@ -866,7 +866,7 @@ the after hooks run once it has committed.
 The `Location` is `{base}/{uriType}/{id}`, the URL of the created resource's fetch-one
 route. A create sends it only when the type serves that route: a type whose `operations`
 leave out `Operation::FetchOne` answers `201` with no `Location`, since nothing is served
-at that URL. Opting out of the resource `self` link with `emitsSelfLink()` doesn't remove
+at that URL, and the created resource renders no `links.self` for the same reason. Opting out of the resource `self` link with `emitsSelfLink()` doesn't remove
 the header. The segment is the resource's `uriType()` (see
 [custom serializers/hydrators](custom-serializers-hydrators.md)); a bare pair with no
 resource falls back to the type.

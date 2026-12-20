@@ -170,10 +170,11 @@ final class DeclaredLinksTest extends MusicCatalogKernelTestCase
     public function theDocumentIsStampedWithTheDeclaredLinksContract(): void
     {
         // The declared-links tier sits below the baseline, but the related-only reissues
-        // type, the deprecated devices type, the accounts singleton, the albums
-        // collection's typed meta, the albums' nested fieldset credits, the tracks' always-rendered
-        // playlists and the catalog exports a batch can't write each carry a higher tier.
-        self::assertSame(\max(GeneratorContract::BASELINE, GeneratorContract::DEPRECATION, GeneratorContract::RELATED_ONLY, GeneratorContract::SINGLETONS, GeneratorContract::TYPED_DOCUMENT_META, GeneratorContract::NESTED_FIELDSETS, GeneratorContract::RENDERED_LINKAGE, GeneratorContract::ATOMIC_TYPES), $this->nested($this->openApi(), 'info', 'x-generator')['contract'] ?? null);
+        // type, the deprecated devices type and its self link opt-out, the accounts
+        // singleton, the albums collection's typed meta, the albums' nested fieldset
+        // credits, the tracks' always-rendered playlists and the catalog exports a batch
+        // can't write each carry a higher tier.
+        self::assertSame(\max(GeneratorContract::BASELINE, GeneratorContract::DEPRECATION, GeneratorContract::RELATED_ONLY, GeneratorContract::SINGLETONS, GeneratorContract::TYPED_DOCUMENT_META, GeneratorContract::NESTED_FIELDSETS, GeneratorContract::RENDERED_LINKAGE, GeneratorContract::ATOMIC_TYPES, GeneratorContract::SELF_LINK_OPT_OUT), $this->nested($this->openApi(), 'info', 'x-generator')['contract'] ?? null);
     }
 
     #[Test]

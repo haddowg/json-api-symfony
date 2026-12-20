@@ -26,6 +26,16 @@ final class PivotSubstitutingResolverTest extends TestCase
     }
 
     #[Test]
+    public function itPassesTheServersTypesWithoutFetchOneThrough(): void
+    {
+        $server = Server::make()->register(PlainSettingsResource::class)->withoutFetchOne('settings');
+        $resolver = new PivotSubstitutingResolver($server, 'settings', new PivotMetaSerializer($server->serializerFor('settings'), []));
+
+        self::assertFalse($resolver->servesFetchOne('settings'));
+        self::assertTrue($resolver->servesFetchOne('articles'));
+    }
+
+    #[Test]
     public function itPassesTheServersResourcesAndSubstitutesThrough(): void
     {
         $server = Server::make()->register(PlainSettingsResource::class);

@@ -21,6 +21,7 @@ use haddowg\JsonApi\OpenApi\Metadata\DeclaresOperationScopes;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresRelatedOnly;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresResourceClass;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresResourceLinks;
+use haddowg\JsonApi\OpenApi\Metadata\DeclaresSelfLink;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresSingleton;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresSingularName;
 use haddowg\JsonApi\OpenApi\Metadata\DeclaresSortExample;
@@ -87,11 +88,14 @@ use haddowg\JsonApi\Serializer\DeclaresDocumentMetaInterface;
  * And core's opt-in {@see DeclaresSingleton}: whether the type is a singleton, served at
  * `/{uriType}` for the caller's own resource.
  *
+ * And core's opt-in {@see DeclaresSelfLink}: false when the type's serializer opts out of
+ * the resource `self` link.
+ *
  * And the facts core's error coverage reads about the type: the include safeguards its
  * serializer applies as a document's root, that no operation refuses `include`, that a
  * taken client id is a `409`, and that a hand-written hydrator never reads linkage.
  */
-final readonly class TypeMetadata implements TypeMetadataInterface, DeclaresOperationExtensions, DeclaresNamedOperationExtensions, DeclaresSingularName, DeclaresOperationExamples, DeclaresAlwaysCounted, DeclaresResourceLinks, DeclaresActionLinks, DeclaresOperationScopes, DeclaresResourceClass, DeclaresDeprecation, DeclaresRelatedOnly, DeclaresDefaultSort, DeclaresSortExample, DeclaresIncludeSafeguards, DeclaresInclusionUnsupported, DeclaresClientIdCollisions, DeclaresHydratorCardinality, DeclaresSingleton, DeclaresDocumentMeta, \haddowg\JsonApi\OpenApi\Metadata\DeclaresRequestDocumentMeta, \haddowg\JsonApi\OpenApi\Metadata\DeclaresResourceMeta
+final readonly class TypeMetadata implements TypeMetadataInterface, DeclaresOperationExtensions, DeclaresNamedOperationExtensions, DeclaresSingularName, DeclaresOperationExamples, DeclaresAlwaysCounted, DeclaresResourceLinks, DeclaresActionLinks, DeclaresOperationScopes, DeclaresResourceClass, DeclaresDeprecation, DeclaresRelatedOnly, DeclaresDefaultSort, DeclaresSortExample, DeclaresIncludeSafeguards, DeclaresInclusionUnsupported, DeclaresClientIdCollisions, DeclaresHydratorCardinality, DeclaresSingleton, DeclaresDocumentMeta, \haddowg\JsonApi\OpenApi\Metadata\DeclaresRequestDocumentMeta, \haddowg\JsonApi\OpenApi\Metadata\DeclaresResourceMeta, DeclaresSelfLink
 {
     /**
      * @param list<FieldInterface>            $fields
@@ -127,6 +131,7 @@ final readonly class TypeMetadata implements TypeMetadataInterface, DeclaresOper
      * @param ?int                            $maxIncludeDepth      the type's own maximum include depth, or null for the server's
      * @param bool                            $singleton            whether the type is a singleton, served at `/{uriType}`
      * @param DeclaresDocumentMetaInterface|null $documentMeta      the resource or serializer declaring the type's top-level document meta, if any
+     * @param bool                            $emitsSelfLink        false when the type's serializer opts out of the resource `self` link
      */
     public function __construct(
         private string $type,
@@ -176,7 +181,13 @@ final readonly class TypeMetadata implements TypeMetadataInterface, DeclaresOper
         // and 202 job documents.
         private ?object $requestMeta = null,
         private ?object $resourceMeta = null,
+        private bool $emitsSelfLink = true,
     ) {}
+
+    public function emitsSelfLink(): bool
+    {
+        return $this->emitsSelfLink;
+    }
 
     public function requestDocumentMeta(\haddowg\JsonApi\Resource\RequestMetaContext $context): iterable
     {

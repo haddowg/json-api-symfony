@@ -96,6 +96,8 @@ final class TrackResource extends AbstractResource
             BelongsTo::make('album', 'albums'),
             BelongsToMany::make('playlists', 'playlists')
                 ->cannotReplace()
+                ->describedAs('The playlists this track is on.')
+                ->describedAsOnWrite('A track is on a playlist at most once.')
                 // Countable so the server-default-fallback related
                 // endpoint still emits a total — the existing example asserts one.
                 ->countable()

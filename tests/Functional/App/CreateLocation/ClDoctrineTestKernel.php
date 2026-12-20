@@ -18,8 +18,10 @@ use Symfony\Component\HttpKernel\Kernel;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 
 /**
- * Serves `cl-notes`, the create-only `cl-signals` and the self-link-less `cl-beacons`
- * over Doctrine.
+ * Serves `cl-notes`, the create-only `cl-signals`, the collection-only `cl-logs`, the
+ * self-link-less `cl-beacons`, the `cl-lobbies` singleton and the update-only `cl-desks`
+ * singleton over Doctrine, with Atomic Operations enabled. `cl-memos` is collection-only
+ * here and serves every operation on the `admin` server.
  */
 class ClDoctrineTestKernel extends Kernel
 {
@@ -78,6 +80,8 @@ class ClDoctrineTestKernel extends Kernel
         $container->extension('json_api', [
             'base_uri' => 'https://example.test',
             'version' => '1.1',
+            'atomic_operations' => ['enabled' => true],
+            'servers' => ['admin' => ['base_uri' => 'https://admin.example.test']],
         ]);
 
         $services = $container->services();
@@ -113,10 +117,16 @@ class ClDoctrineTestKernel extends Kernel
         $services->set(DoctrineClNoteResource::class);
         $services->set(DoctrineClSignalResource::class);
         $services->set(DoctrineClBeaconResource::class);
+        $services->set(DoctrineClLogResource::class);
+        $services->set(DoctrineClLobbyResource::class);
+        $services->set(DoctrineClDeskResource::class);
+        $services->set(DoctrineClMemoResource::class);
+        $services->set(DoctrineClAdminMemoResource::class);
     }
 
     protected function configureRoutes(RoutingConfigurator $routes): void
     {
         $routes->import('.', JsonApiRouteLoader::ROUTE_TYPE);
+        $routes->import('admin', JsonApiRouteLoader::ROUTE_TYPE)->prefix('/admin');
     }
 }
