@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace haddowg\JsonApiBundle\Tests\Functional;
 
+use haddowg\JsonApiBundle\OpenApi\DocumentFactory;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
 use Symfony\Component\HttpFoundation\Request;
@@ -136,6 +137,109 @@ abstract class CreateLocationConformanceTestCase extends JsonApiFunctionalTestCa
         self::assertIsArray($results[1]);
         self::assertNull($this->selfOf($results[0]['data'] ?? null));
         self::assertSame(['href' => 'https://example.test/cl-notes/n9'], $this->selfOf($results[1]['data'] ?? null));
+    }
+
+    #[Test]
+    #[Group('spec:document-resource-objects')]
+    public function aSingletonRendersItsSelfLinkOnlyWhenItServesItsFetchOne(): void
+    {
+        $lobby = $this->handle('/lobby');
+        self::assertSame(200, $lobby->getStatusCode(), (string) $lobby->getContent());
+        self::assertSame(['href' => 'https://example.test/lobby'], $this->selfOf($this->decode($lobby)['data'] ?? null));
+
+        // The desk is only updated, so nothing answers a GET of `/desk`.
+        $router = static::getContainer()->get('router');
+        self::assertInstanceOf(RouterInterface::class, $router);
+        self::assertNotNull($router->getRouteCollection()->get('jsonapi.cl-desks.update'));
+        self::assertNull($router->getRouteCollection()->get('jsonapi.cl-desks.show'));
+        $desk = $this->handle('/desk', 'PATCH', ['data' => ['type' => 'cl-desks', 'id' => '1', 'attributes' => ['name' => 'Moved']]]);
+        self::assertSame(200, $desk->getStatusCode(), (string) $desk->getContent());
+        $data = $this->decode($desk)['data'] ?? null;
+        self::assertIsArray($data);
+        self::assertSame(['name' => 'Moved'], $data['attributes'] ?? null);
+        self::assertNull($this->selfOf($data));
+
+        $schemas = $this->schemas();
+        self::assertSame(['$ref' => '#/components/schemas/ResourceLinks'], $this->linksOf($schemas, 'ClLobbiesResource'));
+        self::assertSame(['$ref' => '#/components/schemas/ClDesksResourceLinks'], $this->linksOf($schemas, 'ClDesksResource'));
+        $this->assertListsNoSelf($schemas, 'ClDesksResourceLinks');
+    }
+
+    #[Test]
+    #[Group('spec:document-resource-objects')]
+    public function aTypeOnTwoServersFollowsEachServersOperations(): void
+    {
+        $listed = $this->handle('/cl-memos');
+        self::assertSame(200, $listed->getStatusCode(), (string) $listed->getContent());
+        $members = $this->decode($listed)['data'] ?? null;
+        self::assertIsArray($members);
+        self::assertCount(1, $members);
+        self::assertNull($this->selfOf($members[0]));
+
+        $admin = $this->handle('/admin/cl-memos');
+        self::assertSame(200, $admin->getStatusCode(), (string) $admin->getContent());
+        $members = $this->decode($admin)['data'] ?? null;
+        self::assertIsArray($members);
+        self::assertCount(1, $members);
+        self::assertSame(['href' => 'https://admin.example.test/cl-memos/m1'], $this->selfOf($members[0]));
+        self::assertSame(200, $this->handle('/admin/cl-memos/m1')->getStatusCode());
+
+        $default = $this->schemas();
+        self::assertSame(['$ref' => '#/components/schemas/ClMemosResourceLinks'], $this->linksOf($default, 'ClMemosResource'));
+        $this->assertListsNoSelf($default, 'ClMemosResourceLinks');
+        self::assertSame(['$ref' => '#/components/schemas/ResourceLinks'], $this->linksOf($this->schemas('admin'), 'ClMemosResource'));
+    }
+
+    #[Test]
+    #[Group('spec:document-resource-objects')]
+    public function aPivotMemberOfACollectionOnlyTypeRendersNoSelfLink(): void
+    {
+        $response = $this->handle('/cl-notes/n0/marks');
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        $members = $this->decode($response)['data'] ?? null;
+        self::assertIsArray($members);
+        self::assertCount(1, $members);
+        self::assertIsArray($members[0]);
+
+        self::assertSame('cl-logs', $members[0]['type'] ?? null);
+        self::assertSame(['pivot' => ['label' => 'OPENED']], $members[0]['meta'] ?? null);
+        self::assertNull($this->selfOf($members[0]));
+        self::assertIsArray($this->relationshipLinks($members[0], 'note'));
+    }
+
+    /**
+     * @return array<array-key, mixed>
+     */
+    private function schemas(?string $server = null): array
+    {
+        $factory = static::getContainer()->get(DocumentFactory::class);
+        self::assertInstanceOf(DocumentFactory::class, $factory);
+        $components = $factory->forServer($server)->toArray()['components'] ?? null;
+        self::assertIsArray($components);
+        self::assertIsArray($components['schemas'] ?? null);
+
+        return $components['schemas'];
+    }
+
+    /**
+     * @param array<array-key, mixed> $schemas
+     */
+    private function linksOf(array $schemas, string $component): mixed
+    {
+        self::assertIsArray($schemas[$component] ?? null, $component);
+        self::assertIsArray($schemas[$component]['properties'] ?? null);
+
+        return $schemas[$component]['properties']['links'] ?? null;
+    }
+
+    /**
+     * @param array<array-key, mixed> $schemas
+     */
+    private function assertListsNoSelf(array $schemas, string $component): void
+    {
+        self::assertIsArray($schemas[$component] ?? null, $component);
+        self::assertArrayNotHasKey('allOf', $schemas[$component]);
+        self::assertArrayNotHasKey('self', (array) ($schemas[$component]['properties'] ?? []));
     }
 
     private function selfOf(mixed $resource): mixed

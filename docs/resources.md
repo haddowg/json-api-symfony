@@ -357,8 +357,10 @@ endpoint renders it like any other related resource. Only the links into its own
 endpoints drop the id.
 
 A singleton serves `FetchOne` and `Update` by default, and `FetchOne` alone under
-`readOnly: true`. An explicit `operations` list may name only those two. These fail the
-container build:
+`readOnly: true`. An explicit `operations` list may name only those two. Its resource
+`self` link is `{base}/{uriType}`, the fetch-one route, so a singleton renders it when it
+serves `FetchOne`, and an update-only singleton renders none. These fail the container
+build:
 
 - an `operations` list naming `FetchCollection`, `Create` or `Delete`, which core's
   `SingletonMisdeclared` refuses;
@@ -690,7 +692,8 @@ Two spec-recommended `self` links render by convention with no configuration:
   `self` (which wins). Opt a resource out by overriding `emitsSelfLink(): bool` to
   return `false` — that resource then has no `data.links.self`, while the top-level
   document self is unaffected. A type whose
-  [operations](#the-operation-allow-list) leave out `FetchOne` renders none either,
+  [operations](#the-operation-allow-list) leave out `FetchOne` on a server renders none
+  there either,
   wherever its resources appear, since nothing is served at that URL. Its relationship
   links and a `self` from `getLinks()` still render. The OpenAPI document
   [describes either type without one](openapi.md#links-and-describedby).
