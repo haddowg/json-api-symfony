@@ -273,7 +273,7 @@ objects, attributes per the field declarations.
 
 A create. The request body is a JSON:API document; the response is `201` with a
 `Location` header built from the resource type and the resulting id, plus the created
-resource in the body. Any registered type creates the same way — the example shows it
+resource in the body. A type that serves no fetch-one route sends no `Location`. Any registered type creates the same way — the example shows it
 on a sibling `playlists` type purely so the create carries a client-supplied id you
 can predict in the `Location` assertion below; `albums` behaves identically. Here is
 the assertion verbatim:

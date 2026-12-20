@@ -856,15 +856,20 @@ the persister's write run in one transaction when the persister is transactional
 the after hooks run once it has committed.
 
 - `create()` validates the body, hydrates a fresh `instantiate()` instance, applies
-  any embedded relationships, persists, and renders `201` with a `Location` header.
+  any embedded relationships, persists, and renders `201`, with a `Location` header
+  when the type serves fetch-one.
 - `update()` loads the target through the read provider (`404` when absent),
   validates, hydrates onto it, applies relationships, persists, renders `200`.
 - `delete()` loads the target (`404` when absent), deletes, renders `204`
   (`NoContentResponse::create()`).
 
-The `Location` uses the resource's URI segment (`uriType()`, see
-[custom serializers/hydrators](custom-serializers-hydrators.md)) so it matches the
-route the client will `GET`; a bare pair with no resource falls back to the type.
+The `Location` is `{base}/{uriType}/{id}`, the URL of the created resource's fetch-one
+route. A create sends it only when the type serves that route: a type whose `operations`
+leave out `Operation::FetchOne` answers `201` with no `Location`, since nothing is served
+at that URL. Opting out of the resource `self` link with `emitsSelfLink()` doesn't remove
+the header. The segment is the resource's `uriType()` (see
+[custom serializers/hydrators](custom-serializers-hydrators.md)); a bare pair with no
+resource falls back to the type.
 [`WriteTest`](../examples/music-catalog-symfony/tests/WriteTest.php) exercises all
 three statuses and the `404`s end to end over Doctrine.
 
