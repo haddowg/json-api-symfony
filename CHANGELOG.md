@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.33.0](https://github.com/haddowg/json-api-symfony/compare/v2.32.1...v2.33.0) (2026-12-20)
+
+
+### Features
+
+* describe relation writes and self links as the server serves them ([#509](https://github.com/haddowg/json-api-symfony/issues/509)) ([7e90d9d](https://github.com/haddowg/json-api-symfony/commit/7e90d9d36ba4850d2deeab4b3d0d29eb30eb03d3))
+
+
+### Bug Fixes
+
+* send a create's Location only when the type serves fetch-one ([#510](https://github.com/haddowg/json-api-symfony/issues/510)) ([ea5753c](https://github.com/haddowg/json-api-symfony/commit/ea5753c26610227d0b3fecbd012e8f1fc1b7531f))
+
 ## [2.32.1](https://github.com/haddowg/json-api-symfony/compare/v2.32.0...v2.32.1) (2026-12-16)
 
 
