@@ -145,7 +145,10 @@ abstract class AlternateKeyConformanceTestCase extends JsonApiFunctionalTestCase
         $first = $linkageOnly[0] ?? null;
         self::assertIsArray($first);
         self::assertSame(['pivot'], \array_keys((array) ($first['meta'] ?? [])));
-        $pivot = (array) ($first['meta']['pivot'] ?? []);
+        $firstMeta = $first['meta'] ?? null;
+        self::assertIsArray($firstMeta);
+        $pivot = $firstMeta['pivot'] ?? null;
+        self::assertIsArray($pivot);
         self::assertSame(['role', 'since', 'weight'], \array_keys($pivot));
         self::assertSame('producer', $pivot['role']);
         self::assertSame(3, $pivot['weight']);
@@ -153,7 +156,9 @@ abstract class AlternateKeyConformanceTestCase extends JsonApiFunctionalTestCase
         self::assertSame('2024-01-02T04:04:05+01:00', $pivot['since']);
         $second = $linkageOnly[1] ?? null;
         self::assertIsArray($second);
-        self::assertSame(['role' => 'mixer', 'since' => null, 'weight' => 1], (array) ($second['meta']['pivot'] ?? []));
+        $secondMeta = $second['meta'] ?? null;
+        self::assertIsArray($secondMeta);
+        self::assertSame(['role' => 'mixer', 'since' => null, 'weight' => 1], $secondMeta['pivot'] ?? null);
 
         $albums = $this->rowsOf($this->document('/ak-albums?filter[id]=' . AkFixtures::album(1) . ',' . AkFixtures::album(2)));
         $listed = $this->rowsOf($this->document('/ak-albums?include=credited&filter[id]=' . AkFixtures::album(1) . ',' . AkFixtures::album(2)));
