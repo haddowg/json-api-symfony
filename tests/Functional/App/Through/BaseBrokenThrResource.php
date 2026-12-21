@@ -9,6 +9,7 @@ use haddowg\JsonApi\Resource\Field\BelongsTo;
 use haddowg\JsonApi\Resource\Field\BelongsToMany;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Filter\Where;
+use haddowg\JsonApi\Resource\Filter\WhereColumn;
 use haddowg\JsonApi\Resource\Filter\WhereIdIn;
 use haddowg\JsonApi\Resource\Sort\SortByField;
 
@@ -38,6 +39,7 @@ abstract class BaseBrokenThrResource extends AbstractResource
             'noField' => [Where::make('campaignCost', 'cost')->through('owningCampaign')],
             'relationLeaf' => [Where::make('advertiser')->through('owningCampaign')],
             'ambiguousId' => [WhereIdIn::make('templates', 'legacyKey')],
+            'toManyColumn' => [WhereColumn::make('name', '=', 'name', 'templateNamed')->through('templates')],
             default => [],
         };
     }

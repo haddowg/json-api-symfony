@@ -526,6 +526,10 @@ id in a second statement ([list reads pick ids, then load
 rows](#list-reads-pick-ids-then-load-rows)). The ORDER BY appends a PK tiebreak (matched
 in the in-memory witness) so ties resolve identically on both providers.
 
+A relation ordered by an [`OrdersQueryBuilder`](#self-applying-sorts-ordersquerybuilder)
+windows the same way: its expression is selected in the inner query as one of the sort
+values. Any other custom sort on a numbered page reads one query per parent.
+
 A **filtered** windowed include (`relatedQuery[<rel>][filter][…]`) runs as ONE bounded
 native query too: the inner scoped query carries the relatedQuery filter through the same
 DQL filter executor the related-collection endpoint runs, then is wrapped with the window
@@ -886,6 +890,8 @@ so the same spec test passes on both providers.
 | `WhereThroughIn` (deprecated) | the same correlated `EXISTS` with `IN (:list)` at the leaf; an empty list is `1 = 0` |
 | `WhereHasMatching` | correlated `EXISTS` whose related entity is narrowed by an author-supplied `Criteria`/closure (Doctrine-only) |
 | `WhereAll` / `WhereAny` | the children recombined with `andX()` / `orX()` as one composite `andWhere` (see below) |
+| `WhereMatches` | the children ANDed for `true`; `CASE WHEN (<children>) THEN 1 ELSE 0 END = 0` for `false` (see below) |
+| `WhereColumn` | `col <op> otherCol` on the row; with `->through()`, one correlated `EXISTS` over the to-one path comparing the row's column with the reached one |
 | `Where` pinned with `->fixed()` | the same DQL as the underlying `Where`, its compared value pinned server-side (no dedicated arm — it rides the `deserialize` seam) |
 | a custom `FilterInterface` | a registered [`DoctrineFilterArmInterface`](#custom-filters-and-sorts-the-arm-seam) that supports it; else core `UnsupportedFilter` |
 
@@ -972,6 +978,24 @@ A few translations carry nuance:
   bind distinctly. A `->fixed()` `Where` needs no arm of its own: its pinned value
   rides the existing `deserialize` seam, so the `Where` translation above runs it
   unchanged (`col = :param` with the server-set literal bound).
+- **`WhereMatches` is false wherever true isn't.** A
+  [toggle](https://github.com/haddowg/json-api/blob/main/docs/filters.md) captures its
+  children's predicates as a group does and ANDs them. `filter[<key>]=true` adds that
+  predicate. `filter[<key>]=false` adds `CASE WHEN (<predicate>) THEN 1 ELSE 0 END = 0`
+  rather than `NOT (…)`, so a row SQL can't decide, such as one with a null column under
+  a `WhereColumn`, lands under `false`, and the two values together always cover the
+  collection. The in-memory provider negates the children plainly and gives the same
+  rows. A child reaching `->through()` a relation negates as its whole `EXISTS`. Only a
+  child's `WHERE` is negated: an `AppliesToQueryBuilder` child that inner-joins drops
+  rows from both sides, so keep such a join `LEFT` or move it into an `EXISTS`.
+- **`WhereColumn` compares two columns.** Both are columns of the row, unless
+  `->through()` moves the second onto the type a path of to-one relations reaches. Then
+  it runs as one correlated `EXISTS` built like a traversal's, each reached row kept to
+  what its type's query extensions admit, with the leaf comparing the row's column with
+  the reached one, so a row whose related row is hidden doesn't match. A column holding
+  a to-one association compares its id through `IDENTITY()`. `cache:warmup` refuses a
+  path crossing a to-many or a pivot, and a column that is no field or association of
+  its entity.
 - **`WhereHas`/`WhereThrough`/`WhereHasMatching` share one `EXISTS` builder.** All
   three relationship filters push down through one correlated `EXISTS` (`NOT EXISTS`
   for `WhereDoesntHave`) subquery rooted on the **related** entity (the first hop's
@@ -1233,19 +1257,22 @@ campaign's leads whose brand is Acme, the same total the related endpoint report
   }
   ```
 
-  Two boundaries follow from it being Doctrine-only: it is **not portable** — the same
-  `filter[hot]` key is undeclared on the in-memory provider, so a request there is a
-  clean `400` (the unrecognised-filter boundary, exactly like a pivot key), never a
-  silent non-match — and it is **not value-validated** (the author owns the value: it
-  is consumed by the closure, not compared by a declared operator, so `constraints()`
-  returns `[]`). Reach for it only when `WhereThrough` cannot express the predicate.
+  Two boundaries follow from it being Doctrine-only. It is **not portable**: a type
+  served by another provider that declares it fails a request using it with a `500`
+  `UnsupportedFilter`, never a silent non-match, and `cache:warmup` logs a warning naming
+  the filter and the type. It is also **not value-validated**: the author owns the value,
+  which the closure consumes rather than a declared operator comparing it, so
+  `constraints()` returns `[]`. Reach for it only when `WhereThrough` cannot express the
+  predicate.
 
 See [relationships.md](relationships.md) for relationship-endpoint
 context.
 
 ## Sort translation to DQL
 
-`DoctrineSortHandler` translates **only** `SortByField`. Directives arrive most
+`DoctrineSortHandler` translates `SortByField`, and a sort implementing
+[`OrdersQueryBuilder`](#self-applying-sorts-ordersquerybuilder) builds its own
+expression. Directives arrive most
 significant first (one composite call) and append as sequential `addOrderBy` terms,
 so the request's first `sort` field is the primary key, as the spec requires. The
 `-` descending prefix is resolved by the shared `CriteriaApplier` and arrives as a
@@ -1262,8 +1289,8 @@ serves the sort. The same terms order a related endpoint, an include's first-pag
 `window_functions` is off. A registered [arm](#custom-filters-and-sorts-the-arm-seam)
 and a self-applying sort write their own `ORDER BY`, so they place null as they choose.
 
-Anything computed or multi-column has no generic DQL translation. A directive whose
-sort is not a `SortByField` is delegated to a registered
+Anything else computed or multi-column has no generic DQL translation. A directive whose
+sort is neither a `SortByField` nor an `OrdersQueryBuilder` is delegated to a registered
 [`DoctrineSortArmInterface`](#custom-filters-and-sorts-the-arm-seam); if none supports
 it, core's `UnsupportedSort` is raised.
 
@@ -1554,10 +1581,17 @@ The handler consults it **before** the arm registry, so it runs with no
 `DoctrineFilterArmInterface` registered — the self-applying twin of the arm seam, and the
 query counterpart of the [`NativeConstraints`](validation.md#native-symfony-constraints-without-a-translator-nativeconstraints)
 validation carrier. Reach for an arm instead when the application needs injected services
-(a `Security`, a repository). Like a raw-DQL arm it is Doctrine-only — the key is undeclared
-on the in-memory provider, so a request there is a clean `400`. Bind the request value as a
-parameter (never interpolate it), deriving a collision-free name off the running parameter
-count, clear of the reserved `jsonapi_` prefix.
+(a `Security`, a repository). Like a raw-DQL arm it is Doctrine-only. On a type another
+provider serves, such as the in-memory one, a request using it is a `500`
+`UnsupportedFilter`, since nothing there can run a query fragment, and `cache:warmup` logs a
+warning naming the filter and the type. It's a warning rather than a failure because a
+custom provider may apply the filter itself. Bind the request value as a parameter (never
+interpolate it), deriving a collision-free name off the running parameter count, clear of
+the reserved `jsonapi_` prefix.
+
+As a child of a [`WhereMatches`](#filter-translation-to-dql) it must need no value, and
+report itself presence-triggered through core's `PresenceTriggeredFilter`. `false` negates
+only its `WHERE`, so a join it adds has to be `LEFT` or sit inside an `EXISTS`.
 
 > **Describe a custom filter in the OpenAPI document.** A custom `FilterInterface` with
 > no value constraints projects a plain `string` `filter[…]` parameter with a generic
@@ -1581,6 +1615,70 @@ count, clear of the reserved `jsonapi_` prefix.
 >
 > (Built-in and `Where`/`Range`-derived filters already self-describe.)
 
+### Self-applying sorts: `OrdersQueryBuilder`
+
+A sort whose order exists only in the query, such as a count from a correlated subquery
+or a `CASE` over dates, implements
+[`OrdersQueryBuilder`](../src/DataProvider/Doctrine/OrdersQueryBuilder.php) and needs no
+arm. It has one method, which builds the expression from the query, the alias of the rows
+it orders and a name unique within the query:
+
+```php
+use Doctrine\DBAL\Types\Types;
+use Doctrine\ORM\QueryBuilder;
+use haddowg\JsonApiBundle\DataProvider\Doctrine\KeysetExpression;
+use haddowg\JsonApiBundle\DataProvider\Doctrine\OrdersQueryBuilder;
+
+final readonly class TrackCount implements OrdersQueryBuilder
+{
+    public function key(): string { return 'trackCount'; }
+
+    public function orderExpression(QueryBuilder $query, string $alias, string $name): KeysetExpression
+    {
+        return KeysetExpression::repeatable(
+            static fn(string $suffix): string => \sprintf(
+                '(SELECT COUNT(%1$s) FROM %2$s %1$s WHERE %1$s.album = %3$s)',
+                $name . '_t' . $suffix,
+                Track::class,
+                $alias,
+            ),
+            Types::INTEGER,
+        );
+    }
+}
+```
+
+Declare it in `sorts()` like any sort. The handler checks for it before the arm registry
+and orders every kind of page by the one expression, so offset and cursor pages can't
+disagree:
+
+- An offset page selects a non-path expression `AS HIDDEN`, with its null flag, and
+  orders by the flag and then the value, so a null is the largest value in both
+  directions, as on a cursor page. A sort arm's offset order keeps the platform's own null
+  placement.
+- A cursor page builds the level through the keyset as it does for an arm's
+  `KeysetExpression`, reading each boundary row's value back from the query. The value
+  the sort's `keysetValue()` would return is never asked for, since the interface has no
+  such method, so `$valueFromQuery` is always on. A cursor-paged collection declaring one
+  passes `cache:warmup`.
+- A windowed include or `withData()` linkage selects the expression in its single window
+  query, on a numbered page as on a first cursor page, through a foreign key, a join
+  table or an association entity. An expression the window query can't compile falls
+  back to one query per parent, as an arm's keyset expression does.
+
+`$name` is `jsonapi_sortexpr_<n>`. Prefix every identification variable and parameter
+the expression declares with it, as `{$name}_t` and `:{$name}_floor`. The handler writes
+the expression in several places of one query: the selected value, its null flag and a
+cursor page's `WHERE`. DQL refuses an identification variable declared twice, so an expression
+that declares one, such as a subquery's `FROM`, is built with
+`KeysetExpression::repeatable()` and adds the suffix it receives to each variable. A
+parameter is bound once and can be referenced from every place. A count drops the order,
+and with it any parameter only the order read.
+
+It is Doctrine-only. On a type the in-memory provider serves, a request ordering by it is
+a `500` `UnsupportedSort` from core, and `cache:warmup` logs a warning naming the sort and
+the type.
+
 ## Column safety
 
 Filter and sort columns come from the **server-side resource declaration**, never
@@ -1590,7 +1688,9 @@ name). Before interpolation, each column is regex-validated as a DQL field path 
 fields — so a declaration typo fails loudly rather than reaching the DQL parser
 interpolated. Values are *always* bound as query parameters, and every generated
 placeholder/scope parameter is prefixed `jsonapi_` (collision-free; reserved — a
-[query extension](custom-data-providers.md) must avoid that prefix).
+[query extension](custom-data-providers.md) must avoid that prefix). The one exception is
+the name an [`OrdersQueryBuilder`](#self-applying-sorts-ordersquerybuilder) receives, which
+is its own to declare names under.
 
 ## Related-collection scoping
 

@@ -94,10 +94,10 @@ use haddowg\JsonApiBundle\Server\IdEncoderResolver;
  * The native path serves a filtered and an unfiltered windowed include alike, with the
  * related type's query extensions applied to the inner query ({@see RelatedExtensions}).
  * A cursor window ordered by a custom keyset sort selects the sort's expression into the
- * inner query as that level's scalar and orders by it like a column. Only a polymorphic or
- * composite shape, `window_functions: off`, a custom sort on a numbered window, or an
- * expression the inner query can't take routes to the per-parent bounded fallback in the
- * provider.
+ * inner query as that level's scalar and orders by it like a column, and so does an offset
+ * window ordered by an {@see OrdersQueryBuilder}. Only a polymorphic or composite shape,
+ * `window_functions: off`, any other custom sort on a numbered window, or an expression
+ * the inner query can't take routes to the per-parent bounded fallback in the provider.
  */
 final class WindowedRelationBatch
 {
@@ -121,7 +121,7 @@ final class WindowedRelationBatch
      * @param list<object> $parents     the page of parents (non-empty)
      * @param class-string $relatedClass
      *
-     * @return ?RelatedBatch null when a directive is a custom sort, which the caller reads per parent
+     * @return ?RelatedBatch null when a directive is a custom sort other than an {@see OrdersQueryBuilder}, or one whose expression the inner query can't take, which the caller reads per parent
      *
      * @throws \RuntimeException when the native query fails (an engine without window
      *                           functions on the default `on` setting — set
@@ -175,7 +175,16 @@ final class WindowedRelationBatch
         // inner query carries no ORDER BY to strip.
         $builder = $this->innerQuery($shape, $relatedClass, $parentMetadata, $parentIds, $sortDirectives, $criteria, $extensions);
         $query = $builder->getQuery();
-        $innerSql = $query->getSQL();
+        try {
+            $innerSql = $query->getSQL();
+        } catch (QueryException $e) {
+            // An order expression the inner query can't take is read per parent instead.
+            if (\array_filter($sortDirectives, static fn(SortDirective $d): bool => $d->sort instanceof OrdersQueryBuilder) !== []) {
+                return null;
+            }
+
+            throw $e;
+        }
         \assert(\is_string($innerSql));
 
         $innerRsm = $this->reflectResultSetMapping($query);
@@ -358,11 +367,12 @@ final class WindowedRelationBatch
      *
      * The pivot batch reads through this with `$nullsLargest`, so each term orders NULL as
      * the largest value behind a `CASE WHEN ... IS NULL` term, as every page does. Without it
-     * NULLs fall where the engine puts them.
+     * NULLs fall where the engine puts them, except in a term whose third element is true,
+     * as an {@see OrdersQueryBuilder} orders.
      * The inner query selects scalars only, so the rows are scalars; the caller loads the
      * related rows by id.
      *
-     * @param list<array{0: string, 1: bool}> $orderBy result alias and whether it descends
+     * @param list<array{0: string, 1: bool, 2?: bool}> $orderBy result alias, whether it descends and whether its NULL is the largest value
      *
      * @return list<array<int|string, mixed>>
      */
@@ -377,10 +387,11 @@ final class WindowedRelationBatch
 
         $parentAlias = $this->scalarAlias($innerRsm, BatchScope::PARENT_DISCRIMINATOR_ALIAS);
         $terms = [];
-        foreach ($orderBy as [$resultAlias, $descending]) {
+        foreach ($orderBy as $term) {
+            [$resultAlias, $descending] = $term;
             $column = 'w.' . $this->scalarAlias($innerRsm, $resultAlias);
             // A keyset orders NULL as the largest value, as the cursor it mints expects.
-            if ($nullsLargest) {
+            if ($nullsLargest || ($term[2] ?? false)) {
                 $terms[] = \sprintf('CASE WHEN %s IS NULL THEN 1 ELSE 0 END %s', $column, $descending ? 'DESC' : 'ASC');
             }
             $terms[] = \sprintf('%s %s', $column, $descending ? 'DESC' : 'ASC');
@@ -701,8 +712,9 @@ final class WindowedRelationBatch
     }
 
     /**
-     * Projects each sort field as a `jsonapi_sort_<n>` scalar the window ORDER BY reads
-     * back off the RSM, since the inner query selects no entity.
+     * Projects each sort field, or {@see OrdersQueryBuilder} expression, as a
+     * `jsonapi_sort_<n>` scalar the window ORDER BY reads back off the RSM, since the inner
+     * query selects no entity.
      *
      * @param ClassMetadata<object>     $relatedMetadata
      * @param array<int, SortDirective> $sortDirectives
@@ -711,6 +723,11 @@ final class WindowedRelationBatch
     {
         foreach ($sortDirectives as $i => $directive) {
             $sort = $directive->sort;
+            if ($sort instanceof OrdersQueryBuilder) {
+                $builder->addSelect(\sprintf('%s AS %s', $this->sortHandler->queryExpression($sort, $builder, 'related')->dqlFor(0), DoctrineKeyset::windowAlias($i)));
+
+                continue;
+            }
             \assert($sort instanceof SortByField);
             $column = match (true) {
                 // A sort reaching through relations reads the column its scoped joins reach.
@@ -969,7 +986,8 @@ final class WindowedRelationBatch
 
     /**
      * `$directives` when every one sorts by a {@see SortByField} (a column + direction the
-     * native window can express), else null: a custom sort is read per parent.
+     * native window can express) or an {@see OrdersQueryBuilder}, whose expression it
+     * selects, else null: any other custom sort is read per parent.
      *
      * @param list<SortDirective> $directives
      *
@@ -978,7 +996,7 @@ final class WindowedRelationBatch
     private function fieldSortsOnly(array $directives): ?array
     {
         foreach ($directives as $directive) {
-            if (!$directive->sort instanceof SortByField) {
+            if (!$directive->sort instanceof SortByField && !$directive->sort instanceof OrdersQueryBuilder) {
                 return null;
             }
         }

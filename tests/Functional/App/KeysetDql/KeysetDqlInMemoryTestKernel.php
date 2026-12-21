@@ -8,6 +8,7 @@ use haddowg\JsonApiBundle\DataProvider\InMemoryDataProvider;
 use haddowg\JsonApiBundle\JsonApiBundle;
 use haddowg\JsonApiBundle\Routing\JsonApiRouteLoader;
 use haddowg\JsonApiBundle\Tests\Functional\App\PinnedConfigDefaults;
+use haddowg\JsonApiBundle\Tests\Functional\App\RelationOrder\CollectingLogger;
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
 use Symfony\Component\Config\Loader\LoaderInterface;
@@ -19,6 +20,8 @@ use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 final class KeysetDqlInMemoryTestKernel extends Kernel
 {
     use MicroKernelTrait;
+
+    public static string $variant = 'keyed';
 
     public function registerBundles(): iterable
     {
@@ -38,7 +41,7 @@ final class KeysetDqlInMemoryTestKernel extends Kernel
 
     public function getCacheDir(): string
     {
-        return \sys_get_temp_dir() . '/json-api-symfony-tests/keyset-dql-memory-cache/' . $this->environment;
+        return \sys_get_temp_dir() . '/json-api-symfony-tests/keyset-dql-memory-cache/' . static::$variant . '/' . $this->environment;
     }
 
     public function getLogDir(): string
@@ -67,7 +70,12 @@ final class KeysetDqlInMemoryTestKernel extends Kernel
             ->autowire()
             ->autoconfigure();
 
-        $services->set(TeamResource::class);
+        if (static::$variant === 'queryOrdered') {
+            $services->set(QueryOrderedInMemoryTeamResource::class);
+            $services->set('logger', CollectingLogger::class)->public();
+        } else {
+            $services->set(TeamResource::class);
+        }
         $services->set(LeagueResource::class);
         $services->set(DivisionResource::class);
 

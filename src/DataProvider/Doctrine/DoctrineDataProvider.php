@@ -2214,8 +2214,11 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
         if ($window instanceof OffsetWindow) {
             $orderBy = $this->windowSortColumns($criteria, $this->entityManager->getClassMetadata($this->entityClassFor($relatedType)));
-            if ($orderBy !== null && $this->windowFunctions && WindowedRelationBatch::readsQueryInternals()) {
-                return $this->fetchWindowedPivotBatch($parentType, $parents, $relatedType, $relation, $criteria, $window, $orderBy, $request);
+            $batch = $orderBy !== null && $this->windowFunctions && WindowedRelationBatch::readsQueryInternals()
+                ? $this->fetchWindowedPivotBatch($parentType, $parents, $relatedType, $relation, $criteria, $window, $orderBy, $request)
+                : null;
+            if ($batch !== null) {
+                return $batch;
             }
         }
 
@@ -2255,10 +2258,13 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      * `COUNT(*) OVER` the parent's distinct members. A count-free one caps at the page
      * plus one and reads the surplus row as `hasMore`. Only the page's far members load.
      * The results match the single-parent query's: a counted page carries its total, a
-     * count-free page is windowed with `hasMore`.
+     * count-free page is windowed with `hasMore`. An {@see OrdersQueryBuilder} sort is
+     * projected as its expression, ordered with null as the largest value as the
+     * single-parent query orders it. `null` when such an expression is one the window
+     * query can't take, which the caller reads per parent.
      *
-     * @param list<object>                    $parents
-     * @param list<array{0: string, 1: bool}> $orderBy the DQL path of each sort column and whether it descends
+     * @param list<object>                                        $parents
+     * @param list<array{0: string|OrdersQueryBuilder, 1: bool}> $orderBy the DQL path of each sort column, or the sort building its expression, and whether it descends
      */
     private function fetchWindowedPivotBatch(
         string $parentType,
@@ -2269,19 +2275,31 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         OffsetWindow $window,
         array $orderBy,
         JsonApiRequestInterface $request,
-    ): RelatedBatch {
+    ): ?RelatedBatch {
         $order = [];
-        $builder = $this->pivotBatchIdsQuery($relatedType, $parents, $relation, $criteria, $request, static function (QueryBuilder $builder) use ($orderBy, &$order): void {
+        $sorts = $this->sortHandler;
+        $builder = $this->pivotBatchIdsQuery($relatedType, $parents, $relation, $criteria, $request, static function (QueryBuilder $builder) use ($orderBy, &$order, $sorts): void {
             foreach ($orderBy as $i => [$path, $descending]) {
                 $alias = DoctrineKeyset::windowAlias($i);
-                $builder->addSelect(\sprintf('%s AS %s', $path, $alias));
-                $order[] = [$alias, $descending];
+                $expression = $path instanceof OrdersQueryBuilder ? $sorts->queryExpression($path, $builder, self::ROOT_ALIAS)->dqlFor(0) : $path;
+                $builder->addSelect(\sprintf('%s AS %s', $expression, $alias));
+                $order[] = [$alias, $descending, $path instanceof OrdersQueryBuilder];
             }
         });
 
         $countable = $criteria->wantsCount;
         $rowCap = $window->offset + $window->limit + ($countable ? 0 : 1);
-        $byParent = $this->pivotRowsByParent($this->windowRowsInOrder($builder, $order, $rowCap, $countable, nullsLargest: true), $parentType, $parents);
+        try {
+            $rows = $this->windowRowsInOrder($builder, $order, $rowCap, $countable, nullsLargest: true);
+        } catch (QueryException $e) {
+            // An order expression the window query can't take is read per parent.
+            if (\array_filter($orderBy, static fn(array $column): bool => $column[0] instanceof OrdersQueryBuilder) === []) {
+                throw $e;
+            }
+
+            return null;
+        }
+        $byParent = $this->pivotRowsByParent($rows, $parentType, $parents);
 
         // Only the page's members load. A member deleted before its load keeps its row,
         // so the page still counts it for hasMore.
@@ -2407,13 +2425,14 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      * else the criteria's default order, as the DQL path of each column on its alias and
      * whether it descends. A pivot field's key routes to the `pivot` join through the
      * criteria's `aliasOf`, every other key to the far entity. An unknown requested key is
-     * the same `400` the single-parent query raises. Null when a directive is not a plain
-     * {@see SortByField}: a sort arm writes its own ORDER BY, which the window cannot
-     * project, so that page reads per parent.
+     * the same `400` the single-parent query raises. An {@see OrdersQueryBuilder} is
+     * returned itself, for the window to select its expression on the far entity. Null when
+     * any other directive is not a plain {@see SortByField}: a sort arm writes its own
+     * ORDER BY, which the window cannot project, so that page reads per parent.
      *
      * @param ClassMetadata<object> $relatedMetadata
      *
-     * @return list<array{0: string, 1: bool}>|null
+     * @return list<array{0: string|OrdersQueryBuilder, 1: bool}>|null
      */
     private function windowSortColumns(CollectionCriteria $criteria, ClassMetadata $relatedMetadata): ?array
     {
@@ -2432,6 +2451,11 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $columns = [];
         foreach ($directives as $directive) {
             $sort = $directive->sort;
+            if ($sort instanceof OrdersQueryBuilder && !isset($criteria->aliasOf[$sort->key()])) {
+                $columns[] = [$sort, $directive->descending];
+
+                continue;
+            }
             // A sort reaching through relations joins them, which only the applier does.
             if (!$sort instanceof SortByField || $sort->through !== null || \str_contains($sort->column, '.')) {
                 return null;
@@ -2512,7 +2536,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      * A pivot window's rows, in `ROW_NUMBER` order, since the outer select of the window
      * carries no ORDER BY ({@see WindowedRelationBatch::windowRows()}).
      *
-     * @param list<array{0: string, 1: bool}> $orderBy
+     * @param list<array{0: string, 1: bool, 2?: bool}> $orderBy
      *
      * @return list<array<int|string, mixed>>
      */
@@ -2885,6 +2909,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         // hydrated rows are one per resource, so the total has to be too.
         $metadata = $this->entityManager->getClassMetadata($counter->getRootEntities()[0] ?? throw new \LogicException('The count query has no root entity.'));
         $counter->select(\sprintf('COUNT(DISTINCT %s)', DoctrineIdentifiers::entity($metadata, self::ROOT_ALIAS)));
+        BoundParameters::keepUsed($counter);
 
         $total = $counter->getQuery()->getSingleScalarResult();
 

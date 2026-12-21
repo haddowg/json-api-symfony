@@ -26,10 +26,17 @@ use haddowg\JsonApi\Resource\Filter\FilterInterface;
  * self-contained — value schema, OpenAPI shape, and execution — in one class.
  *
  * **Doctrine-only, and not portable.** It lives in the Doctrine namespace and runs only
- * on the Doctrine provider; the same `filter[<key>]` key is undeclared on the in-memory
- * provider, so a request there is a clean `400` (the unrecognised-filter boundary) — never
- * a silent non-match. A filter that must run on both providers ships a portable
- * {@see FilterInterface} plus an arm per store instead.
+ * on the Doctrine provider. A type served by another provider, such as the in-memory one,
+ * that declares it answers a request using it with a `500` `UnsupportedFilter`, never a
+ * silent non-match, and `cache:warmup` logs a warning naming the filter and the type. A
+ * filter that must run on both providers ships a portable {@see FilterInterface} plus an
+ * arm per store instead.
+ *
+ * As a child of a {@see \haddowg\JsonApi\Resource\Filter\WhereMatches} it must need no
+ * value, so it also implements core's
+ * {@see \haddowg\JsonApi\Resource\Filter\PresenceTriggeredFilter}. The toggle's `false`
+ * negates only the `WHERE` it adds, never a join, so keep a join it needs `LEFT` or move
+ * it into an `EXISTS`.
  *
  * Always bind the request value as a query parameter — never interpolate it into DQL —
  * and derive a collision-free parameter name off the running parameter count (the same

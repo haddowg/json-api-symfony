@@ -321,6 +321,7 @@ final class DoctrineLinkRows implements LinkRowQueryInterface, LinkRowKeysInterf
         $counter = clone $builder;
         $counter->resetDQLPart('orderBy');
         $counter->select(\sprintf('COUNT(%s)', self::ALIAS));
+        BoundParameters::keepUsed($counter);
         $total = $counter->getQuery()->getSingleScalarResult();
 
         return \is_numeric($total) ? (int) $total : 0;

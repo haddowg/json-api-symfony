@@ -27,9 +27,11 @@ use haddowg\JsonApi\Resource\Field\StoresIdentifiersInterface;
 use haddowg\JsonApi\Resource\Filter\FilterInterface;
 use haddowg\JsonApi\Resource\Filter\RelationHop;
 use haddowg\JsonApi\Resource\Filter\ThroughPathResolver;
+use haddowg\JsonApi\Resource\Filter\WhereGroup;
 use haddowg\JsonApi\Resource\MetaContext;
 use haddowg\JsonApi\Resource\RequestMetaContext;
 use haddowg\JsonApi\Resource\Sort\KeysetSortInterface;
+use haddowg\JsonApi\Resource\Sort\QueryKeysetSortInterface;
 use haddowg\JsonApi\Resource\Sort\RelationSorts;
 use haddowg\JsonApi\Resource\Sort\SortByField;
 use haddowg\JsonApi\Resource\Sort\SortDirective;
@@ -45,6 +47,10 @@ use haddowg\JsonApiBundle\Action\ActionScope;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterRegistry;
 use haddowg\JsonApiBundle\DataPersister\TransactionalDataPersisterInterface;
 use haddowg\JsonApiBundle\DataProvider\DataProviderRegistry;
+use haddowg\JsonApiBundle\DataProvider\Doctrine\AppliesToQueryBuilder;
+use haddowg\JsonApiBundle\DataProvider\Doctrine\DoctrineDataProvider;
+use haddowg\JsonApiBundle\DataProvider\Doctrine\Filter\WhereHasMatching;
+use haddowg\JsonApiBundle\DataProvider\Doctrine\OrdersQueryBuilder;
 use haddowg\JsonApiBundle\DataProvider\KeysCursorSortsInterface;
 use haddowg\JsonApiBundle\DataProvider\PivotAwareProviderInterface;
 use haddowg\JsonApiBundle\DataProvider\PivotFields;
@@ -130,9 +136,16 @@ use Symfony\Component\HttpKernel\CacheWarmer\CacheWarmerInterface;
  *    builds its filters per request, so it resolves then.
  *  - **A cursor page's sorts must key it.** A collection that may page by cursor, the
  *    type's own or a to-many's related collection, orders the page by keyset, which
- *    takes a {@see SortByField} or a {@see KeysetSortInterface}, and on a provider that
- *    implements {@see KeysCursorSortsInterface} one it can order by. A sort family
- *    resolves its sorts per request, so it is checked then.
+ *    takes a {@see SortByField}, a {@see KeysetSortInterface} or a
+ *    {@see QueryKeysetSortInterface}, and on a provider that implements
+ *    {@see KeysCursorSortsInterface} one it can order by. A sort family resolves its
+ *    sorts per request, so it is checked then.
+ *  - **Doctrine-only filters and sorts are warned about elsewhere.** A type served by a
+ *    provider other than the Doctrine one that declares an `AppliesToQueryBuilder` or
+ *    `WhereHasMatching` filter, or an `OrdersQueryBuilder` sort, logs a warning naming
+ *    the filter or sort and the type: no other provider applies them, so a request
+ *    using one is a `500`. It is a warning rather than a failure because a custom
+ *    provider may apply them itself.
  *  - **A before-commit check needs a transaction to roll back.** A type whose resource
  *    implements {@see ValidatesBeforeCommitInterface} or {@see NamesParentsToValidateInterface}
  *    must be written through a {@see TransactionalDataPersisterInterface}, or a failed
@@ -206,6 +219,7 @@ final class ServableResourceWarmer implements CacheWarmerInterface
                 $this->guardDocumentMeta($serverName, $type);
                 $this->guardDeclaredMeta($serverName, $type);
                 $this->guardCursorSorts($serverName, $type);
+                $this->warnDoctrineOnlyCriteria($serverName, $type);
                 $this->guardBeforeCommitTransaction($serverName, $type);
             }
 
@@ -570,13 +584,14 @@ final class ServableResourceWarmer implements CacheWarmerInterface
                 continue;
             }
 
-            if (!$sort instanceof KeysetSortInterface) {
+            if (!$sort instanceof KeysetSortInterface && !$sort instanceof QueryKeysetSortInterface) {
                 throw new \LogicException(\sprintf(
-                    '%s pages by cursor, but its sort "%s" (%s) does not implement %s, so a cursor page cannot be ordered by it. Implement it on the sort, or page the collection by number or offset.',
+                    '%s pages by cursor, but its sort "%s" (%s) implements neither %s nor %s, so a cursor page cannot be ordered by it. Implement one on the sort, or page the collection by number or offset.',
                     $collection,
                     $sort->key(),
                     $sort::class,
                     KeysetSortInterface::class,
+                    QueryKeysetSortInterface::class,
                 ));
             }
 
@@ -590,6 +605,73 @@ final class ServableResourceWarmer implements CacheWarmerInterface
                 ));
             }
         }
+    }
+
+    /**
+     * Logs a warning for each Doctrine-only filter or sort `$type` declares, its
+     * relations' included, when the provider serving the type they run against is not the
+     * Doctrine one: an `AppliesToQueryBuilder` or `WhereHasMatching` filter, at any depth of
+     * a group, and an `OrdersQueryBuilder` sort. Another provider raises a `500` for them
+     * unless it applies them itself.
+     */
+    private function warnDoctrineOnlyCriteria(string $serverName, string $type): void
+    {
+        if ($this->logger === null) {
+            return;
+        }
+
+        $server = $this->servers->get($serverName);
+        $resource = $this->typeMetadata->resourceFor($server, $type);
+        if ($resource === null) {
+            return;
+        }
+
+        $declared = [[$type, null, [...$resource->allFilters(), ...$resource->allSorts(), ...\array_map(static fn(SortDirective $d): SortInterface => $d->sort, $resource->defaultSort())]]];
+        foreach ($resource->allFields() as $relation) {
+            if ($relation instanceof RelationInterface && \count($relation->relatedTypes()) === 1) {
+                $declared[] = [$relation->relatedTypes()[0], $relation, [...$relation->allFilters(), ...$relation->sorts(), ...\array_map(static fn(SortDirective $d): SortInterface => $d->sort, $relation instanceof DefaultSortedRelationInterface ? $relation->defaultSort() : [])]];
+            }
+        }
+
+        foreach ($declared as [$runsOn, $relation, $items]) {
+            $provider = $this->providers->supportsType($runsOn) ? $this->providers->forType($runsOn) : null;
+            if ($provider === null || $provider instanceof DoctrineDataProvider) {
+                continue;
+            }
+
+            foreach (self::doctrineOnly($items) as $item) {
+                $this->logger->warning(\sprintf(
+                    'The %s "%s" (%s) of %s runs only on the Doctrine provider, but type "%s" is served by %s, so a request using it is a 500 unless that provider applies it itself.',
+                    $item instanceof SortInterface ? 'sort' : 'filter',
+                    $item->key(),
+                    $item::class,
+                    $relation !== null ? \sprintf('relation "%s" on type "%s"', $relation->name(), $type) : \sprintf('type "%s"', $type),
+                    $runsOn,
+                    $provider::class,
+                ), ['type' => $type, 'server' => $serverName]);
+            }
+        }
+    }
+
+    /**
+     * The Doctrine-only filters and sorts among `$items`, a group's children included.
+     *
+     * @param list<FilterInterface|SortInterface> $items
+     *
+     * @return list<FilterInterface|SortInterface>
+     */
+    private static function doctrineOnly(array $items): array
+    {
+        $found = [];
+        foreach ($items as $item) {
+            if ($item instanceof WhereGroup) {
+                \array_push($found, ...self::doctrineOnly($item->children));
+            } elseif ($item instanceof AppliesToQueryBuilder || $item instanceof WhereHasMatching || $item instanceof OrdersQueryBuilder) {
+                $found[] = $item;
+            }
+        }
+
+        return $found;
     }
 
     private static function pagesByCursor(?PaginatorInterface $paginator): bool

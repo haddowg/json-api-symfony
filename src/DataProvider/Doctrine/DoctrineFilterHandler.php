@@ -32,11 +32,13 @@ use haddowg\JsonApi\Resource\Filter\UnsupportedFilter;
 use haddowg\JsonApi\Resource\Filter\Where;
 use haddowg\JsonApi\Resource\Filter\WhereAll;
 use haddowg\JsonApi\Resource\Filter\WhereAny;
+use haddowg\JsonApi\Resource\Filter\WhereColumn;
 use haddowg\JsonApi\Resource\Filter\WhereDoesntHave;
 use haddowg\JsonApi\Resource\Filter\WhereHas;
 use haddowg\JsonApi\Resource\Filter\WhereIdIn;
 use haddowg\JsonApi\Resource\Filter\WhereIdNotIn;
 use haddowg\JsonApi\Resource\Filter\WhereIn;
+use haddowg\JsonApi\Resource\Filter\WhereMatches;
 use haddowg\JsonApi\Resource\Filter\WhereMorph;
 use haddowg\JsonApi\Resource\Filter\WhereNotIn;
 use haddowg\JsonApi\Resource\Filter\WhereNotNull;
@@ -81,6 +83,16 @@ use haddowg\JsonApiBundle\DataProvider\ReadsFilterPathsInterface;
  *   fixed-child group a canned toggle, and groups nest (a group child re-enters
  *   here). A `->fixed()` `Where` needs no arm of its own: its pinned value rides
  *   the existing `deserialize` seam, so the {@see Where} arm runs it unchanged.
+ * - {@see WhereMatches} is a boolean toggle over its children: `true` ANDs their
+ *   captured predicates, `false` keeps every other row as
+ *   `CASE WHEN (<children>) THEN 1 ELSE 0 END = 0`, so a row whose condition SQL can't
+ *   decide (a null under a comparison) falls under `false` and the two values together
+ *   are always the whole collection. Only a child's `WHERE` is negated, never a join it
+ *   adds, so a custom child keeps its joins `LEFT` or moves them into an `EXISTS`.
+ * - {@see WhereColumn} compares two columns of the row. With `through()` its second
+ *   column is read on the row a path of to-one relations reaches, in the same scoped
+ *   correlated `EXISTS` a traversal builds, the leaf comparing the reached column
+ *   with the outer row's.
  * - {@see WhereHas}/{@see WhereDoesntHave}, {@see WhereThrough} and the bundle's
  *   {@see WhereHasMatching} are relationship filters: each matches rows whose
  *   named relationship has at least one related row (optionally narrowed). All
@@ -254,6 +266,8 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
         return match (true) {
             // Server-composed boolean groups: recurse each child into a captured
             // predicate and combine with andX()/orX() as one composite andWhere.
+            $filter instanceof WhereMatches => $this->whereMatches($query, $filter, $value, $alias),
+            $filter instanceof WhereColumn => $this->whereColumn($query, $filter, $alias),
             $filter instanceof WhereAll => $this->whereAll($query, $filter, $value, $alias),
             $filter instanceof WhereAny => $this->whereAny($query, $filter, $value, $alias),
             $filter instanceof Where => $this->where($filter, $query, $value, $alias),
@@ -1296,6 +1310,66 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
         $this->applyComparison($query, $query, $path, $filter->operator, $expected, $filter->key());
 
         return $query;
+    }
+
+    /**
+     * Toggle ({@see WhereMatches}): `true` keeps the rows every child matches, `false`
+     * every other row. The children need no value, so none is passed down. The `false`
+     * side is the `CASE` form rather than `NOT`, so a child SQL evaluates as unknown
+     * counts as not matching and its row falls under `false`.
+     */
+    private function whereMatches(QueryBuilder $query, WhereMatches $filter, mixed $value, string $alias): QueryBuilder
+    {
+        $wanted = $filter->matches($value);
+        $parts = $this->childPredicates($query, $filter->children, null, $alias);
+        $condition = \count($parts) === 1 ? $parts[0] : '(' . \implode(') AND (', $parts) . ')';
+
+        return $query->andWhere($wanted
+            ? \sprintf('(%s)', $condition)
+            : \sprintf('CASE WHEN %s THEN 1 ELSE 0 END = 0', $condition));
+    }
+
+    /**
+     * Column comparison ({@see WhereColumn}): the row's first column against its second,
+     * or with a path, an `EXISTS` over the rows the path reaches and their types' scopes
+     * admit, comparing the reached column with the row's first column.
+     */
+    private function whereColumn(QueryBuilder $query, WhereColumn $filter, string $alias): QueryBuilder
+    {
+        $own = $this->columnOf($query, $alias, $this->pivotColumn($filter->column, $alias));
+        if ($filter->throughRelations() === null) {
+            return $query->andWhere(\sprintf('%s %s %s', $own, $filter->operator, $this->columnOf($query, $alias, $this->pivotColumn($filter->otherColumn, $alias))));
+        }
+
+        $path = $filter->resolvedThrough();
+        \assert($path !== null);
+        $reached = $filter->atLeaf()->otherColumn;
+        $sub = $this->existsSubquery(
+            $query,
+            $path->storageSegments(),
+            function (QueryBuilder $sub, string $leafAlias) use ($filter, $reached, $own): void {
+                $sub->andWhere(\sprintf('%s %s %s', $own, $filter->operator, $this->columnOf($sub, $leafAlias, $reached)));
+            },
+            $alias,
+            true,
+            \array_map(static fn(RelationHop $hop): RelationInterface => $hop->relation, $path->hops),
+        );
+
+        return $query->andWhere($query->expr()->exists($sub->getDQL()));
+    }
+
+    /**
+     * The DQL reading `$column` of the entity `$alias` names: its path, or the id it holds
+     * through `IDENTITY()` when it is a to-one association.
+     */
+    private function columnOf(QueryBuilder $query, string $alias, string $column): string
+    {
+        $path = $this->path($column, $alias);
+        $metadata = $this->metadataOfAlias($query, $alias);
+
+        return $metadata !== null && $metadata->hasAssociation($column) && $metadata->isSingleValuedAssociation($column)
+            ? \sprintf('IDENTITY(%s)', $path)
+            : $path;
     }
 
     /**

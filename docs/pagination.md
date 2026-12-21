@@ -338,7 +338,9 @@ A family that resolves to a field sort needs nothing more. One that resolves to 
 custom sort, or any custom sort, orders a cursor page only when the sort implements
 core's `KeysetSortInterface` and, on Doctrine, its arm implements
 `DoctrineKeysetSortArmInterface`; see
-[custom sorts under a cursor](doctrine.md#custom-sorts-under-a-cursor). The level then
+[custom sorts under a cursor](doctrine.md#custom-sorts-under-a-cursor). A Doctrine sort
+implementing [`OrdersQueryBuilder`](doctrine.md#self-applying-sorts-ordersquerybuilder)
+needs neither: the cursor reads its value back from the query. The level then
 follows the same NULL=largest order as a nullable column. A declared sort without both
 fails `cache:warmup`. A family resolves its sorts per request, so one that resolves to
 such a sort is a `500` `UnsupportedSort` when a request uses it.

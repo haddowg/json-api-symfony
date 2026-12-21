@@ -52,12 +52,22 @@ abstract class KeysetDqlConformanceTestCase extends JsonApiFunctionalTestCase
         '/divisions/1' => ['rankedTeams' => [['5', '2'], ['4', '1']], 'tieredTeams' => [['1', '6'], ['2', '5']], 'pointedTeams' => [['3', '5'], ['4', '1']]],
     ];
 
+    /**
+     * Each parent's relations whose first page renders with it, and their first two pages.
+     *
+     * @return array<string, array<string, array{list<string>, list<string>}>>
+     */
+    protected function renderedPages(): array
+    {
+        return self::RENDERED_PAGES;
+    }
+
     #[Test]
     #[Group('spec:fetching-includes')]
     #[Group('spec:fetching-pagination')]
     public function anIncludedFirstPageFollowsTheSortAndLinksToPageTwo(): void
     {
-        foreach (self::RENDERED_PAGES as $parent => $relations) {
+        foreach ($this->renderedPages() as $parent => $relations) {
             $document = $this->document($parent . '?include=' . \implode(',', \array_keys($relations)));
 
             $included = [];
@@ -80,7 +90,7 @@ abstract class KeysetDqlConformanceTestCase extends JsonApiFunctionalTestCase
     #[Group('spec:fetching-pagination')]
     public function aLinkageFirstPageFollowsTheSortAndLinksToPageTwo(): void
     {
-        foreach (self::RENDERED_PAGES as $parent => $relations) {
+        foreach ($this->renderedPages() as $parent => $relations) {
             $document = $this->document($parent);
             self::assertArrayNotHasKey('included', $document);
 

@@ -28,6 +28,10 @@ class ThrLeadEntity
         #[ORM\ManyToOne(targetEntity: ThrCampaignEntity::class, inversedBy: 'leads')]
         #[ORM\JoinColumn(name: 'campaign_id', referencedColumnName: 'id', nullable: true)]
         public ?ThrCampaignEntity $campaign = null,
+        #[ORM\Column(nullable: true)]
+        public ?int $revision = null,
+        #[ORM\Column(nullable: true)]
+        public ?int $publishedRevision = null,
     ) {
         $this->templates = new ArrayCollection();
     }
