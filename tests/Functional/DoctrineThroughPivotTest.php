@@ -57,6 +57,7 @@ final class DoctrineThroughPivotTest extends JsonApiFunctionalTestCase
     protected function tearDown(): void
     {
         ThroughPivotTestKernel::$broken = null;
+        ThroughPivotTestKernel::$windowFunctions = true;
         parent::tearDown();
     }
 
@@ -184,6 +185,77 @@ final class DoctrineThroughPivotTest extends JsonApiFunctionalTestCase
 
             $whole = $this->document('/tpTracks?include=playlists&relatedQuery[playlists][sort]=' . $sort, ['HTTP_ACCEPT' => self::QUERIES_ACCEPT]);
             self::assertSame(['1' => $expected, '2' => ['1'], '3' => ['3']], $this->linkageByParent($whole, 'playlists'), $sort);
+        }
+    }
+
+    #[Test]
+    public function aNumberedPivotIncludeSortedThroughARelationReadsOneWindow(): void
+    {
+        // Track 2 is also on Night, added by sam, so its pages compare a hidden adder too.
+        $this->addEntry(5, 3, 2, 'sam');
+
+        // Morning's curator is kim, Evening's sam and Night's kim. Track 2's Morning was
+        // added by a hidden user, whose name the sort reads as null, so its first member is
+        // whichever end the null sorts to.
+        $expected = [
+            'curator' => ['1' => '1', '2' => '1', '3' => '3'],
+            '-curator' => ['1' => '2', '2' => '1', '3' => '3'],
+            'adder' => ['1' => '2', '2' => null, '3' => '3'],
+            '-adder' => ['1' => '1', '2' => null, '3' => '3'],
+        ];
+        $hiddenFirst = [];
+        foreach ($expected as $sort => $firstByParent) {
+            $logger = static::getContainer()->get(QueryCountingLogger::class);
+            \assert($logger instanceof QueryCountingLogger);
+            $logger->reset();
+            $document = $this->document('/tpTracks?include=pagedPlaylists&relatedQuery[pagedPlaylists][sort]=' . $sort, ['HTTP_ACCEPT' => self::QUERIES_ACCEPT]);
+
+            $pivotReads = \array_values(\array_filter($logger->statements(), static fn(string $sql): bool => \str_contains($sql, 'tp_entry')));
+            self::assertCount(1, $pivotReads, $sort . ":\n" . \implode("\n", $pivotReads));
+            self::assertStringContainsString('ROW_NUMBER', $pivotReads[0], $sort);
+
+            foreach ($firstByParent as $track => $first) {
+                $included = $this->includedRelationship($document, (string) $track, 'pagedPlaylists');
+                $endpoint = $this->document('/tpTracks/' . $track . '/relationships/pagedPlaylists?sort=' . $sort);
+                $ids = $this->idsOf(['data' => $included['data'] ?? null]);
+                if ($first === null) {
+                    $hiddenFirst[$sort] = $ids;
+                } else {
+                    self::assertSame([$first], $ids, $sort . ' on track ' . $track);
+                }
+                // The same members, meta.pivot and page links as the relationship endpoint.
+                self::assertSame(\json_encode($endpoint['data'] ?? null), \json_encode($included['data'] ?? null), $sort . ' on track ' . $track);
+                foreach (['first', 'next'] as $link) {
+                    self::assertSame(self::at($endpoint, 'links', $link), self::at($included, 'links', $link), $sort . ' ' . $link . ' on track ' . $track);
+                }
+            }
+        }
+
+        // The hidden adder's row is first one way and last the other, never dropped.
+        self::assertEqualsCanonicalizing([['1'], ['3']], [$hiddenFirst['adder'] ?? null, $hiddenFirst['-adder'] ?? null]);
+    }
+
+    #[Test]
+    public function aNumberedPivotIncludeSortedThroughARelationReadsPerParentWithoutWindowFunctions(): void
+    {
+        self::ensureKernelShutdown();
+        ThroughPivotTestKernel::$windowFunctions = false;
+        try {
+            self::bootKernel(['debug' => false]);
+            $this->afterBoot();
+            $logger = static::getContainer()->get(QueryCountingLogger::class);
+            \assert($logger instanceof QueryCountingLogger);
+            $logger->reset();
+
+            $document = $this->document('/tpTracks?include=pagedPlaylists&relatedQuery[pagedPlaylists][sort]=adder', ['HTTP_ACCEPT' => self::QUERIES_ACCEPT]);
+
+            $pivotReads = \array_values(\array_filter($logger->statements(), static fn(string $sql): bool => \str_contains($sql, 'tp_entry')));
+            self::assertCount(3, $pivotReads, \implode("\n", $pivotReads));
+            self::assertSame([], \array_values(\array_filter($pivotReads, static fn(string $sql): bool => \str_contains($sql, 'ROW_NUMBER'))));
+            self::assertSame(['1' => ['2'], '2' => ['1'], '3' => ['3']], $this->linkageByParent($document, 'pagedPlaylists'));
+        } finally {
+            self::ensureKernelShutdown();
+            ThroughPivotTestKernel::$windowFunctions = true;
         }
     }
 
@@ -494,6 +566,52 @@ final class DoctrineThroughPivotTest extends JsonApiFunctionalTestCase
         }
 
         return $ids;
+    }
+
+    /**
+     * The relationship object `$relation` of the resource `$id` in `$document`'s primary data.
+     *
+     * @param array<string, mixed> $document
+     *
+     * @return array<string, mixed>
+     */
+    private function includedRelationship(array $document, string $id, string $relation): array
+    {
+        $data = self::at($document, 'data');
+        self::assertIsArray($data);
+        foreach ($data as $resource) {
+            if (\is_array($resource) && ($resource['id'] ?? null) === $id) {
+                $object = self::at($resource, 'relationships', $relation);
+                self::assertIsArray($object);
+
+                /** @var array<string, mixed> $object */
+                return $object;
+            }
+        }
+
+        self::fail(\sprintf('No resource "%s" in the document.', $id));
+    }
+
+    /**
+     * Links track `$track` to playlist `$playlist`, added by the user named `$adder`.
+     */
+    private function addEntry(int $id, int $playlist, int $track, string $adder): void
+    {
+        $entityManager = static::getContainer()->get('doctrine.orm.entity_manager');
+        \assert($entityManager instanceof EntityManagerInterface);
+        $playlistEntity = $entityManager->find(TpPlaylistEntity::class, $playlist);
+        $trackEntity = $entityManager->find(TpTrackEntity::class, $track);
+        \assert($playlistEntity instanceof TpPlaylistEntity && $trackEntity instanceof TpTrackEntity);
+        $entityManager->persist(new TpEntryEntity(
+            $id,
+            $playlistEntity,
+            $trackEntity,
+            3,
+            new \DateTimeImmutable('2026-05-10T00:00:00Z'),
+            $entityManager->getRepository(TpUserEntity::class)->findOneBy(['name' => $adder]),
+        ));
+        $entityManager->flush();
+        $entityManager->clear();
     }
 
     /**

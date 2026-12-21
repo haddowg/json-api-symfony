@@ -2196,9 +2196,9 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      * A windowed include (an offset page) wraps the ids query in a per-parent
      * `ROW_NUMBER` window, and a counted one adds the per-parent total, so each parent
      * reads at most a page. A first cursor page is the same window ordered by the keyset.
-     * Window functions turned off, a sort that is not a plain column, a counted cursor
-     * page or one past a boundary falls back to the single-parent query per parent, as
-     * the other windowed batch arms do.
+     * Window functions turned off, a sort a sort arm writes, a counted cursor page or one
+     * past a boundary falls back to the single-parent query per parent, as the other
+     * windowed batch arms do.
      *
      * @param list<object> $parents
      */
@@ -2213,9 +2213,9 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $window = $criteria->window;
 
         if ($window instanceof OffsetWindow) {
-            $orderBy = $this->windowSortColumns($criteria, $this->entityManager->getClassMetadata($this->entityClassFor($relatedType)));
+            $orderBy = $this->windowSortColumns($criteria, $this->entityManager->getClassMetadata($this->entityClassFor($relatedType)), $sortPaths);
             $batch = $orderBy !== null && $this->windowFunctions && WindowedRelationBatch::readsQueryInternals()
-                ? $this->fetchWindowedPivotBatch($parentType, $parents, $relatedType, $relation, $criteria, $window, $orderBy, $request)
+                ? $this->fetchWindowedPivotBatch($parentType, $parents, $relatedType, $relation, $criteria, $window, $orderBy, $request, $sortPaths)
                 : null;
             if ($batch !== null) {
                 return $batch;
@@ -2260,11 +2260,13 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      * The results match the single-parent query's: a counted page carries its total, a
      * count-free page is windowed with `hasMore`. An {@see OrdersQueryBuilder} sort is
      * projected as its expression, ordered with null as the largest value as the
-     * single-parent query orders it. `null` when such an expression is one the window
-     * query can't take, which the caller reads per parent.
+     * single-parent query orders it, and a sort reaching through relations as the column its
+     * scoped joins reach, ordered as the window orders a column. `null` when an expression
+     * is one the window query can't take, which the caller reads per parent.
      *
-     * @param list<object>                                        $parents
-     * @param list<array{0: string|OrdersQueryBuilder, 1: bool}> $orderBy the DQL path of each sort column, or the sort building its expression, and whether it descends
+     * @param list<object>                                                     $parents
+     * @param list<array{0: string|OrdersQueryBuilder|SortByField, 1: bool}> $orderBy the DQL path of each sort column, or the sort building its expression or reaching through relations, and whether it descends
+     * @param FilterPaths|null                                                 $sortPaths the paths a sort reaching through relations reads them with
      */
     private function fetchWindowedPivotBatch(
         string $parentType,
@@ -2275,13 +2277,22 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         OffsetWindow $window,
         array $orderBy,
         JsonApiRequestInterface $request,
+        ?FilterPaths $sortPaths = null,
     ): ?RelatedBatch {
         $order = [];
         $sorts = $this->sortHandler;
-        $builder = $this->pivotBatchIdsQuery($relatedType, $parents, $relation, $criteria, $request, static function (QueryBuilder $builder) use ($orderBy, &$order, $sorts): void {
+        $through = static fn(SortByField $sort, QueryBuilder $builder): string => $sortPaths !== null
+            ? $sorts->withPaths($sortPaths, static fn(): string => $sorts->keysetExpression($sort, $builder, self::ROOT_ALIAS)->dql)
+            : $sorts->keysetExpression($sort, $builder, self::ROOT_ALIAS)->dql;
+        $builder = $this->pivotBatchIdsQuery($relatedType, $parents, $relation, $criteria, $request, static function (QueryBuilder $builder) use ($orderBy, &$order, $sorts, $through): void {
             foreach ($orderBy as $i => [$path, $descending]) {
                 $alias = DoctrineKeyset::windowAlias($i);
-                $expression = $path instanceof OrdersQueryBuilder ? $sorts->queryExpression($path, $builder, self::ROOT_ALIAS)->dqlFor(0) : $path;
+                $expression = match (true) {
+                    $path instanceof OrdersQueryBuilder => $sorts->queryExpression($path, $builder, self::ROOT_ALIAS)->dqlFor(0),
+                    // A sort reaching through relations reads the column its scoped joins reach.
+                    $path instanceof SortByField => $through($path, $builder),
+                    default => $path,
+                };
                 $builder->addSelect(\sprintf('%s AS %s', $expression, $alias));
                 $order[] = [$alias, $descending, $path instanceof OrdersQueryBuilder];
             }
@@ -2425,17 +2436,24 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      * else the criteria's default order, as the DQL path of each column on its alias and
      * whether it descends. A pivot field's key routes to the `pivot` join through the
      * criteria's `aliasOf`, every other key to the far entity. An unknown requested key is
-     * the same `400` the single-parent query raises. An {@see OrdersQueryBuilder} is
-     * returned itself, for the window to select its expression on the far entity. Null when
-     * any other directive is not a plain {@see SortByField}: a sort arm writes its own
-     * ORDER BY, which the window cannot project, so that page reads per parent.
+     * the same `400` the single-parent query raises. An {@see OrdersQueryBuilder}, and a
+     * {@see SortByField} reaching through relations, is returned itself, for the window to
+     * select its expression on the far entity. Null when any other directive is not a plain
+     * {@see SortByField}: a sort arm writes its own ORDER BY, which the window cannot
+     * project, so that page reads per parent.
+     *
+     * A sort reaching through relations comes back resolved against the related type, and
+     * `$paths` holds the paths it reads them with, as the applier decides them for the
+     * single-parent query: a requested sort through a relation the caller may not read is
+     * the same `403`.
      *
      * @param ClassMetadata<object> $relatedMetadata
      *
-     * @return list<array{0: string|OrdersQueryBuilder, 1: bool}>|null
+     * @return list<array{0: string|OrdersQueryBuilder|SortByField, 1: bool}>|null
      */
-    private function windowSortColumns(CollectionCriteria $criteria, ClassMetadata $relatedMetadata): ?array
+    private function windowSortColumns(CollectionCriteria $criteria, ClassMetadata $relatedMetadata, ?FilterPaths &$paths = null): ?array
     {
+        $paths = null;
         $requested = $criteria->queryParameters->sort;
         $directives = $requested === []
             ? $criteria->defaultSort
@@ -2449,6 +2467,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         }
 
         $columns = [];
+        $through = [];
         foreach ($directives as $directive) {
             $sort = $directive->sort;
             if ($sort instanceof OrdersQueryBuilder && !isset($criteria->aliasOf[$sort->key()])) {
@@ -2456,8 +2475,13 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
                 continue;
             }
-            // A sort reaching through relations joins them, which only the applier does.
-            if (!$sort instanceof SortByField || $sort->through !== null || \str_contains($sort->column, '.')) {
+            if ($sort instanceof SortByField && $sort->through !== null) {
+                $columns[] = [$sort, $directive->descending];
+                $through[\count($columns) - 1] = new KeysetColumn($sort->key(), $directive->descending, $sort);
+
+                continue;
+            }
+            if (!$sort instanceof SortByField || \str_contains($sort->column, '.')) {
                 return null;
             }
 
@@ -2466,6 +2490,15 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
                 ? DoctrineIdentifiers::path($relatedMetadata, self::ROOT_ALIAS)
                 : $alias . '.' . $sort->column;
             $columns[] = [$path, $directive->descending];
+        }
+
+        if ($through !== []) {
+            [$resolved, $paths] = $this->applier->keysetColumns($criteria, \array_values($through));
+            foreach (\array_keys($through) as $n => $index) {
+                $sort = $resolved[$n]->sort;
+                \assert($sort instanceof SortByField);
+                $columns[$index] = [$sort, $columns[$index][1]];
+            }
         }
 
         return $columns;

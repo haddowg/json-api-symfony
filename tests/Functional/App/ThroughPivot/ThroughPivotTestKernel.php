@@ -33,6 +33,8 @@ final class ThroughPivotTestKernel extends Kernel
 
     public static ?string $broken = null;
 
+    public static bool $windowFunctions = true;
+
     public function registerBundles(): iterable
     {
         yield new FrameworkBundle();
@@ -53,7 +55,7 @@ final class ThroughPivotTestKernel extends Kernel
 
     public function getCacheDir(): string
     {
-        return \sys_get_temp_dir() . '/json-api-symfony-tests/through-pivot-cache/' . (self::$broken ?? 'ok') . '-' . $this->environment;
+        return \sys_get_temp_dir() . '/json-api-symfony-tests/through-pivot-cache/' . (self::$broken ?? 'ok') . (self::$windowFunctions ? '' : '-unwindowed') . '-' . $this->environment;
     }
 
     public function getLogDir(): string
@@ -120,6 +122,7 @@ final class ThroughPivotTestKernel extends Kernel
             'base_uri' => 'https://example.test',
             'version' => '1.1',
             'openapi' => ['expose_in_prod' => true],
+            'doctrine' => ['window_functions' => self::$windowFunctions],
         ]);
 
         $services = $container->services()->defaults()->autowire()->autoconfigure();
