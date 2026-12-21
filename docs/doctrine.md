@@ -1253,7 +1253,7 @@ per-directive `descending` flag.
 
 Null sorts as the largest value on every page, offset and cursor alike, whatever the
 database's own placement: last ascending and first descending, as core's
-[null ordering rule](https://github.com/haddowg/json-api/blob/main/docs/adapters.md#null-sorts-last-on-every-page)
+[null ordering rule](https://github.com/haddowg/json-api/blob/main/docs/adapters.md#null-is-the-largest-value-on-every-page)
 asks of every adapter. A nullable column orders by a leading
 `CASE WHEN column IS NULL THEN 1 ELSE 0 END` term in the directive's direction, then the
 column; a column mapped `NOT NULL` orders by the column alone, so an index on it still
