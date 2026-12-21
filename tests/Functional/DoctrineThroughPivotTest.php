@@ -74,7 +74,7 @@ final class DoctrineThroughPivotTest extends JsonApiFunctionalTestCase
         $kim = new TpUserEntity(2, 'kim');
         $ghost = new TpUserEntity(3, 'ghost', hidden: true);
         $audrey = new TpAuditorEntity(1, 'audrey');
-        [$morning, $evening, $night] = [new TpPlaylistEntity(1, 'Morning'), new TpPlaylistEntity(2, 'Evening'), new TpPlaylistEntity(3, 'Night')];
+        [$morning, $evening, $night] = [new TpPlaylistEntity(1, 'Morning', $kim), new TpPlaylistEntity(2, 'Evening', $sam), new TpPlaylistEntity(3, 'Night', $kim)];
         $alpha = new TpAlbumEntity(1, 'Alpha');
         $beta = new TpAlbumEntity(2, 'Beta');
         $one = new TpTrackEntity(1, 'One', $alpha);
@@ -168,6 +168,22 @@ final class DoctrineThroughPivotTest extends JsonApiFunctionalTestCase
         foreach (['-added' => ['1' => ['2'], '2' => ['1'], '3' => ['3']], 'added' => ['1' => ['1'], '2' => ['1'], '3' => ['3']], 'adder' => ['1' => ['2'], '2' => ['1'], '3' => ['3']], '-adder' => ['1' => ['1'], '2' => ['1'], '3' => ['3']]] as $sort => $expected) {
             $document = $this->document('/tpTracks?include=cursorPlaylists&relatedQuery[cursorPlaylists][sort]=' . $sort, ['HTTP_ACCEPT' => self::QUERIES_ACCEPT]);
             self::assertSame($expected, $this->linkageByParent($document, 'cursorPlaylists'), $sort);
+        }
+    }
+
+    #[Test]
+    public function aPivotPageOrdersThroughTheFarMembersRelation(): void
+    {
+        // Morning's curator is kim and Evening's is sam, against the default newest-first order.
+        foreach (['curator' => ['1', '2'], '-curator' => ['2', '1']] as $sort => $expected) {
+            self::assertSame($expected, $this->cursorPages('/tpTracks/1/cursorPlaylists?sort=' . $sort), $sort);
+            self::assertSame($expected, $this->ids('/tpTracks/1/playlists?sort=' . $sort), $sort);
+
+            $first = $this->document('/tpTracks?include=cursorPlaylists&relatedQuery[cursorPlaylists][sort]=' . $sort, ['HTTP_ACCEPT' => self::QUERIES_ACCEPT]);
+            self::assertSame(['1' => [$expected[0]], '2' => ['1'], '3' => ['3']], $this->linkageByParent($first, 'cursorPlaylists'), $sort);
+
+            $whole = $this->document('/tpTracks?include=playlists&relatedQuery[playlists][sort]=' . $sort, ['HTTP_ACCEPT' => self::QUERIES_ACCEPT]);
+            self::assertSame(['1' => $expected, '2' => ['1'], '3' => ['3']], $this->linkageByParent($whole, 'playlists'), $sort);
         }
     }
 
