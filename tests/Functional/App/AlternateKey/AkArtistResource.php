@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace haddowg\JsonApiBundle\Tests\Functional\App\AlternateKey;
 
+use haddowg\JsonApi\Pagination\CursorPaginator;
+use haddowg\JsonApi\Pagination\PaginatorInterface;
 use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\HasMany;
 use haddowg\JsonApi\Resource\Field\Id;
@@ -23,7 +25,7 @@ class AkArtistResource extends AbstractResource
     public function fields(): array
     {
         return [
-            Id::make('identifier')->allowClientId(),
+            Id::make('identifier')->allowClientId()->sortable(),
             Str::make('name'),
             HasMany::make('albums', 'ak-albums')->readOnly()->withData(),
             HasMany::make('reviews', 'ak-reviews', 'artistId')->withData()->countable(),
@@ -43,8 +45,11 @@ class AkArtistResource extends AbstractResource
     {
         return [
             SortByField::make('name'),
-            // The id sort names the column its Id reads.
-            SortByField::make('id', 'identifier'),
         ];
+    }
+
+    public function pagination(?PaginatorInterface $serverDefault): ?PaginatorInterface
+    {
+        return CursorPaginator::make()->withDefaultSize(10);
     }
 }

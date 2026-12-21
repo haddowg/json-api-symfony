@@ -344,7 +344,7 @@ identifier. There's nothing else to declare. The Doctrine layer then compares
   `->through('artist')` filter or sort whose leaf is the artist's id, through the usual
   join or `EXISTS`.
 - Linkage renders `identifier`. A to-one rendered for its linkage alone reads it in one
-  `SELECT id, identifier ... WHERE id IN (...)` per page and related type, under the
+  `SELECT id, identifier ... WHERE id IN (...)` per relation and page, under the
   type's extensions, so a hidden target renders `null` and no target row loads. A
   to-many cut to its first page in one window query selects `identifier` in that query
   and loads no rows either; a `belongsToMany` with pivot fields renders each member's
@@ -371,8 +371,9 @@ collation decides letter case. A uuid-shaped id matches in lower or upper case, 
 uuid renders in lower case whatever case the column keeps; any other id matches as the
 column compares it, so a `_ci` MySQL column matches it in any case.
 
-`sort=id` sorts by the column its `SortByField` names. Declare
-`SortByField::make('id', 'identifier')` to sort by the alternate key.
+A sortable `Id`, `Id::make('identifier')->sortable()`, sorts as `sort=id` by
+`identifier` on offset and cursor pages alike, with the primary key as the cursor's
+tiebreak.
 
 ### The id is an alternate key read through a hook
 

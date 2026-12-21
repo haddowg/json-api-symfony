@@ -7,6 +7,8 @@ namespace haddowg\JsonApiBundle\Tests\Functional\App\AlternateKey;
 use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\Str;
+use haddowg\JsonApi\Resource\Filter\WhereIdIn;
+use haddowg\JsonApi\Resource\Filter\WhereIdNotIn;
 
 /**
  * Venues, whose id is an encoded form of their `code` alternate key.
@@ -21,5 +23,10 @@ class AkVenueResource extends AbstractResource
             Id::make('code')->encodeUsing(new AkVenueCodeEncoder()),
             Str::make('name'),
         ];
+    }
+
+    public function filters(): array
+    {
+        return [WhereIdIn::make(), WhereIdNotIn::make('notId')];
     }
 }

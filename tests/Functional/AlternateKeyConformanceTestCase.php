@@ -51,6 +51,25 @@ abstract class AlternateKeyConformanceTestCase extends JsonApiFunctionalTestCase
     }
 
     #[Test]
+    public function cursorPagesSortedByIdFollowTheAlternateKey(): void
+    {
+        $visible = AkFixtures::ADA . ',' . AkFixtures::BIX . ',' . AkFixtures::CY;
+        foreach (['id' => [AkFixtures::CY, AkFixtures::ADA, AkFixtures::BIX], '-id' => [AkFixtures::BIX, AkFixtures::ADA, AkFixtures::CY]] as $sort => $expected) {
+            $seen = [];
+            $path = '/ak-artists?sort=' . $sort . '&page[size]=1&filter[id]=' . $visible;
+            for ($i = 0; $i < 5 && $path !== null; ++$i) {
+                $document = $this->document($path);
+                \array_push($seen, ...\array_keys($this->rowsOf($document)));
+                $links = $document['links'] ?? null;
+                $next = \is_array($links) ? $links['next'] ?? null : null;
+                $href = \is_array($next) ? ($next['href'] ?? null) : $next;
+                $path = \is_string($href) ? \substr($href, \strlen('https://example.test')) : null;
+            }
+            self::assertSame($expected, $seen, $sort);
+        }
+    }
+
+    #[Test]
     public function relationshipFiltersAndSortsCompareTheRelatedAlternateKey(): void
     {
         self::assertSame($this->sorted([AkFixtures::album(1), AkFixtures::album(5)]), $this->sortedIds('/ak-albums?filter[artist]=' . AkFixtures::ADA));
@@ -302,6 +321,8 @@ abstract class AlternateKeyConformanceTestCase extends JsonApiFunctionalTestCase
         self::assertIsArray($venue);
         self::assertSame('Hall', $venue['name'] ?? null);
         self::assertSame(404, $this->handle('/ak-venues/hall')->getStatusCode());
+        self::assertSame(['venue-hall'], $this->ids('/ak-venues?filter[id]=venue-hall'));
+        self::assertSame(['venue-hall'], $this->ids('/ak-venues?filter[id]=venue-hall,venue-cellar&filter[notId]=venue-cellar'));
         self::assertSame(['type' => 'ak-venues', 'id' => 'venue-hall'], $this->linkage($this->data('/ak-plays/7'), 'subject'));
         self::assertSame(['type' => 'ak-venues', 'id' => 'venue-hall'], $this->linkage($this->data('/ak-pins/6'), 'item'));
         self::assertSame(['6'], $this->ids('/ak-pins?filter[item][type]=ak-venues&filter[item][id]=venue-hall'));

@@ -104,7 +104,7 @@ _Avoid_: inverse read, reverse lookup
 How a stored `[type, id]` pair holding the primary key of a type whose `Id` reads an alternate key (core's term) becomes its wire id before it renders, loads or meets linkage, and back before a `WhereMorph` filter or a write stores it, through `TranslatesStoredKeysInterface`. A relation declaring `storesAlternateKeys()` skips it.
 
 **Linkage projection**:
-A to-one's linkage read from one id-column query per page and related type under its scope, through `ProjectsLinkageInterface`, instead of the targets' rows. The Doctrine provider projects only types whose `Id` reads an alternate key.
+A to-one's linkage read from one id-column query per relation and page under its scope, through `ProjectsLinkageInterface`, instead of the targets' rows. The Doctrine provider projects only types whose `Id` reads an alternate key.
 _Avoid_: id prefetch
 
 **Windowed include**:

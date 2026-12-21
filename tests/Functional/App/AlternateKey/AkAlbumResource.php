@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace haddowg\JsonApiBundle\Tests\Functional\App\AlternateKey;
 
+use haddowg\JsonApi\Pagination\PagePaginator;
 use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\BelongsTo;
 use haddowg\JsonApi\Resource\Field\BelongsToMany;
@@ -25,14 +26,16 @@ class AkAlbumResource extends AbstractResource
     public function fields(): array
     {
         return [
-            Id::make()->storedAs('identifier')->uuid()->allowClientId()->generated(),
+            Id::make()->storedAs('identifier')->uuid()->allowClientId()->generated()->sortable(),
             Str::make('title'),
             BelongsTo::make('artist', 'ak-artists')->nullable(),
             BelongsTo::make('label', 'ak-labels')->nullable(),
-            BelongsToMany::make('features', 'ak-artists')->withData(),
+            // A page cut by offset, which a window reads by identifier; artists page by cursor.
+            BelongsToMany::make('features', 'ak-artists')->withData()->paginate(PagePaginator::make()),
             BelongsToMany::make('credited', 'ak-artists')
                 ->through(AkCredit::class)
                 ->withData()
+                ->paginate(PagePaginator::make())
                 ->fields(Str::make('role'), DateTime::make('since')->nullable(), Integer::make('weight')),
         ];
     }
@@ -51,7 +54,6 @@ class AkAlbumResource extends AbstractResource
     {
         return [
             SortByField::make('title'),
-            SortByField::make('id'),
             SortByField::make('artistName', 'name')->through('artist'),
             SortByField::make('artistId', 'id')->through('artist'),
         ];
