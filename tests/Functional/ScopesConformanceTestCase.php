@@ -155,6 +155,18 @@ abstract class ScopesConformanceTestCase extends JsonApiFunctionalTestCase
 
     #[Test]
     #[Group('spec:atomic')]
+    public function aScopedBatchNamingAnUnknownTypeIs404(): void
+    {
+        $response = $this->atomic([
+            ['op' => 'remove', 'ref' => ['type' => 'widgets', 'id' => '1']],
+        ], 'batch articles:write');
+
+        self::assertSame(Response::HTTP_NOT_FOUND, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame('ATOMIC_TARGET_TYPE_UNKNOWN', $this->error($response)['code'] ?? null);
+    }
+
+    #[Test]
+    #[Group('spec:atomic')]
     public function aBatchTheGrantCoversIsApplied(): void
     {
         $before = $this->articleCount();

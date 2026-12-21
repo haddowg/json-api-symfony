@@ -193,6 +193,9 @@ final class AtomicLoopBackend implements AtomicLoopBackendInterface
             }
         }
 
+        // Before the scope check, which has no scopes to resolve for a type the server lacks.
+        $this->refuseUnknownTypes();
+
         // Scope pre-flight: every operation is checked against the batch request's grant
         // before begin() opens anything, so a refused batch writes nothing.
         ScopeEnforcer::forServer($this->server)?->enforceBatch($this->request, $this->batchOperations());
@@ -407,17 +410,31 @@ final class AtomicLoopBackend implements AtomicLoopBackendInterface
     }
 
     /**
+     * Refuses the whole batch when a participating type has no registered persister, or
+     * is not registered on the batch's server: a client error ({@see AtomicTargetTypeUnknown},
+     * `404`), mirroring the routing miss a direct CRUD call would hit (there is no routing
+     * step inside a batch).
+     *
+     * @throws AtomicTargetTypeUnknown
+     */
+    private function refuseUnknownTypes(): void
+    {
+        foreach ($this->participatingTypes() as $type) {
+            // A type registered only on another server is unknown to this batch.
+            if (!$this->persisters->supportsType($type) || ($this->routeDescriptors !== null && $this->descriptor($type) === null)) {
+                throw new AtomicTargetTypeUnknown($type);
+            }
+        }
+    }
+
+    /**
      * Resolves the persister of every participating type and returns the transactional
      * ones, keyed by object hash (so one shared persister begins/commits/rolls back
-     * once). The pre-flight scan refuses the whole batch up front when:
-     *  - a participating type has no registered persister, or is not registered on the
-     *    batch's server — a client error (an unknown type, {@see AtomicTargetTypeUnknown},
-     *    `404`), mirroring the routing miss a direct CRUD call would hit (there is no
-     *    routing step inside a batch);
-     *  - a participating type's persister is NOT a
-     *    {@see TransactionalDataPersisterInterface}, or its resource is declared
-     *    `atomic: false` ({@see AtomicOperationsNotSupported}, through
-     *    {@see AtomicParticipation}, which the OpenAPI metadata reads too).
+     * once). Every type is known by now ({@see refuseUnknownTypes()}). The pre-flight
+     * scan refuses the whole batch up front when a participating type's persister is NOT
+     * a {@see TransactionalDataPersisterInterface}, or its resource is declared
+     * `atomic: false` ({@see AtomicOperationsNotSupported}, through
+     * {@see AtomicParticipation}, which the OpenAPI metadata reads too).
      *
      * Multiple DISTINCT transactional persisters are tolerated (a batch may span types
      * backed by separate stores), but the all-or-nothing guarantee then rests on
@@ -426,18 +443,12 @@ final class AtomicLoopBackend implements AtomicLoopBackendInterface
      *
      * @return array<string, TransactionalDataPersisterInterface>
      *
-     * @throws AtomicTargetTypeUnknown
      * @throws AtomicOperationsNotSupported
      */
     private function collectTransactionalPersisters(): array
     {
         $transactional = [];
         foreach ($this->participatingTypes() as $type) {
-            // A type registered only on another server is unknown to this batch.
-            if (!$this->persisters->supportsType($type) || ($this->routeDescriptors !== null && $this->descriptor($type) === null)) {
-                throw new AtomicTargetTypeUnknown($type);
-            }
-
             $persister = $this->persisters->forType($type);
             $refusal = AtomicParticipation::refusal($type, $persister, $this->descriptor($type));
             if ($refusal !== null) {
