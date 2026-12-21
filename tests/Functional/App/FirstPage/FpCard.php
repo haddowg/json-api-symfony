@@ -21,6 +21,13 @@ class FpCard
     public ?FpDesk $desk = null;
 
     /**
+     * The label a card is filed under, which differs between the cards of one board.
+     */
+    #[ORM\ManyToOne(targetEntity: FpLabel::class)]
+    #[ORM\JoinColumn(nullable: true)]
+    public ?FpLabel $label = null;
+
+    /**
      * @var Collection<int, FpComment>
      */
     #[ORM\OneToMany(targetEntity: FpComment::class, mappedBy: 'card')]

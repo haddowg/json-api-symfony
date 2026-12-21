@@ -131,6 +131,22 @@ final class DoctrineExtensionAliasTest extends JsonApiFunctionalTestCase
         self::assertSame(['1'], $this->includedIds($this->decode($response), 'eaBooks'));
     }
 
+    #[Test]
+    public function aWindowedIncludeSortsThroughARelation(): void
+    {
+        // A numbered first page per shelf, ordered through each book's shelf: the window
+        // reads the shelf's name through its scoped join, not a column of the book.
+        $response = $this->handle(
+            '/eaShelves?include=books&relatedQuery[books][sort]=-shelfName,title&relatedQuery[books][page][size]=1',
+            'GET',
+            null,
+            ['HTTP_ACCEPT' => 'application/vnd.api+json;profile="' . RelationshipQueriesProfile::URI . '"'],
+        );
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+
+        self::assertSame(['1', '3'], $this->includedIds($this->decode($response), 'eaBooks'));
+    }
+
     /**
      * @return list<string>
      */

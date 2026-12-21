@@ -6,6 +6,7 @@ namespace haddowg\JsonApiBundle\Tests\Functional;
 
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
+use haddowg\JsonApi\Schema\Profile\RelationshipQueriesProfile;
 use haddowg\JsonApiBundle\Tests\Functional\App\FirstPage\FirstPageDoctrineTestKernel;
 use haddowg\JsonApiBundle\Tests\Functional\App\FirstPage\FirstPageSeed;
 use haddowg\JsonApiBundle\Tests\Functional\App\QueryCountingLogger;
@@ -75,6 +76,24 @@ final class DoctrineFirstPageTest extends FirstPageConformanceTestCase
         $cards = $this->selectsFrom($logger, 'fp_card');
         self::assertCount(2, $cards, \implode("\n", $cards));
         self::assertCount(1, $this->windowed($cards));
+    }
+
+    #[Test]
+    public function aFirstPageOrderedThroughARelationIsOneBoundedQuery(): void
+    {
+        $logger = static::getContainer()->get(QueryCountingLogger::class);
+        self::assertInstanceOf(QueryCountingLogger::class, $logger);
+
+        // A numbered and a cursor first page each order inside their one window, reading
+        // the label through its join, rather than falling back to a read per parent.
+        foreach (['/fp-boards/1', '/desk'] as $path) {
+            $logger->reset();
+            $this->fetch($path . '?include=cards&relatedQuery[cards][sort]=-labelName,title', 'application/vnd.api+json;profile="' . RelationshipQueriesProfile::URI . '"');
+
+            $cards = $this->selectsFrom($logger, 'fp_card');
+            $ordered = \array_filter($this->windowed($cards), static fn(string $sql): bool => \str_contains($sql, 'fp_label'));
+            self::assertCount(1, $ordered, $path . ":\n" . \implode("\n", $cards));
+        }
     }
 
     /**

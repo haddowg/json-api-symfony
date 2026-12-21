@@ -692,7 +692,7 @@ final class WindowedRelationBatch
             $pairRelatedClass = $relatedClass;
         }
 
-        $this->selectSorts($builder, $relatedMetadata, $sortDirectives);
+        $this->applier->withResolvedSorts($criteria, $sortDirectives, $this->sortHandler, fn(array $resolved) => $this->selectSorts($builder, $relatedMetadata, $resolved));
         $builder = $extensions->scope($builder, 'related', $pairRelatedClass);
         $builder = $this->applier->apply($this->filtersOnly($criteria), $builder, $this->filterHandler, $this->sortHandler, 'related');
         $this->idsFirst->selectScalars($builder, [BatchScope::RELATED_DISCRIMINATOR_ALIAS => DoctrineIdentifiers::path($relatedMetadata, 'related')]);
@@ -712,9 +712,12 @@ final class WindowedRelationBatch
         foreach ($sortDirectives as $i => $directive) {
             $sort = $directive->sort;
             \assert($sort instanceof SortByField);
-            $column = $sort->column === $relatedMetadata->getSingleIdentifierFieldName()
-                ? DoctrineIdentifiers::path($relatedMetadata, 'related')
-                : 'related.' . $sort->column;
+            $column = match (true) {
+                // A sort reaching through relations reads the column its scoped joins reach.
+                $sort->through !== null => $this->sortHandler->keysetExpression($sort, $builder, 'related')->dql,
+                $sort->column === $relatedMetadata->getSingleIdentifierFieldName() => DoctrineIdentifiers::path($relatedMetadata, 'related'),
+                default => 'related.' . $sort->column,
+            };
             $builder->addSelect(\sprintf('%s AS %s', $column, DoctrineKeyset::windowAlias($i)));
         }
     }

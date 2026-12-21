@@ -308,6 +308,31 @@ final class CriteriaApplier
     }
 
     /**
+     * Runs `$apply` over `$directives` with each sort reaching through relations resolved
+     * and `$handler` reading the paths the applier sorts them with, for a caller that
+     * builds the sorts' columns into a query itself, such as a window.
+     *
+     * @template TResult
+     *
+     * @param array<int, SortDirective>                        $directives
+     * @param SortHandlerInterface<*>                          $handler
+     * @param \Closure(array<int, SortDirective>): TResult     $apply
+     *
+     * @return TResult
+     *
+     * @throws \Symfony\Component\Security\Core\Exception\AccessDeniedException when the client's sort reaches through a relation the caller may not read
+     */
+    public function withResolvedSorts(CollectionCriteria $criteria, array $directives, SortHandlerInterface $handler, \Closure $apply): mixed
+    {
+        $resolved = \array_map(static fn(SortDirective $directive): SortDirective => self::resolvedDirective($criteria, $directive), $directives);
+        $paths = $criteria->paths === null ? null : $this->readableSortPaths($criteria, $criteria->paths, \array_values($resolved));
+
+        return $paths !== null && $handler instanceof ReadsFilterPathsInterface
+            ? $handler->withPaths($paths, static fn(): mixed => $apply($resolved))
+            : $apply($resolved);
+    }
+
+    /**
      * The paths sorts reaching through relations run with, as {@see readablePaths()}
      * decides for a filter: a sort the client asked for through a relation the caller may
      * not read is refused with the `403` a related read of the relation gets, and a default

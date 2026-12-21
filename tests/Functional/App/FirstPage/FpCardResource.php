@@ -11,6 +11,7 @@ use haddowg\JsonApi\Resource\Field\DateTime;
 use haddowg\JsonApi\Resource\Field\HasMany;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\Str;
+use haddowg\JsonApi\Resource\Sort\SortByField;
 
 /**
  * `fp-cards`, whose `comments` are paginated one a page, so a nested include of them
@@ -32,7 +33,15 @@ abstract class FpCardResource extends AbstractResource
             Str::make('title')->sortable(),
             DateTime::make('updatedAt')->sortable(),
             BelongsTo::make('board', 'fp-boards')->nullable(),
+            BelongsTo::make('label', 'fp-labels')->nullable(),
             HasMany::make('comments', 'fp-comments')->paginate(PagePaginator::make()->withDefaultPerPage(1)),
+        ];
+    }
+
+    public function sorts(): array
+    {
+        return [
+            SortByField::make('labelName', 'name')->through('label'),
         ];
     }
 }
