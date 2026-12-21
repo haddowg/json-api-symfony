@@ -745,9 +745,30 @@ final class RelatedIncludeBatcher
         }
 
         return !($relation instanceof \haddowg\JsonApi\Resource\Field\AbstractRelationValue && $relation->resolvesIdentifierMeta())
-            && !$this->router->isPivot($relation)
+            && (!$this->router->isPivot($relation) || self::rendersPivotFromRow($relation))
             && !$this->router->isComputed($relation)
             && self::rendersNoMeta($server->serializerFor($relatedTypes[0]));
+    }
+
+    /**
+     * Whether a pivot relation's `meta.pivot` renders the same from a member's stored pivot
+     * values alone: no field reads through a hook, whose closure gets the member, none is
+     * shown or hidden by a predicate, which may read the member, and no additional
+     * properties ride the row.
+     */
+    private static function rendersPivotFromRow(RelationInterface $relation): bool
+    {
+        if (!$relation instanceof \haddowg\JsonApi\Resource\Field\BelongsToMany || $relation->pivotAdditionalProperties() !== null || PivotFields::readsThroughHook($relation)) {
+            return false;
+        }
+
+        foreach ($relation->pivotFields() as $field) {
+            if ($field instanceof \haddowg\JsonApi\Resource\Field\AbstractFieldValue && $field->hasConditionalReadVisibility()) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

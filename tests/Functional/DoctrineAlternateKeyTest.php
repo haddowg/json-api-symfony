@@ -29,7 +29,7 @@ final class DoctrineAlternateKeyTest extends AlternateKeyConformanceTestCase
             $entityManager->persist($row);
             $entityManager->flush();
         }
-        foreach ([...$graph['plays'], ...$graph['pins'], ...$graph['playlists'], ...$graph['reviews']] as $row) {
+        foreach ([...$graph['plays'], ...$graph['pins'], ...$graph['playlists'], ...$graph['reviews'], ...$graph['credits']] as $row) {
             $entityManager->persist($row);
         }
         $entityManager->flush();
@@ -51,7 +51,12 @@ final class DoctrineAlternateKeyTest extends AlternateKeyConformanceTestCase
         $artistReads = \array_values(\array_filter($statements, static fn(string $sql): bool => \str_contains($sql, 'from ak_artist ')));
         // The artist to-one's projection, and the features' window and its rows: no read
         // per target.
-        self::assertCount(2, $artistReads, \implode("\n", $statements));
+        // The artist to-one's projection and the windows of features and credited, each
+        // reading the identifier: no artist row loads.
+        self::assertCount(3, $artistReads, \implode("\n", $statements));
+        foreach ($artistReads as $sql) {
+            self::assertStringNotContainsString(' as name_', $sql, \implode("\n", $statements));
+        }
         self::assertStringNotContainsString(' as name_', $artistReads[0]);
 
         // The album to-one and the subject pairs each project the albums' identifiers once

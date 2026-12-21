@@ -30,7 +30,7 @@ final class AkFixtures
      * @param bool $memory whether the rows feed the in-memory stores, whose primary key is
      *                     the rendered id, so a pair holding a primary key holds that
      *
-     * @return array{artists: list<AkArtist>, albums: list<AkAlbum>, labels: list<AkLabel>, plays: list<AkPlay>, pins: list<AkPin>, playlists: list<AkPlaylist>, reviews: list<AkReview>, venues: list<AkVenue>}
+     * @return array{artists: list<AkArtist>, albums: list<AkAlbum>, labels: list<AkLabel>, plays: list<AkPlay>, pins: list<AkPin>, playlists: list<AkPlaylist>, reviews: list<AkReview>, venues: list<AkVenue>, credits: list<AkCredit>}
      */
     public static function graph(bool $memory = false): array
     {
@@ -54,6 +54,14 @@ final class AkFixtures
         $albums[2]->features = $list([$artists[0], $artists[2]]);
         foreach ([3, 4, 5] as $index) {
             $albums[$index]->features = $list([]);
+        }
+        $credits = [
+            new AkCredit($albums[0], $artists[1], 'producer', new \DateTimeImmutable('2024-01-02 03:04:05'), 3),
+            new AkCredit($albums[0], $artists[3], 'mixer', null, 1),
+            new AkCredit($albums[1], $artists[0], 'writer', new \DateTimeImmutable('2023-06-01 12:00:00'), 2),
+        ];
+        foreach ($credits as $credit) {
+            $credit->album->credited[] = $credit->artist;
         }
 
         foreach ($artists as $index => $artist) {
@@ -107,6 +115,6 @@ final class AkFixtures
             $playlist->entries->add($entry);
         }
 
-        return ['artists' => $artists, 'albums' => $albums, 'labels' => $labels, 'plays' => $plays, 'pins' => $pins, 'playlists' => [$playlist, new AkPlaylist(2, 'Empty')], 'reviews' => $reviews, 'venues' => $venues];
+        return ['artists' => $artists, 'albums' => $albums, 'labels' => $labels, 'plays' => $plays, 'pins' => $pins, 'playlists' => [$playlist, new AkPlaylist(2, 'Empty')], 'reviews' => $reviews, 'venues' => $venues, 'credits' => $credits];
     }
 }

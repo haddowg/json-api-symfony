@@ -40,6 +40,7 @@ use haddowg\JsonApi\Resource\Sort\SortDirective;
 use haddowg\JsonApi\Resource\Sort\SortInterface;
 use haddowg\JsonApi\Resource\Sort\SortMatcher;
 use haddowg\JsonApi\Resource\Through\PivotRowRelations;
+use haddowg\JsonApi\Schema\Relationship\IdentifiedMember;
 use haddowg\JsonApiBundle\Action\ActionDescriptor;
 use haddowg\JsonApiBundle\DataProvider\AdmitsIdsInterface;
 use haddowg\JsonApiBundle\DataProvider\AdmitsRowsInterface;
@@ -129,6 +130,11 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      * row per far member.
      */
     private const string PIVOT_REPRESENTATIVE_ALIAS = 'jsonapi_pivot_rep';
+
+    /**
+     * The scalar a pivot window selects a member's alternate key under.
+     */
+    private const string ALTERNATE_KEY_ALIAS = 'jsonapi_far_alternate';
 
     private readonly CriteriaApplier $applier;
 
@@ -2458,11 +2464,14 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         ?FilterPaths $sortPaths = null,
     ): ?RelatedBatch {
         $order = [];
+        // A linkage rendered by identifier reads each member's alternate key in the window
+        // and its pivot values off the window's row, so no member loads.
+        $alternate = $criteria->identifiersOnly ? $this->keys->field($relatedType) : null;
         $sorts = $this->sortHandler;
         $through = static fn(SortByField $sort, QueryBuilder $builder): string => $sortPaths !== null
             ? $sorts->withPaths($sortPaths, static fn(): string => $sorts->keysetExpression($sort, $builder, self::ROOT_ALIAS)->dql)
             : $sorts->keysetExpression($sort, $builder, self::ROOT_ALIAS)->dql;
-        $builder = $this->pivotBatchIdsQuery($relatedType, $parents, $relation, $criteria, $request, static function (QueryBuilder $builder) use ($orderBy, &$order, $sorts, $through): void {
+        $builder = $this->pivotBatchIdsQuery($relatedType, $parents, $relation, $criteria, $request, static function (QueryBuilder $builder) use ($orderBy, &$order, $alternate, $sorts, $through): void {
             foreach ($orderBy as $i => [$path, $descending]) {
                 $alias = DoctrineKeyset::windowAlias($i);
                 $expression = match (true) {
@@ -2473,6 +2482,9 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
                 };
                 $builder->addSelect(\sprintf('%s AS %s', $expression, $alias));
                 $order[] = [$alias, $descending, $path instanceof OrdersQueryBuilder];
+            }
+            if ($alternate !== null) {
+                $builder->addSelect(\sprintf('%s.%s AS %s', self::ROOT_ALIAS, $alternate, self::ALTERNATE_KEY_ALIAS));
             }
         });
 
@@ -2490,6 +2502,10 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         }
         $byParent = $this->pivotRowsByParent($rows, $parentType, $parents);
 
+        if ($alternate !== null) {
+            return $this->identifiedPivotPages($byParent, $window, $countable, $relatedType, $relation, $alternate);
+        }
+
         // Only the page's members load. A member deleted before its load keeps its row,
         // so the page still counts it for hasMore.
         $pages = $this->withFarEntities(\array_map(static fn(array $rows): array => \array_slice($rows, $window->offset, $window->limit), $byParent), $relatedType, $request);
@@ -2505,6 +2521,48 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
             $hasMore = \count($parentRows) > $window->offset + $window->limit;
             $results[$wireId] = $this->pivotResult($pages[$wireId], $relatedType, $relation, total: null, windowed: true, hasMore: $hasMore);
+        }
+
+        return new RelatedBatch($results);
+    }
+
+    /**
+     * Each parent's window page of `$relation` as {@see IdentifiedMember} values: the
+     * member's alternate key, read in the window, and its stored pivot values under their
+     * columns as `$row`, which core renders `meta.pivot` from as the members' rows would.
+     *
+     * @param array<string, list<array<int|string, mixed>>> $byParent
+     */
+    private function identifiedPivotPages(array $byParent, OffsetWindow $window, bool $countable, string $relatedType, RelationInterface $relation, string $alternate): RelatedBatch
+    {
+        $relatedMetadata = $this->entityManager->getClassMetadata($this->entityClassFor($relatedType));
+        $fields = PivotFields::byName($relation);
+
+        $results = [];
+        foreach ($byParent as $wireId => $parentRows) {
+            $members = [];
+            foreach (\array_slice($parentRows, $window->offset, $window->limit) as $row) {
+                $memberId = $this->keys->wireIdOfValue($relatedType, $relatedMetadata, $alternate, $row[self::ALTERNATE_KEY_ALIAS] ?? null);
+                if ($memberId === null) {
+                    continue;
+                }
+                $values = [];
+                foreach ($fields as $name => $field) {
+                    if (!$field->isHidden()) {
+                        $values[$field->column() ?? $name] = $row['pivot_' . $name] ?? null;
+                    }
+                }
+                $members[] = new IdentifiedMember($relatedType, $memberId, null, $values);
+            }
+
+            if ($countable) {
+                $total = $parentRows[0]['total'] ?? 0;
+                $results[$wireId] = new CollectionResult($members, total: \is_numeric($total) ? (int) $total : 0, windowed: true);
+
+                continue;
+            }
+
+            $results[$wireId] = new CollectionResult($members, total: null, windowed: true, hasMore: \count($parentRows) > $window->offset + $window->limit);
         }
 
         return new RelatedBatch($results);

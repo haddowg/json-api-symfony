@@ -42,6 +42,15 @@ final class AkInMemoryKernel extends AkDoctrineKernel
             }
             self::$providers[$type] = new InMemoryDataProvider($type, $items, self::idOf(...), coordinator: $coordinator);
         }
+        $rows = [];
+        foreach ($graph['credits'] as $credit) {
+            $rows[\spl_object_id($credit->album)][self::idOf($credit->artist)] = ['role' => $credit->role, 'since' => $credit->since, 'weight' => $credit->weight];
+        }
+        foreach ($graph['albums'] as $album) {
+            if (isset($rows[\spl_object_id($album)])) {
+                self::$providers['ak-albums']->store()->writePivotRows($album, 'credited', $rows[\spl_object_id($album)]);
+            }
+        }
     }
 
     public static function provider(string $type): InMemoryDataProvider

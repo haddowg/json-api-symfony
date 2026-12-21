@@ -65,6 +65,8 @@ class AkDoctrineKernel extends Kernel
     protected function configureContainer(ContainerConfigurator $container, LoaderInterface $loader, ContainerBuilder $builder): void
     {
         ThroughInKernelConfig::apply($container, $builder);
+        // A zone other than the stored one, so pivot dates render converted on every path.
+        $container->extension('json_api', ['output_timezone' => 'Europe/Paris']);
 
         $services = $container->services()
             ->defaults()

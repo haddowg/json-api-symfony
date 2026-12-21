@@ -134,6 +134,35 @@ abstract class AlternateKeyConformanceTestCase extends JsonApiFunctionalTestCase
     }
 
     #[Test]
+    public function pivotLinkageRendersTheSameWhetherOrNotTheMembersLoad(): void
+    {
+        $linkageOnly = $this->linkage($this->data('/ak-albums/' . AkFixtures::album(1)), 'credited');
+        $included = $this->linkage($this->data('/ak-albums/' . AkFixtures::album(1) . '?include=credited'), 'credited');
+        self::assertSame(\json_encode($included), \json_encode($linkageOnly));
+
+        self::assertIsArray($linkageOnly);
+        self::assertSame([AkFixtures::BIX, AkFixtures::CY], $this->idsOf($this->listLinkage($this->data('/ak-albums/' . AkFixtures::album(1)), 'credited')));
+        $first = $linkageOnly[0] ?? null;
+        self::assertIsArray($first);
+        self::assertSame(['pivot'], \array_keys((array) ($first['meta'] ?? [])));
+        $pivot = (array) ($first['meta']['pivot'] ?? []);
+        self::assertSame(['role', 'since', 'weight'], \array_keys($pivot));
+        self::assertSame('producer', $pivot['role']);
+        self::assertSame(3, $pivot['weight']);
+        self::assertIsString($pivot['since']);
+        self::assertSame('2024-01-02T04:04:05+01:00', $pivot['since']);
+        $second = $linkageOnly[1] ?? null;
+        self::assertIsArray($second);
+        self::assertSame(['role' => 'mixer', 'since' => null, 'weight' => 1], (array) ($second['meta']['pivot'] ?? []));
+
+        $albums = $this->rowsOf($this->document('/ak-albums?filter[id]=' . AkFixtures::album(1) . ',' . AkFixtures::album(2)));
+        $listed = $this->rowsOf($this->document('/ak-albums?include=credited&filter[id]=' . AkFixtures::album(1) . ',' . AkFixtures::album(2)));
+        foreach ([AkFixtures::album(1), AkFixtures::album(2)] as $album) {
+            self::assertSame(\json_encode($this->linkage($listed[$album] ?? [], 'credited')), \json_encode($this->linkage($albums[$album] ?? [], 'credited')));
+        }
+    }
+
+    #[Test]
     public function aCreateLinksByAlternateKeyAndGeneratesTheAlternateKey(): void
     {
         $response = $this->handle('/ak-albums', 'POST', ['data' => [

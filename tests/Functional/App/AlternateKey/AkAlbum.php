@@ -28,6 +28,14 @@ class AkAlbum
     #[ORM\OrderBy(['id' => 'ASC'])]
     public iterable $features;
 
+    /**
+     * The credited artists as the in-memory store reads them; Doctrine reads them through
+     * {@see AkCredit}.
+     *
+     * @var list<AkArtist>
+     */
+    public array $credited = [];
+
     public function __construct(
         #[ORM\Column(length: 36, unique: true)]
         public string $identifier = '',
