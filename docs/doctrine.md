@@ -992,7 +992,8 @@ A few translations carry nuance:
   `->through()` moves the second onto the type a path of to-one relations reaches. Then
   it runs as one correlated `EXISTS` built like a traversal's, each reached row kept to
   what its type's query extensions admit, with the leaf comparing the row's column with
-  the reached one, so a row whose related row is hidden doesn't match. A column holding
+  the reached one, so a row whose related row is hidden doesn't match, and a path through
+  a relation the caller may not read is the `403` any traversal gets. A column holding
   a to-one association compares its id through `IDENTITY()`. `cache:warmup` refuses a
   path crossing a to-many or a pivot, and a column that is no field or association of
   its entity.

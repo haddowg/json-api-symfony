@@ -76,6 +76,23 @@ abstract class WhereMatchesConformanceTestCase extends JsonApiFunctionalTestCase
 
     #[Test]
     #[Group('spec:fetching-filtering')]
+    #[Group('spec:errors')]
+    public function aToggleInsideAGroupReadsTheGroupsValueAndNamesItsKey(): void
+    {
+        self::assertSame(['5'], $this->leadIds('filter[orphanedOr]=true'));
+        self::assertSame(['1', '2', '3', '4', '6'], $this->leadIds('filter[orphanedOr]=false'));
+
+        $response = $this->handle('/thrLeads?filter[orphanedOr]=maybe');
+        self::assertSame(400, $response->getStatusCode(), (string) $response->getContent());
+        $errors = $this->decode($response)['errors'] ?? null;
+        self::assertIsArray($errors);
+        $error = $errors[0] ?? null;
+        self::assertIsArray($error);
+        self::assertSame(['parameter' => 'filter[orphanedOr]'], $error['source'] ?? null);
+    }
+
+    #[Test]
+    #[Group('spec:fetching-filtering')]
     public function aToggleCombinesWithOtherFilters(): void
     {
         self::assertSame(['2'], $this->leadIds('filter[changed]=true&filter[ownerVisible]=true'));

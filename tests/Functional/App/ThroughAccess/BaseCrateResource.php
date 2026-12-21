@@ -13,7 +13,9 @@ use haddowg\JsonApi\Resource\Field\MorphToMany;
 use haddowg\JsonApi\Resource\Field\Str;
 use haddowg\JsonApi\Resource\Filter\Where;
 use haddowg\JsonApi\Resource\Filter\WhereAny;
+use haddowg\JsonApi\Resource\Filter\WhereColumn;
 use haddowg\JsonApi\Resource\Filter\WhereHas;
+use haddowg\JsonApi\Resource\Filter\WhereMatches;
 use haddowg\JsonApi\Resource\Filter\WhereMorph;
 use haddowg\JsonApi\Resource\Filter\WhereThrough;
 use haddowg\JsonApi\Resource\Filter\WhereThroughIn;
@@ -73,6 +75,8 @@ abstract class BaseCrateResource extends AbstractResource
             // A group fanning `[type]`/`[id]` to a single-value child would be refused, so the
             // morph filter is the only child that reads the value.
             WhereAny::make('nameOrSubject', WhereMorph::make('subject')),
+            WhereColumn::make('name', '=', 'code', 'namedAsVault')->through('vault'),
+            WhereMatches::make('namedAsLedger', [WhereColumn::make('name', '=', 'code')->through('ledger')]),
         ];
     }
 }

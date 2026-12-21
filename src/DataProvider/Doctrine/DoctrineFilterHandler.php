@@ -180,6 +180,11 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
     private int $subqueries = 0;
 
     /**
+     * The key of the filter being applied at the top, while it is.
+     */
+    private ?string $sentKey = null;
+
+    /**
      * Whether the filter being applied is the leaf of a `->through()` path, whose ids
      * core has decoded through the reached type's encoder already.
      */
@@ -257,6 +262,16 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
                 QueryBuilder::class,
                 \get_debug_type($query),
             ));
+        }
+
+        // A refusal of a group's child names the key the client sent: the outermost one.
+        if ($this->sentKey === null) {
+            $this->sentKey = $filter->key();
+            try {
+                return $this->applyOn($filter, $query, $value, $alias);
+            } finally {
+                $this->sentKey = null;
+            }
         }
 
         if ($filter instanceof FiltersThrough && $filter->throughRelations() !== null) {
@@ -1320,7 +1335,7 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
      */
     private function whereMatches(QueryBuilder $query, WhereMatches $filter, mixed $value, string $alias): QueryBuilder
     {
-        $wanted = $filter->matches($value);
+        $wanted = $filter->matches($value, $this->sentKey);
         $parts = $this->childPredicates($query, $filter->children, null, $alias);
         $condition = \count($parts) === 1 ? $parts[0] : '(' . \implode(') AND (', $parts) . ')';
 

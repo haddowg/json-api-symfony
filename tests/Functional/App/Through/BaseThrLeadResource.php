@@ -102,6 +102,7 @@ abstract class BaseThrLeadResource extends AbstractResource
             WhereColumn::make('name', '>', 'name', 'afterOwner')->through('owningCampaign.advertiser'),
             WhereColumn::make('name', '<', 'name', 'beforeOwner')->through('owningCampaign.advertiser'),
             WhereMatches::make('orphaned', [WhereNull::make('orphan', 'campaign')]),
+            WhereAny::make('orphanedOr', WhereMatches::make('orphanedToggle', [WhereNull::make('orphan', 'campaign')])),
             WhereMatches::make('changed', [WhereColumn::make('revision', '!=', 'publishedRevision')]),
             WhereMatches::make('archivedParent', [WhereNotNull::make('archived', 'archivedAt')->through('owningCampaign')]),
             WhereMatches::make('ownerVisible', [WhereHas::make('advertised', 'advertiser')->through('owningCampaign')]),
