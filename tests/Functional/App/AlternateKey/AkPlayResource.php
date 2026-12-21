@@ -22,7 +22,7 @@ class AkPlayResource extends AbstractResource
     {
         return [
             Id::make()->numeric(),
-            MorphTo::make('subject', ['ak-artists', 'ak-albums', 'ak-labels'])
+            MorphTo::make('subject', ['ak-artists', 'ak-albums', 'ak-labels', 'ak-venues'])
                 ->identifiedByColumns(type: 'subjectType', id: 'subjectId')
                 ->nullable(),
             BelongsTo::make('album', 'ak-albums')->nullable(),

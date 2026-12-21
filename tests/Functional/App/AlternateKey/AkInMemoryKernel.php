@@ -18,7 +18,7 @@ use Symfony\Component\DependencyInjection\Loader\Configurator\DefaultsConfigurat
  */
 final class AkInMemoryKernel extends AkDoctrineKernel
 {
-    private const array SLICES = ['ak-artists' => 'artists', 'ak-albums' => 'albums', 'ak-labels' => 'labels', 'ak-plays' => 'plays', 'ak-pins' => 'pins', 'ak-playlists' => 'playlists', 'ak-reviews' => 'reviews'];
+    private const array SLICES = ['ak-artists' => 'artists', 'ak-albums' => 'albums', 'ak-labels' => 'labels', 'ak-plays' => 'plays', 'ak-pins' => 'pins', 'ak-playlists' => 'playlists', 'ak-reviews' => 'reviews', 'ak-venues' => 'venues'];
 
     /**
      * @var array<string, InMemoryDataProvider>|null
@@ -66,6 +66,7 @@ final class AkInMemoryKernel extends AkDoctrineKernel
                 'ak-plays' => new AkPlay(),
                 'ak-pins' => new AkPin(),
                 'ak-reviews' => new AkReview(),
+                'ak-venues' => new AkVenue(),
                 default => new AkPlaylist(),
             },
             static fn(string $relatedType, string $id): ?object => isset(self::SLICES[$relatedType]) ? self::provider($relatedType)->fetchOne($relatedType, $id) : null,
@@ -85,6 +86,7 @@ final class AkInMemoryKernel extends AkDoctrineKernel
         return match (true) {
             $item instanceof AkArtist, $item instanceof AkAlbum => StoredIdForms::comparable($item->identifier),
             $item instanceof AkLabel => $item->id,
+            $item instanceof AkVenue => (new AkVenueCodeEncoder())->encode($item->code),
             $item instanceof AkPlay, $item instanceof AkPin, $item instanceof AkPlaylist, $item instanceof AkReview => (string) $item->id,
             default => '',
         };
@@ -102,7 +104,7 @@ final class AkInMemoryKernel extends AkDoctrineKernel
 
     protected function configureData(ContainerConfigurator $container, DefaultsConfigurator $services): void
     {
-        foreach ([AkArtistResource::class, AkAlbumResource::class, AkLabelResource::class, AkPlayResource::class, AkPinResource::class, AkPlaylistResource::class, AkReviewResource::class] as $class) {
+        foreach ([AkArtistResource::class, AkAlbumResource::class, AkLabelResource::class, AkPlayResource::class, AkPinResource::class, AkPlaylistResource::class, AkReviewResource::class, AkVenueResource::class] as $class) {
             $services->set($class);
         }
 

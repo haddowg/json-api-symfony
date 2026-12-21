@@ -345,10 +345,13 @@ identifier. There's nothing else to declare. The Doctrine layer then compares
   join or `EXISTS`.
 - Linkage renders `identifier`. A to-one rendered for its linkage alone reads it in one
   `SELECT id, identifier ... WHERE id IN (...)` per page and related type, under the
-  type's extensions, so a hidden target renders `null` and no target row loads. The
-  rows load instead when the relation is included or an include path goes through it,
-  when it declares an `identifierMeta()` resolver, when the related type gates its rows
-  one by one or renders meta of its own, and when an `on()` attribute reads through it.
+  type's extensions, so a hidden target renders `null` and no target row loads. A
+  to-many cut to its first page in one window query selects `identifier` in that query
+  and loads no rows either. The rows load instead when the relation is included or an
+  include path goes through it, when it declares an `identifierMeta()` resolver, when
+  the related type gates its rows one by one or renders meta of its own, when an `on()`
+  attribute reads through it, and for a to-many with pivot fields, read whole or paged
+  by cursor.
 - Writes resolve linkage by `identifier` and store the primary key in the foreign key.
   The rows the linkage check loaded are reused, so a write reads each one once. A
   client id is checked for a `409` against `identifier`, and the unique index still

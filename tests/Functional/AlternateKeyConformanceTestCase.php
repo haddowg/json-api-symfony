@@ -262,6 +262,19 @@ abstract class AlternateKeyConformanceTestCase extends JsonApiFunctionalTestCase
     }
 
     #[Test]
+    public function anEncodedAlternateKeyDecodesToItsColumn(): void
+    {
+        $venue = $this->data('/ak-venues/venue-hall')['attributes'] ?? null;
+        self::assertIsArray($venue);
+        self::assertSame('Hall', $venue['name'] ?? null);
+        self::assertSame(404, $this->handle('/ak-venues/hall')->getStatusCode());
+        self::assertSame(['type' => 'ak-venues', 'id' => 'venue-hall'], $this->linkage($this->data('/ak-plays/7'), 'subject'));
+        self::assertSame(['type' => 'ak-venues', 'id' => 'venue-hall'], $this->linkage($this->data('/ak-pins/6'), 'item'));
+        self::assertSame(['6'], $this->ids('/ak-pins?filter[item][type]=ak-venues&filter[item][id]=venue-hall'));
+        self::assertSame(['7'], $this->ids('/ak-plays?filter[subject][type]=ak-venues&filter[subject][id]=venue-hall'));
+    }
+
+    #[Test]
     public function linkRowsHoldingPrimaryKeysRenderAndStoreThem(): void
     {
         self::assertSame(['1'], $this->ids('/ak-playlists?filter[entry][type]=ak-artists&filter[entry][id]=' . AkFixtures::BIX));

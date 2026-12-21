@@ -20,7 +20,7 @@ class AkPinResource extends AbstractResource
     {
         return [
             Id::make()->numeric(),
-            MorphTo::make('item', ['ak-artists', 'ak-albums', 'ak-labels'])
+            MorphTo::make('item', ['ak-artists', 'ak-albums', 'ak-labels', 'ak-venues'])
                 ->identifiedByColumns(type: 'itemType', id: 'itemId')
                 ->storesAlternateKeys()
                 ->nullable(),

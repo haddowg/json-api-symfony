@@ -201,8 +201,9 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             fn(string $class, array $named): ?IdEncoderInterface => $this->targetEncoders->encoderFor($class, $named),
             $this->appliedExtensionsFor(...),
             fn(string $type): ?string => $this->entityClassByType[$type] ?? null,
-            fn(RelationInterface $relation, string $type, array $wireIds): ?array => $this->storesPrimaryKeys($relation, $type)
-                ? \array_values($this->storedKeysOfWireIds($type, $wireIds))
+            // A WhereMorph selection arrives decoded, so a type's encoder renders it as the wire id.
+            fn(RelationInterface $relation, string $type, array $keys): ?array => $this->storesPrimaryKeys($relation, $type)
+                ? \array_values($this->storedKeysOfWireIds($type, \array_map(fn(string $key): string => $this->idEncoders->encoderFor($type)?->encode($key) ?? $key, $keys)))
                 : null,
             $this->admitStoredKeys(...),
         );
@@ -436,10 +437,9 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $stored = $stored();
 
         $metadata = $this->entityManager->getClassMetadata($this->entityClassFor($type));
-        if (!$this->storesPrimaryKeys($relation, $type)) {
-            $wireIds = \array_values(\array_filter(\array_map(static fn(mixed $value): ?string => \is_scalar($value) ? (string) $value : null, $stored), \is_string(...)));
-
-            return \array_keys($this->keys->keysOfWireIds($type, $metadata, $wireIds, $this->scopeOf($type, $request)));
+        $alternate = $this->keys->field($type);
+        if (!$this->storesPrimaryKeys($relation, $type) && $alternate !== null) {
+            return $this->keys->admittedAlternateValues($type, $metadata, $alternate, $stored, $this->scopeOf($type, $request));
         }
 
         $admitted = $this->keys->wireIdsOfKeys($type, $metadata, $stored, $this->scopeOf($type, $request));
@@ -1360,6 +1360,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             $criteria->wantsCount,
             $criteria->request,
             $criteria->paths,
+            $criteria->identifiersOnly,
         );
     }
 
@@ -1444,9 +1445,12 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         }
 
         // A member an extension's join repeats is kept once per parent, first where it falls.
+        $rows = $this->idsFirst->rows($builder, $this->includeLoader($relatedType, $request, QueryPurpose::FetchRelatedCollection));
+        $wireIdOf = $this->keys->reader($parentType, $parentMetadata, \array_map(static fn(array $row): mixed => $row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null, $rows));
+
         return IdsFirstQuery::firstOccurrencesBy(
-            $this->idsFirst->rows($builder, $this->includeLoader($relatedType, $request, QueryPurpose::FetchRelatedCollection)),
-            fn(array $row): ?string => $this->keys->wireIdOfKey($parentType, $parentMetadata, $row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null),
+            $rows,
+            static fn(array $row): ?string => $wireIdOf($row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null),
         );
     }
 
@@ -1482,6 +1486,8 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
         // Load the distinct related entities by id and re-associate each ordered pair to
         // its parent's partition.
+        $wireIdOf = $this->keys->reader($parentType, $parentMetadata, \array_map(static fn(array $row): mixed => $row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null, $pairs));
+
         return IdsFirstQuery::firstOccurrencesBy(
             $this->idsFirst->attach(
                 $pairs,
@@ -1489,7 +1495,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
                 [$relatedMetadata->getSingleIdentifierFieldName() => BatchScope::RELATED_DISCRIMINATOR_ALIAS],
                 $this->includeLoader($relatedType, $request, QueryPurpose::IncludeHydration),
             ),
-            fn(array $row): ?string => $this->keys->wireIdOfKey($parentType, $parentMetadata, $row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null),
+            static fn(array $row): ?string => $wireIdOf($row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null),
         );
     }
 
@@ -2201,9 +2207,10 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         // The map needs only each member's id beside its pivot values, so no member loads.
         /** @var list<array<string, mixed>> $rows */
         $rows = $this->idsFirst->idsQuery($builder)->getQuery()->getResult();
+        $wireIdOf = $this->keys->reader($relatedType, $metadata, \array_map(static fn(array $row): mixed => $row[$idAlias] ?? null, $rows));
         $map = [];
         foreach ($rows as $row) {
-            $wireId = $this->keys->wireIdOfKey($relatedType, $metadata, $row[$idAlias] ?? null);
+            $wireId = $wireIdOf($row[$idAlias] ?? null);
             if ($wireId !== null) {
                 $map[$wireId] = $this->pivotValues($row, $relation);
             }
@@ -2328,11 +2335,12 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $parentMetadata = $this->entityManager->getClassMetadata($parents[0]::class);
         $parentWireIds = $this->parentWireIdsByKey($parents, $parentMetadata, $parentType);
 
+        $farWireIdOf = $this->keys->reader($relatedType, $relatedMetadata, \array_map(static fn(array $row): mixed => $row['jsonapi_far_id'] ?? null, $rows));
         $map = [];
         foreach ($rows as $row) {
             $parentKey = $this->comparableKey($parentMetadata, $row['jsonapi_parent_id'] ?? null);
             $parentWireId = $parentKey === null ? null : $parentWireIds[$parentKey] ?? null;
-            $farWireId = $this->keys->wireIdOfKey($relatedType, $relatedMetadata, $row['jsonapi_far_id'] ?? null);
+            $farWireId = $farWireIdOf($row['jsonapi_far_id'] ?? null);
             if ($parentWireId === null || $farWireId === null) {
                 continue;
             }

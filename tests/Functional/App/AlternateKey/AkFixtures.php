@@ -30,7 +30,7 @@ final class AkFixtures
      * @param bool $memory whether the rows feed the in-memory stores, whose primary key is
      *                     the rendered id, so a pair holding a primary key holds that
      *
-     * @return array{artists: list<AkArtist>, albums: list<AkAlbum>, labels: list<AkLabel>, plays: list<AkPlay>, pins: list<AkPin>, playlists: list<AkPlaylist>, reviews: list<AkReview>}
+     * @return array{artists: list<AkArtist>, albums: list<AkAlbum>, labels: list<AkLabel>, plays: list<AkPlay>, pins: list<AkPin>, playlists: list<AkPlaylist>, reviews: list<AkReview>, venues: list<AkVenue>}
      */
     public static function graph(bool $memory = false): array
     {
@@ -41,6 +41,7 @@ final class AkFixtures
             new AkArtist(self::CY, 'Cy'),
         ];
         $labels = [new AkLabel('l1', 'One'), new AkLabel('l2', 'Two')];
+        $venues = [new AkVenue('hall', 'Hall'), new AkVenue('cellar', 'Hidden')];
 
         $albums = [];
         foreach ([[0, 0], [1, 0], [2, null], [3, 1], [0, 1], [1, null]] as $index => [$artist, $label]) {
@@ -63,6 +64,9 @@ final class AkFixtures
         foreach ($albums as $index => $album) {
             $album->id = $index + 1;
         }
+        foreach ($venues as $index => $venue) {
+            $venue->id = $index + 1;
+        }
 
         // A play's pair holds the primary key, which in memory is the rendered id.
         $key = static fn(AkArtist|AkAlbum $row): string => $memory ? \strtolower($row->identifier) : (string) $row->id;
@@ -73,6 +77,7 @@ final class AkFixtures
             new AkPlay(4, 'ak-artists', $key($artists[2]), $albums[3]),
             new AkPlay(5, 'ak-artists', $key($artists[1]), $albums[0]),
             new AkPlay(6),
+            new AkPlay(7, 'ak-venues', $memory ? 'venue-hall' : '1'),
         ];
         // A review's foreign key holds the primary key, which in memory is the Id's value.
         $owner = static fn(AkArtist $artist): int|string => $memory ? $artist->identifier : (int) $artist->id;
@@ -88,6 +93,9 @@ final class AkFixtures
             new AkPin(3, 'ak-labels', 'l2'),
             new AkPin(4, 'ak-artists', self::HIDDEN),
             new AkPin(5, 'ak-artists', \strtoupper(self::BIX)),
+            // The decoded alternate key, as the venue's encoder decodes its wire id.
+            new AkPin(6, 'ak-venues', 'hall'),
+            new AkPin(7, 'ak-venues', 'cellar'),
         ];
 
         $playlist = new AkPlaylist(1, 'Mix');
@@ -99,6 +107,6 @@ final class AkFixtures
             $playlist->entries->add($entry);
         }
 
-        return ['artists' => $artists, 'albums' => $albums, 'labels' => $labels, 'plays' => $plays, 'pins' => $pins, 'playlists' => [$playlist, new AkPlaylist(2, 'Empty')], 'reviews' => $reviews];
+        return ['artists' => $artists, 'albums' => $albums, 'labels' => $labels, 'plays' => $plays, 'pins' => $pins, 'playlists' => [$playlist, new AkPlaylist(2, 'Empty')], 'reviews' => $reviews, 'venues' => $venues];
     }
 }

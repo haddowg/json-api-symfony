@@ -103,7 +103,7 @@ class AkDoctrineKernel extends Kernel
             ->args([new Reference(QueryCountingLogger::class)])
             ->tag('doctrine.middleware');
 
-        foreach ([DoctrineAkArtistResource::class, DoctrineAkAlbumResource::class, DoctrineAkLabelResource::class, DoctrineAkPlayResource::class, DoctrineAkPinResource::class, DoctrineAkPlaylistResource::class, DoctrineAkReviewResource::class, AkHiddenArtistsExtension::class] as $class) {
+        foreach ([DoctrineAkArtistResource::class, DoctrineAkAlbumResource::class, DoctrineAkLabelResource::class, DoctrineAkPlayResource::class, DoctrineAkPinResource::class, DoctrineAkPlaylistResource::class, DoctrineAkReviewResource::class, DoctrineAkVenueResource::class, AkHiddenArtistsExtension::class] as $class) {
             $services->set($class);
         }
     }

@@ -532,7 +532,8 @@ final class RelatedIncludeBatcher
         if ($firstPage && $relation->isToMany() && !RelatedReadRouter::identifiesMembers($relation)) {
             $loadComputed = $this->router->isComputed($relation)
                 && ($this->router->readsComputedTargets($server, $relation, $included || $descends) || $this->readsThroughProvider($server, $relation));
-            $targets = $this->loadFirstPages($server, $type, $entities, $relation, $request, $root, $linkages, $loadComputed);
+            $identifiersOnly = !$included && !$descends && $this->rendersIdentifiersOnly($server, $relation);
+            $targets = $this->loadFirstPages($server, $type, $entities, $relation, $request, $root, $linkages, $loadComputed, $identifiersOnly);
             if ($targets !== null) {
                 return $targets;
             }
@@ -726,6 +727,30 @@ final class RelatedIncludeBatcher
     }
 
     /**
+     * Whether a monomorphic to-many's linkage renders the same from its members'
+     * identifiers alone: it resolves no identifier meta, reads no pivot row, computes no
+     * value, and its related serializer renders no meta of its own.
+     */
+    private function rendersIdentifiersOnly(Server $server, RelationInterface $relation): bool
+    {
+        $relatedTypes = $relation->relatedTypes();
+        if (!$relation->isToMany() || \count($relatedTypes) !== 1 || !$server->hasSerializerFor($relatedTypes[0])) {
+            return false;
+        }
+
+        // Only a type whose provider keeps its rows under another key gains from it.
+        $provider = $this->providers->supportsType($relatedTypes[0]) ? $this->providers->forType($relatedTypes[0]) : null;
+        if (!$provider instanceof TranslatesStoredKeysInterface || !$provider->translatesStoredKeys($relatedTypes[0])) {
+            return false;
+        }
+
+        return !($relation instanceof \haddowg\JsonApi\Resource\Field\AbstractRelationValue && $relation->resolvesIdentifierMeta())
+            && !$this->router->isPivot($relation)
+            && !$this->router->isComputed($relation)
+            && self::rendersNoMeta($server->serializerFor($relatedTypes[0]));
+    }
+
+    /**
      * Whether a type whose stored pairs `$relation` translates renders meta of its own,
      * which a translated pair can't carry without its row, so the rows load.
      */
@@ -762,14 +787,14 @@ final class RelatedIncludeBatcher
      *
      * @return list<object>|null
      */
-    private function loadFirstPages(Server $server, string $type, array $entities, RelationInterface $relation, JsonApiRequestInterface $request, bool $root, array &$linkages, bool $loadComputed = false): ?array
+    private function loadFirstPages(Server $server, string $type, array $entities, RelationInterface $relation, JsonApiRequestInterface $request, bool $root, array &$linkages, bool $loadComputed = false, bool $identifiersOnly = false): ?array
     {
         $relatedTypes = $relation->relatedTypes();
         if ($relatedTypes === [] || (\count($relatedTypes) === 1 && !$server->hasSerializerFor($relatedTypes[0]))) {
             return null;
         }
 
-        $pages = $this->windows->firstPages($server, $type, $entities, $relation, $request, root: $root, loadComputed: $loadComputed);
+        $pages = $this->windows->firstPages($server, $type, $entities, $relation, $request, root: $root, loadComputed: $loadComputed, identifiersOnly: $identifiersOnly);
         if ($pages === null) {
             return null;
         }
@@ -781,7 +806,10 @@ final class RelatedIncludeBatcher
                 $this->pages[$objectId][$relation->name()] = $page['page'];
             }
             foreach ($page['items'] as $item) {
-                $targets[] = $item;
+                // A member returned by identifier is no row the walk can render or descend into.
+                if (!$item instanceof IdentifiedMember) {
+                    $targets[] = $item;
+                }
             }
         }
 

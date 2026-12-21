@@ -190,34 +190,36 @@ final class DoctrineAlternateKeys
     }
 
     /**
-     * The wire id of the `$type` row whose primary key is `$key`, in any form the key
-     * arrives in. A type with an alternate key reads it off the row the entity manager
-     * already holds, and otherwise projects it, unscoped.
+     * A reader of the wire ids of the `$type` rows whose primary keys are among `$keys`,
+     * in any form a key arrives in, read for all of them at once: off the rows the entity
+     * manager holds, and the rest in one unscoped projection. A key outside `$keys`, or
+     * one no row holds, reads as `null`. A type with no alternate key encodes each key
+     * with no query.
      *
      * @param ClassMetadata<object> $metadata
+     * @param iterable<mixed>       $keys
+     *
+     * @return \Closure(mixed): ?string
      */
-    public function wireIdOfKey(string $type, ClassMetadata $metadata, mixed $key): ?string
+    public function reader(string $type, ClassMetadata $metadata, iterable $keys): \Closure
     {
-        $field = $this->field($type);
-        if ($field === null) {
-            return $this->ids->wireId($metadata, $key, $this->idEncoders->encoderFor($type));
+        if ($this->field($type) === null) {
+            $encoder = $this->idEncoders->encoderFor($type);
+
+            return fn(mixed $key): ?string => $this->ids->wireId($metadata, $key, $encoder);
         }
 
-        $mapKey = $this->ids->key($metadata, $key);
-        if ($mapKey === null) {
-            return null;
-        }
+        $wireIds = $this->wireIdsOfKeys($type, $metadata, $keys);
 
-        $managed = $this->managed($metadata, $key);
-        if ($managed !== null) {
-            return $this->wireIdOf($type, $metadata, $managed);
-        }
+        return function (mixed $key) use ($metadata, $wireIds): ?string {
+            $mapKey = $key === null ? null : $this->ids->key($metadata, $key);
 
-        return $this->project($type, $metadata, $field, [$key])[$mapKey] ?? null;
+            return $mapKey === null ? null : $wireIds[$mapKey] ?? null;
+        };
     }
 
     /**
-     * {@see wireIdOfKey()} for many primary keys at once, keyed by
+     * The wire ids of the `$type` rows whose primary keys are `$keys`, keyed by
      * {@see DoctrineIdentifiers::key()}: the rows the entity manager holds are read, and
      * the rest projected in one query. `$extend` applies the type's scope to that query,
      * so a hidden row is left out of the map, and with it every row it would read past
@@ -326,6 +328,70 @@ final class DoctrineAlternateKeys
         }
 
         return $keys;
+    }
+
+    /**
+     * The values among `$stored`, alternate keys a relation stores for `$type`, whose rows
+     * `$extend` admits. A stored value is the column's value, which the type's encoder
+     * decodes a wire id to, or the wire id itself, so both readings are tried.
+     *
+     * @param ClassMetadata<object>                $metadata
+     * @param list<mixed>                          $stored
+     * @param \Closure(QueryBuilder): QueryBuilder $extend
+     *
+     * @return list<mixed>
+     */
+    public function admittedAlternateValues(string $type, ClassMetadata $metadata, string $field, array $stored, \Closure $extend): array
+    {
+        $encoder = $this->idEncoders->encoderFor($type);
+        $readings = [];
+        $forms = [];
+        foreach ($stored as $index => $value) {
+            $candidates = [$value];
+            if ($encoder !== null && \is_string($value) && ($decoded = $encoder->decode($value)) !== null) {
+                $candidates[] = $decoded;
+            }
+            foreach ($candidates as $candidate) {
+                $key = $this->keyOfValue($metadata, $field, $candidate);
+                if ($key !== null) {
+                    $readings[$index][] = $key;
+                    \array_push($forms, ...StoredIdForms::forms(null, [$candidate]));
+                }
+            }
+        }
+
+        [$values, $listType] = $this->ids->fieldListParameter($metadata, $field, $forms);
+        if ($values === []) {
+            return [];
+        }
+
+        $builder = $this->entityManager->createQueryBuilder()
+            ->select(\sprintf('jsonapi_row.%s AS jsonapi_alternate', $field))
+            ->from($metadata->getName(), 'jsonapi_row')
+            ->where(\sprintf('jsonapi_row.%s IN (:jsonapi_stored_values)', $field));
+        $listType === null ? $builder->setParameter('jsonapi_stored_values', $values) : $builder->setParameter('jsonapi_stored_values', $values, $listType);
+        $builder = $extend($builder);
+
+        $found = [];
+        foreach ($builder->getQuery()->getScalarResult() as $row) {
+            $key = \is_array($row) ? $this->keyOfValue($metadata, $field, $row['jsonapi_alternate'] ?? null) : null;
+            if ($key !== null) {
+                $found[$key] = true;
+            }
+        }
+
+        $admitted = [];
+        foreach ($stored as $index => $value) {
+            foreach ($readings[$index] ?? [] as $key) {
+                if (isset($found[$key])) {
+                    $admitted[] = $value;
+
+                    break;
+                }
+            }
+        }
+
+        return $admitted;
     }
 
     /**

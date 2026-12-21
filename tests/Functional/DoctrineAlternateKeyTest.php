@@ -24,7 +24,7 @@ final class DoctrineAlternateKeyTest extends AlternateKeyConformanceTestCase
         (new SchemaTool($entityManager))->createSchema($entityManager->getMetadataFactory()->getAllMetadata());
 
         $graph = AkFixtures::graph();
-        foreach ([...$graph['artists'], ...$graph['labels'], ...$graph['albums']] as $row) {
+        foreach ([...$graph['artists'], ...$graph['labels'], ...$graph['albums'], ...$graph['venues']] as $row) {
             $row->id = $row instanceof \haddowg\JsonApiBundle\Tests\Functional\App\AlternateKey\AkLabel ? $row->id : null;
             $entityManager->persist($row);
             $entityManager->flush();
@@ -51,7 +51,7 @@ final class DoctrineAlternateKeyTest extends AlternateKeyConformanceTestCase
         $artistReads = \array_values(\array_filter($statements, static fn(string $sql): bool => \str_contains($sql, 'from ak_artist ')));
         // The artist to-one's projection, and the features' window and its rows: no read
         // per target.
-        self::assertCount(3, $artistReads, \implode("\n", $statements));
+        self::assertCount(2, $artistReads, \implode("\n", $statements));
         self::assertStringNotContainsString(' as name_', $artistReads[0]);
 
         // The album to-one and the subject pairs each project the albums' identifiers once
@@ -94,6 +94,14 @@ final class DoctrineAlternateKeyTest extends AlternateKeyConformanceTestCase
             $this->sorted($this->keysOf($this->listLinkage($this->data('/ak-playlists/1'), 'entries'))),
         );
         self::assertSame([], $this->ids('/ak-plays?filter[subject][type]=ak-artists&filter[subject][id]=' . AkFixtures::HIDDEN));
+    }
+
+    #[Test]
+    public function theScopeAdmitsADecodedAlternateKeyAPairStores(): void
+    {
+        self::assertSame(['6'], $this->ids('/ak-pins?filter[item][type]=ak-venues'));
+        self::assertNull($this->linkage($this->rows('/ak-pins')['7'] ?? [], 'item'));
+        self::assertSame(['7'], $this->ids('/ak-plays?filter[subject][type]=ak-venues'));
     }
 
     #[Test]

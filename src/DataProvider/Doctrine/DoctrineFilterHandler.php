@@ -216,7 +216,7 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
      * @param (\Closure(class-string, list<string>): ?IdEncoderInterface)|null $encoderFor   the id encoder that decodes a wire id compared with the entity class's id, given the types the filter names
      * @param (\Closure(string): list<DoctrineExtensionInterface>)|null        $extensionsFor the query extensions that scope a type's rows, applied to every relation a path reaches through
      * @param (\Closure(string): ?class-string)|null                            $entityClassFor the entity class serving a type, whose query extensions scope the targets a WhereMorph of that type matches
-     * @param (\Closure(RelationInterface, string, list<string>): ?list<mixed>)|null $storedKeys the keys a morph relation stores for wire ids of a type whose Id reads an alternate key, or null when it stores the wire id
+     * @param (\Closure(RelationInterface, string, list<string>): ?list<mixed>)|null $storedKeys the keys a morph relation stores for the decoded ids a WhereMorph selects of a type whose Id reads an alternate key, or null when it stores those ids
      * @param (\Closure(RelationInterface, string, \Closure(): list<mixed>, ?\haddowg\JsonApi\Request\JsonApiRequestInterface): ?list<mixed>)|null $admitStored the stored keys among those given whose targets of a type with an alternate key its scope admits, or null when the type has none
      */
     public function __construct(

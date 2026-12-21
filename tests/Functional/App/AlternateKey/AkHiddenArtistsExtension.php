@@ -9,13 +9,14 @@ use haddowg\JsonApiBundle\DataProvider\Doctrine\DoctrineExtensionInterface;
 use haddowg\JsonApiBundle\DataProvider\Doctrine\ExtensionContext;
 
 /**
- * Hides the artist named `Hidden`, so `ak-artists` is a scoped type.
+ * Hides the artist and the venue named `Hidden`, so `ak-artists` and `ak-venues` are
+ * scoped types.
  */
 final class AkHiddenArtistsExtension implements DoctrineExtensionInterface
 {
     public function supports(string $type): bool
     {
-        return $type === 'ak-artists';
+        return $type === 'ak-artists' || $type === 'ak-venues';
     }
 
     public function apply(QueryBuilder $builder, ExtensionContext $context): QueryBuilder

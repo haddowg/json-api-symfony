@@ -622,12 +622,18 @@ final class RelatedReadRouter implements ResetInterface
      */
     private function translatedPages(RelationInterface $relation, array $pages, ?array $maps = null): array
     {
-        $translated = $this->translatedMembers($relation, \array_map($this->items(...), $pages), $maps);
+        $members = \array_map($this->items(...), $pages);
+        $maps ??= $this->storedWireIdMaps($relation, $members);
+        if ($maps === []) {
+            return $pages;
+        }
+        $translated = $this->translatedMembers($relation, $members, $maps);
 
         return \array_map(
-            static fn(CollectionResult $page, array $members): CollectionResult => $page::class === CollectionResult::class
-                ? new CollectionResult($members, $page->total, $page->windowed, $page->hasMore)
-                : $page,
+            static fn(CollectionResult $page, array $members): CollectionResult => match (true) {
+                $page instanceof CursorCollectionResult => new CursorCollectionResult($members, $page->cursorBefore, $page->cursorAfter, $page->hasPrevious, $page->hasMore, $page->total),
+                default => new CollectionResult($members, $page->total, $page->windowed, $page->hasMore),
+            },
             $pages,
             $translated,
         );
