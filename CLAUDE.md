@@ -19,6 +19,14 @@ ADR + tests) and get it green there, then build the bundle against that unreleas
 locally. Both release together in one release pass. Prefer fixing core
 over working around it in the bundle, weighed against the compatibility cost.
 
+## Names in docs, tests and fixtures
+
+These packages are public. Write new docs, tests and fixtures in the music catalog's domain or
+another neutral one. Never copy names or shapes from a real application you have seen in a bug
+report or in its code: its entities, types, fields or routes. Some older docs and tests use an
+advertising vocabulary (agencies, advertisers, publishers, user companies). Leave those as they
+are, but don't add to them.
+
 ## Release passes
 
 A release ships only when its work is complete across every repo it touches: core
