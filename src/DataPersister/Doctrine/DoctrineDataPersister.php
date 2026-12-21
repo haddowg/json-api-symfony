@@ -655,7 +655,8 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
         $stored = $morph->storedValueFor($parentType);
         // A polymorphic foreign key holds the primary key of a parent whose Id reads an
         // alternate key, and the key arrives as the alternate key's value.
-        if ($this->keys->field($parentType) !== null && (\is_scalar($parentKey) || $parentKey instanceof \Stringable)) {
+        $storesAlternateKeys = $foreignKey->toOne instanceof MorphTo && $foreignKey->toOne->storesAlternateKeys();
+        if (!$storesAlternateKeys && $this->keys->field($parentType) !== null && (\is_scalar($parentKey) || $parentKey instanceof \Stringable)) {
             $encoder = $this->idEncoders->encoderFor($parentType);
             $parentKey = $this->keys->keyOfWireId($parentType, $this->entityManager->getClassMetadata($this->entityClassFor($parentType)), $encoder !== null ? $encoder->encode($parentKey) : (string) $parentKey) ?? $parentKey;
         }

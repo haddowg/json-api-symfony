@@ -9,6 +9,7 @@ use haddowg\JsonApi\Pagination\PaginatorInterface;
 use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\HasMany;
 use haddowg\JsonApi\Resource\Field\Id;
+use haddowg\JsonApi\Resource\Field\MorphMany;
 use haddowg\JsonApi\Resource\Field\Str;
 use haddowg\JsonApi\Resource\Filter\Where;
 use haddowg\JsonApi\Resource\Filter\WhereIdIn;
@@ -28,6 +29,8 @@ class AkArtistResource extends AbstractResource
             Id::make('identifier')->allowClientId()->sortable(),
             Str::make('name'),
             HasMany::make('albums', 'ak-albums')->readOnly()->withData(),
+            MorphMany::make('plays', 'ak-plays', 'subject')->withData(),
+            MorphMany::make('pins', 'ak-pins', 'item')->withData(),
             HasMany::make('reviews', 'ak-reviews', 'artistId')->withData()->countable(),
         ];
     }

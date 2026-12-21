@@ -22,12 +22,14 @@ final readonly class ForeignKeyParents
      * @param array<int|string, object> $parents each parent, keyed by its wire id (an integer key for a numeric one)
      * @param array<int|string, mixed>  $keys    each parent's stored key, keyed by its wire id
      * @param IdEncoderInterface|null   $encoder the parents' type's id encoder, which turns a stored key in another form into the wire id
+     * @param bool                      $keysOnly whether a polymorphic foreign key holds the keys alone, never the wire ids, as a primary key of a type whose `Id` reads an alternate key is
      */
     public function __construct(
         public string $type,
         public array $parents,
         public array $keys,
         public ?IdEncoderInterface $encoder = null,
+        public bool $keysOnly = false,
     ) {}
 
     /**
@@ -48,6 +50,7 @@ final readonly class ForeignKeyParents
             \array_intersect_key($this->parents, [$wireId => true]),
             \array_intersect_key($this->keys, [$wireId => true]),
             $this->encoder,
+            $this->keysOnly,
         );
     }
 

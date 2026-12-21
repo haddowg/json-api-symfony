@@ -260,12 +260,12 @@ final class RelatedReadRouter implements ResetInterface
         // order, and decides which members the caller sees.
         if ($relation->isQueried()) {
             $query = LinkRowQuery::resolve($relation, request: $request, window: $window, countable: $criteria !== null && $criteria->wantsCount);
-            $pages = $this->translatedPages($relation, \array_map(static fn(object $parent): CollectionResult => $relation->queryMembers($parent, $query, $request), $parents));
+            $pages = $this->translatedPages($type, $relation, \array_map(static fn(object $parent): CollectionResult => $relation->queryMembers($parent, $query, $request), $parents));
 
             return $load ? $this->withTargets($server, $pages, $request) : $pages;
         }
         if ($window !== null && !$window instanceof OffsetWindow && $criteria !== null) {
-            $pages = $this->translatedPages($relation, \array_map(fn(object $parent): CollectionResult => $this->pageIdentified($server, $type, $parent, $relation, $criteria, $request), $parents));
+            $pages = \array_map(fn(object $parent): CollectionResult => $this->pageIdentified($server, $type, $parent, $relation, $criteria, $request), $parents);
 
             return $load ? $this->withTargets($server, $pages, $request) : $pages;
         }
@@ -281,8 +281,8 @@ final class RelatedReadRouter implements ResetInterface
         $ids = [];
         foreach ($parents as $index => $parent) {
             foreach ($stored[$index] ?? [] as $member) {
-                $wireId = self::translated($maps, $member);
-                if ($wireId !== null && $server->hasSerializerFor($member->type) && $this->providers->supportsType($member->type)) {
+                $wireId = self::translated($maps, $member, $type, $relation);
+                if ($server->hasSerializerFor($member->type) && $this->providers->supportsType($member->type)) {
                     $ids[$member->type][self::wireId($server->serializerFor($member->type), $wireId)] = true;
                 }
             }
@@ -308,8 +308,8 @@ final class RelatedReadRouter implements ResetInterface
                     continue;
                 }
 
-                $wireId = self::translated($maps, $member);
-                $row = $wireId === null ? null : $rows[$member->type][self::lookupKey($server->serializerFor($member->type), $wireId)] ?? null;
+                $wireId = self::translated($maps, $member, $type, $relation);
+                $row = $rows[$member->type][self::lookupKey($server->serializerFor($member->type), $wireId)] ?? null;
                 if ($row !== null) {
                     $kept[] = $member->withTarget($row);
                 }
@@ -317,7 +317,7 @@ final class RelatedReadRouter implements ResetInterface
             $pages[] = (new InMemoryLinkRows())->apply($kept, $queries[$index]);
         }
 
-        return $this->translatedPages($relation, $pages, $maps);
+        return $this->translatedPages($type, $relation, $pages, $maps);
     }
 
     /**
@@ -385,7 +385,7 @@ final class RelatedReadRouter implements ResetInterface
             $relation,
             $provider instanceof LinkRowKeysInterface ? $provider : new InMemoryLinkRows(),
             $this->guard->guardedMemberTypes($relation),
-            fn(string $memberType, array $keys): array => $this->admittedKeys($server, $memberType, $keys, $request, $relation),
+            fn(string $memberType, array $keys): array => $this->admittedKeys($server, $memberType, $keys, $request, $relation, $type),
             $request,
         );
     }
@@ -418,17 +418,18 @@ final class RelatedReadRouter implements ResetInterface
             $criteria->wantsCount,
         );
 
+        // Pairs holding primary keys are paged by those keys and come back as wire ids.
         if ($relation->isQueried()) {
-            return $relation->queryMembers($parent, $query, $request);
+            return $this->translatedPages($type, $relation, [$relation->queryMembers($parent, $query, $request)])[0];
         }
 
         $query = $this->narrowed($server, $type, $relation, [$parent], $query, $request)[0];
 
         $provider = $this->providers->supportsType($type) ? $this->providers->forType($type) : null;
 
-        return $provider instanceof LinkRowQueryInterface
+        return $this->translatedPages($type, $relation, [$provider instanceof LinkRowQueryInterface
             ? $provider->queryLinkRows($parent, $relation, $query, $request)
-            : (new InMemoryLinkRows())->queryLinkRows($parent, $relation, $query, $request);
+            : (new InMemoryLinkRows())->queryLinkRows($parent, $relation, $query, $request)])[0];
     }
 
     /**
@@ -439,7 +440,7 @@ final class RelatedReadRouter implements ResetInterface
      *
      * @return list<string|int>
      */
-    private function admittedKeys(Server $server, string $type, array $keys, JsonApiRequestInterface $request, ?RelationInterface $relation = null): array
+    private function admittedKeys(Server $server, string $type, array $keys, JsonApiRequestInterface $request, ?RelationInterface $relation = null, ?string $parentType = null): array
     {
         if ($keys === [] || !$server->hasSerializerFor($type) || !$this->providers->supportsType($type)) {
             return [];
@@ -452,6 +453,12 @@ final class RelatedReadRouter implements ResetInterface
         $wireIds = [];
         foreach ($keys as $key) {
             if ($translated !== null && !isset($translated[(string) $key])) {
+                // A filter matches no row by a key no row holds; a parent's members can't
+                // render one.
+                if ($parentType !== null && $relation !== null) {
+                    throw self::dangling($parentType, $relation, $type, $key);
+                }
+
                 continue;
             }
             $wireId = self::wireId($serializer, $translated[(string) $key] ?? $key);
@@ -544,15 +551,16 @@ final class RelatedReadRouter implements ResetInterface
 
     /**
      * Each parent's `$members` with their stored keys translated to wire ids where
-     * {@see storedWireIds()} says they hold primary keys, one lookup per type. A member
-     * whose key no row holds is left out, since it has no wire id.
+     * {@see storedWireIds()} says they hold primary keys, one lookup per type.
      *
      * @param array<int, list<IdentifiedMember>> $members
      * @param array<string, array<string, string>>|null $maps the stored keys' wire ids by type, looked up when not given
      *
      * @return array<int, list<IdentifiedMember>>
+     *
+     * @throws DanglingStoredPair when no row holds a member's stored key
      */
-    public function translatedMembers(RelationInterface $relation, array $members, ?array $maps = null): array
+    public function translatedMembers(string $parentType, RelationInterface $relation, array $members, ?array $maps = null): array
     {
         $maps ??= $this->storedWireIdMaps($relation, $members);
         if ($maps === []) {
@@ -562,10 +570,8 @@ final class RelatedReadRouter implements ResetInterface
         foreach ($members as $index => $list) {
             $translated = [];
             foreach ($list as $member) {
-                $wireId = self::translated($maps, $member);
-                if ($wireId !== null) {
-                    $translated[] = $wireId === $member->id ? $member : new IdentifiedMember($member->type, $wireId, $member->target, $member->row);
-                }
+                $wireId = self::translated($maps, $member, $parentType, $relation);
+                $translated[] = $wireId === $member->id ? $member : new IdentifiedMember($member->type, $wireId, $member->target, $member->row);
             }
             $members[$index] = $translated;
         }
@@ -602,14 +608,29 @@ final class RelatedReadRouter implements ResetInterface
     }
 
     /**
-     * The id `$member` renders under `$maps`: its wire id when its type's pairs hold
-     * primary keys, `null` when no row holds its key, and its stored id otherwise.
+     * The id `$member` of `$parentType`'s `$relation` renders under `$maps`: its wire id
+     * when its type's pairs hold primary keys, and its stored id otherwise.
      *
      * @param array<string, array<string, string>> $maps
+     *
+     * @throws DanglingStoredPair when no row holds the member's stored key
      */
-    private static function translated(array $maps, IdentifiedMember $member): string|int|null
+    private static function translated(array $maps, IdentifiedMember $member, string $parentType, RelationInterface $relation): string|int
     {
-        return isset($maps[$member->type]) ? $maps[$member->type][(string) $member->id] ?? null : $member->id;
+        if (!isset($maps[$member->type])) {
+            return $member->id;
+        }
+
+        return $maps[$member->type][(string) $member->id] ?? throw self::dangling($parentType, $relation, $member->type, $member->id);
+    }
+
+    /**
+     * A stored pair whose key no row holds, checked without any scope, so it is a fault in
+     * the data rather than a row the caller may not see. Dropping it would hide the fault.
+     */
+    public static function dangling(string $parentType, RelationInterface $relation, string $type, mixed $key): DanglingStoredPair
+    {
+        return new DanglingStoredPair($relation->name(), $parentType, $type, \is_scalar($key) || $key instanceof \Stringable ? (string) $key : \get_debug_type($key));
     }
 
     /**
@@ -620,14 +641,14 @@ final class RelatedReadRouter implements ResetInterface
      *
      * @return list<CollectionResult<IdentifiedMember>>
      */
-    private function translatedPages(RelationInterface $relation, array $pages, ?array $maps = null): array
+    private function translatedPages(string $parentType, RelationInterface $relation, array $pages, ?array $maps = null): array
     {
         $members = \array_map($this->items(...), $pages);
         $maps ??= $this->storedWireIdMaps($relation, $members);
         if ($maps === []) {
             return $pages;
         }
-        $translated = $this->translatedMembers($relation, $members, $maps);
+        $translated = $this->translatedMembers($parentType, $relation, $members, $maps);
 
         return \array_map(
             static fn(CollectionResult $page, array $members): CollectionResult => match (true) {
@@ -642,14 +663,16 @@ final class RelatedReadRouter implements ResetInterface
     /**
      * `$relation`'s stored `[type, key]` pairs as `[type, wire id]`: a key a pair holding a
      * primary key translates through the type's provider, one lookup per type, and any
-     * other through the type's id encoder. A pair whose key no row holds is left out, and
-     * one of a type `$server` can't serialize keeps its key as a string.
+     * other through the type's id encoder. A pair of a type `$server` can't serialize keeps
+     * its key as a string.
      *
      * @param iterable<array{0: string, 1: string|int}> $pairs
      *
      * @return list<array{0: string, 1: string}>
+     *
+     * @throws DanglingStoredPair when no row holds a pair's primary key
      */
-    public static function wirePairs(DataProviderRegistry $providers, SerializerResolverInterface $server, RelationInterface $relation, iterable $pairs): array
+    public static function wirePairs(DataProviderRegistry $providers, SerializerResolverInterface $server, string $parentType, RelationInterface $relation, iterable $pairs): array
     {
         $pairs = \is_array($pairs) ? \array_values($pairs) : \iterator_to_array($pairs, false);
         $maps = [];
@@ -674,9 +697,7 @@ final class RelatedReadRouter implements ResetInterface
         $wire = [];
         foreach ($pairs as [$type, $key]) {
             if (isset($translated[$type])) {
-                if (isset($translated[$type][(string) $key])) {
-                    $wire[] = [$type, $translated[$type][(string) $key]];
-                }
+                $wire[] = [$type, $translated[$type][(string) $key] ?? throw self::dangling($parentType, $relation, $type, $key)];
 
                 continue;
             }
@@ -711,13 +732,7 @@ final class RelatedReadRouter implements ResetInterface
         if (($relation instanceof MorphTo || $relation instanceof MorphToMany) && $relation->storesAlternateKeys()) {
             return null;
         }
-        if (!$providers->supportsType($type)) {
-            return null;
-        }
-
-        $provider = $providers->forType($type);
-
-        return $provider instanceof TranslatesStoredKeysInterface && $provider->translatesStoredKeys($type) ? $provider : null;
+        return $providers->storedKeyTranslatorFor($type);
     }
 
     /**
@@ -1254,11 +1269,12 @@ final class RelatedReadRouter implements ResetInterface
      * @return list<array{type: string, target: ?object, loaded: bool, id: ?string}|null>
      *
      * `id` is the wire id a pair holding a primary key translates to, `null` when the pair
-     * holds the wire id or no row holds its key.
+     * holds the wire id.
      *
-     * @throws \LogicException when a parent stores a type the relation doesn't declare
+     * @throws \LogicException     when a parent stores a type the relation doesn't declare
+     * @throws DanglingStoredPair when no row holds a pair's primary key
      */
-    public function identifiedTargets(Server $server, MorphTo $relation, array $parents, JsonApiRequestInterface $request, ?array $types = null): array
+    public function identifiedTargets(Server $server, string $parentType, MorphTo $relation, array $parents, JsonApiRequestInterface $request, ?array $types = null): array
     {
         $rows = [];
         $translated = [];
@@ -1294,13 +1310,7 @@ final class RelatedReadRouter implements ResetInterface
 
             [$type, $id] = $pair;
             if (isset($translated[$type])) {
-                $id = $translated[$type][(string) $id] ?? null;
-                if ($id === null) {
-                    // No row holds the stored key, so there is no wire id to render.
-                    $targets[] = ['type' => $type, 'target' => null, 'loaded' => true, 'id' => null];
-
-                    continue;
-                }
+                $id = $translated[$type][(string) $id] ?? throw self::dangling($parentType, $relation, $type, $id);
             }
             $targets[] = isset($rows[$type])
                 ? ['type' => $type, 'target' => $rows[$type][self::lookupKey($server->serializerFor($type), $id)] ?? null, 'loaded' => true, 'id' => (string) $id]
@@ -1765,6 +1775,15 @@ final class RelatedReadRouter implements ResetInterface
     }
 
     /**
+     * Whether `$type`'s provider, when it isn't `$querying`, may hide a target `$relation`
+     * stores, so a `WhereMorph` filter `$querying` runs admits the stored keys through it.
+     */
+    public function morphScopes(RelationInterface $relation, string $type, ?object $querying = null): bool
+    {
+        return $this->isScopedType($type, $relation) && ($querying === null || $this->providers->forType($type) !== $querying);
+    }
+
+    /**
      * @param array<mixed> $keys
      *
      * @return list<mixed>
@@ -1775,7 +1794,7 @@ final class RelatedReadRouter implements ResetInterface
             return \array_values($keys);
         }
 
-        return $this->admittedKeys($server, $type, \array_values(\array_filter($keys, static fn(mixed $key): bool => \is_string($key) || \is_int($key))), $request);
+        return $this->admittedKeys($server, $type, \array_values(\array_filter($keys, static fn(mixed $key): bool => \is_string($key) || \is_int($key))), $request, $relation);
     }
 
     /**

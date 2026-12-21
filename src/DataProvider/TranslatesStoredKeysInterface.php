@@ -16,6 +16,15 @@ namespace haddowg\JsonApiBundle\DataProvider;
  * translates a wire id the other way before a `WhereMorph` filter or a link-row write
  * stores or compares it. A provider whose stores key rows by their wire id, such as the
  * in-memory provider, needs nothing and doesn't implement it.
+ *
+ * Translation follows the type's storage, not the provider registered for it: the first
+ * registered provider that supports the type, implements this interface and translates the
+ * type maps its keys. It only maps keys; the type's registered provider still decides which
+ * of its rows exist, render, load or are written. An
+ * application provider that wraps the Doctrine one for a type, which still maps its entity,
+ * needs nothing, since the Doctrine provider answers for the rows it keeps. A provider
+ * that keeps a type's rows itself, under a primary key its wire ids don't show, implements
+ * this interface; without it the bundle reads that type's stored pairs as wire ids.
  */
 interface TranslatesStoredKeysInterface
 {

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\Tests\Functional\App\AlternateKey;
 
 use Doctrine\Common\Collections\ArrayCollection;
+use Symfony\Component\Uid\Uuid;
 
 /**
  * Four artists, one of them hidden and one whose identifier is stored in capitals, whose
@@ -20,6 +21,7 @@ final class AkFixtures
     public const string BIX = '1190a000-0000-7000-8000-00000000000b';
     public const string HIDDEN = '0290a000-0000-7000-8000-0000000000ff';
     public const string CY = '0090a000-0000-7000-8000-00000000000c';
+    public const string TAPE = '0190c000-0000-7000-8000-000000000001';
 
     public static function album(int $number): string
     {
@@ -30,7 +32,7 @@ final class AkFixtures
      * @param bool $memory whether the rows feed the in-memory stores, whose primary key is
      *                     the rendered id, so a pair holding a primary key holds that
      *
-     * @return array{artists: list<AkArtist>, albums: list<AkAlbum>, labels: list<AkLabel>, plays: list<AkPlay>, pins: list<AkPin>, playlists: list<AkPlaylist>, reviews: list<AkReview>, venues: list<AkVenue>, credits: list<AkCredit>}
+     * @return array{artists: list<AkArtist>, albums: list<AkAlbum>, labels: list<AkLabel>, plays: list<AkPlay>, pins: list<AkPin>, playlists: list<AkPlaylist>, reviews: list<AkReview>, venues: list<AkVenue>, credits: list<AkCredit>, stations: list<AkStation>, tapes: list<AkTape>}
      */
     public static function graph(bool $memory = false): array
     {
@@ -42,6 +44,9 @@ final class AkFixtures
         ];
         $labels = [new AkLabel('l1', 'One'), new AkLabel('l2', 'Two')];
         $venues = [new AkVenue('hall', 'Hall'), new AkVenue('cellar', 'Hidden')];
+        // Each station's number is the other's primary key.
+        $stations = [new AkStation(1, 2, 'North'), new AkStation(2, 1, 'South')];
+        $tapes = [new AkTape(1, Uuid::fromString(self::TAPE), 'Demo')];
 
         $albums = [];
         foreach ([[0, 0], [1, 0], [2, null], [3, 1], [0, 1], [1, null]] as $index => [$artist, $label]) {
@@ -86,6 +91,8 @@ final class AkFixtures
             new AkPlay(5, 'ak-artists', $key($artists[1]), $albums[0]),
             new AkPlay(6),
             new AkPlay(7, 'ak-venues', $memory ? 'venue-hall' : '1'),
+            // North's primary key, which is South's number.
+            new AkPlay(8, 'ak-stations', $memory ? '2' : '1'),
         ];
         // A review's foreign key holds the primary key, which in memory is the Id's value.
         $owner = static fn(AkArtist $artist): int|string => $memory ? $artist->identifier : (int) $artist->id;
@@ -115,6 +122,6 @@ final class AkFixtures
             $playlist->entries->add($entry);
         }
 
-        return ['artists' => $artists, 'albums' => $albums, 'labels' => $labels, 'plays' => $plays, 'pins' => $pins, 'playlists' => [$playlist, new AkPlaylist(2, 'Empty')], 'reviews' => $reviews, 'venues' => $venues, 'credits' => $credits];
+        return ['artists' => $artists, 'albums' => $albums, 'labels' => $labels, 'plays' => $plays, 'pins' => $pins, 'playlists' => [$playlist, new AkPlaylist(2, 'Empty')], 'reviews' => $reviews, 'venues' => $venues, 'credits' => $credits, 'stations' => $stations, 'tapes' => $tapes];
     }
 }

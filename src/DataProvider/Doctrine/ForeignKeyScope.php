@@ -75,7 +75,9 @@ final class ForeignKeyScope
             foreach ($parents->keys as $wireId => $key) {
                 // A polymorphic id column may hold the storage key or the wire id, and any
                 // text column a uuid-like key in either case.
-                $forms = $typeColumn === null ? StoredIdForms::forms(null, [$key]) : [...StoredIdForms::forms($parents->encoder, [$key]), ...StoredIdForms::forms(null, [(string) $wireId])];
+                // A primary key behind an alternate-key wire id is compared in its own form only,
+                // so it can't match another parent's alternate key.
+                $forms = $typeColumn === null || $parents->keysOnly ? StoredIdForms::forms(null, [$key]) : [...StoredIdForms::forms($parents->encoder, [$key]), ...StoredIdForms::forms(null, [(string) $wireId])];
                 $parentForms = [];
                 foreach ($forms as $form) {
                     $database = $ids->fieldToDatabase($relatedMetadata, $column, $form);

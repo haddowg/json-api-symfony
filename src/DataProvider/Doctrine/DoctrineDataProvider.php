@@ -212,6 +212,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
                 ? \array_values($this->storedKeysOfWireIds($type, \array_map(fn(string $key): string => $this->idEncoders->encoderFor($type)?->encode($key) ?? $key, $keys)))
                 : null,
             $this->admitStoredKeys(...),
+            $this,
         );
         $this->sortHandler = new DoctrineSortHandler($sortArms, $this->appliedExtensionsFor(...));
         $this->linkRows = new DoctrineLinkRows($this->entityManager, $this->filterHandler, $this->sortHandler);
@@ -520,7 +521,8 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         }
 
         if ($this->keys->field($type) !== null) {
-            return \array_keys($this->keys->keysOfWireIds($type, $metadata, $ids, $this->scopeOf($type, $request)));
+            // A numeric wire id comes back from the keys as an integer.
+            return \array_map(\strval(...), \array_keys($this->keys->keysOfWireIds($type, $metadata, $ids, $this->scopeOf($type, $request))));
         }
 
         $encoder = $this->idEncoders->encoderFor($type);
@@ -3381,7 +3383,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         CollectionCriteria $criteria,
         JsonApiRequestInterface $request,
     ): RelatedBatch {
-        $parents = $this->primaryKeyed($parents);
+        $parents = $this->primaryKeyed($parents, $foreignKey);
         if ($parents->isEmpty()) {
             return new RelatedBatch([]);
         }
@@ -3451,7 +3453,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         JsonApiRequestInterface $request,
     ): array {
         $counts = \array_fill_keys(\array_map('strval', \array_keys($parents->keys)), 0);
-        $parents = $this->primaryKeyed($parents);
+        $parents = $this->primaryKeyed($parents, $foreignKey);
         if ($parents->isEmpty()) {
             return $counts;
         }
@@ -3527,9 +3529,11 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         }
 
         $metadata = $this->entityManager->getClassMetadata($parent::class);
-        $key = $this->ids->valueOf($metadata, $parent);
         $parentType = $this->foreignKeyParentType($parent, $relation, $foreignKey);
-        $parents = new ForeignKeyParents($parentType, ['0' => $parent], ['0' => $key], $this->keys->field($parentType) === null ? $this->idEncoders->encoderFor($parentType) : null);
+        // The key the parent's Id reads, as parents from elsewhere arrive keyed.
+        $alternate = $this->keys->field($parentType);
+        $key = $alternate !== null ? $metadata->getFieldValue($parent, $alternate) : $this->ids->valueOf($metadata, $parent);
+        $parents = new ForeignKeyParents($parentType, ['0' => $parent], ['0' => $key], $this->idEncoders->encoderFor($parentType));
 
         return $this->fetchByForeignKey($relatedType, $relation, $foreignKey, $parents, $criteria, $request)->for('0');
     }
@@ -3606,11 +3610,13 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
     /**
      * `$parents` keyed by their primary keys when their type's `Id` reads an alternate
      * key: a foreign key holds the primary key, while the parents arrive keyed by the value
-     * their `Id` reads. Parents that aren't entities keep their keys.
+     * their `Id` reads, so each is compared in that form alone. A `MorphTo` declaring
+     * `storesAlternateKeys()` holds the alternate key, so its parents keep it. Parents that
+     * aren't entities keep their keys.
      */
-    private function primaryKeyed(ForeignKeyParents $parents): ForeignKeyParents
+    private function primaryKeyed(ForeignKeyParents $parents, ForeignKey $foreignKey): ForeignKeyParents
     {
-        if ($this->keys->field($parents->type) === null) {
+        if ($this->keys->field($parents->type) === null || ($foreignKey->toOne instanceof MorphTo && $foreignKey->toOne->storesAlternateKeys())) {
             return $parents;
         }
 
@@ -3621,7 +3627,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             }
         }
 
-        return new ForeignKeyParents($parents->type, $parents->parents, $keys);
+        return new ForeignKeyParents($parents->type, $parents->parents, $keys, keysOnly: true);
     }
 
     /**

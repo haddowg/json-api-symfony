@@ -40,7 +40,7 @@ final class CurrentMembers
         }
 
         if (RelatedReadRouter::identifiesMembers($relation)) {
-            return RelatedReadRouter::wirePairs($providers, $server, $relation, $relation->storedIdentifierList($parent, $request));
+            return RelatedReadRouter::wirePairs($providers, $server, $parentType, $relation, $relation->storedIdentifierList($parent, $request));
         }
 
         $value = $relation->readValue($parent, $request);

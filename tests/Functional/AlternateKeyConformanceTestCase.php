@@ -330,6 +330,66 @@ abstract class AlternateKeyConformanceTestCase extends JsonApiFunctionalTestCase
     }
 
     #[Test]
+    public function theInverseOfAStoredPairReadsByTheFormThePairHolds(): void
+    {
+        self::assertSame(['1'], $this->ids('/ak-artists/' . AkFixtures::ADA . '/plays'));
+        self::assertSame(['7'], $this->ids('/ak-venues/venue-hall/plays'));
+        self::assertSame(['1'], $this->ids('/ak-artists/' . AkFixtures::ADA . '/pins'));
+        self::assertSame(['5'], $this->ids('/ak-artists/' . AkFixtures::BIX . '/pins'));
+        self::assertSame(['6'], $this->ids('/ak-venues/venue-hall/pins'));
+    }
+
+    #[Test]
+    public function theInverseWriteOfAStoredPairStoresTheFormItsRelationHolds(): void
+    {
+        $response = $this->handle('/ak-artists/' . AkFixtures::CY . '/relationships/pins', 'POST', ['data' => [['type' => 'ak-pins', 'id' => '7']]]);
+        self::assertContains($response->getStatusCode(), [200, 204], (string) $response->getContent());
+        self::assertSame(['type' => 'ak-artists', 'id' => AkFixtures::CY], $this->linkage($this->data('/ak-pins/7'), 'item'));
+        $this->assertStoredPair('ak_pin', 7, 'itemId', AkFixtures::CY, AkFixtures::CY);
+
+        $response = $this->handle('/ak-artists/' . AkFixtures::CY . '/relationships/plays', 'POST', ['data' => [['type' => 'ak-plays', 'id' => '6']]]);
+        self::assertContains($response->getStatusCode(), [200, 204], (string) $response->getContent());
+        self::assertSame(['type' => 'ak-artists', 'id' => AkFixtures::CY], $this->linkage($this->data('/ak-plays/6'), 'subject'));
+        $this->assertStoredPair('ak_play', 6, 'subjectId', 4, AkFixtures::CY);
+    }
+
+    #[Test]
+    public function aPairReadThroughAClosureIsTranslatedToo(): void
+    {
+        $plays = $this->rows('/ak-plays?filter[id]=1,2,5,6');
+        foreach (['1', '2', '5', '6'] as $play) {
+            self::assertSame($this->linkage($plays[$play] ?? [], 'subject'), $this->linkage($plays[$play] ?? [], 'origin'), $play);
+        }
+
+        self::assertSame(
+            $this->sorted(['ak-albums:' . AkFixtures::album(1), 'ak-artists:' . AkFixtures::BIX, 'ak-artists:' . AkFixtures::HIDDEN]),
+            $this->sorted($this->keysOf($this->listLinkage(['relationships' => ['queued' => ['data' => $this->document('/ak-playlists/1/relationships/queued')['data'] ?? null]]], 'queued'))),
+        );
+    }
+
+    #[Test]
+    public function aNumericAlternateKeyNeverMatchesAnotherRowsPrimaryKey(): void
+    {
+        $stations = $this->rows('/ak-stations?include=plays');
+        self::assertSame(['8'], $this->idsOf($this->listLinkage($stations['2'] ?? [], 'plays')));
+        self::assertSame([], $this->listLinkage($stations['1'] ?? [], 'plays'));
+        self::assertSame(['8'], $this->ids('/ak-stations/2/plays'));
+        self::assertSame([], $this->ids('/ak-stations/1/plays'));
+        self::assertSame(['type' => 'ak-stations', 'id' => '2'], $this->linkage($this->data('/ak-plays/8'), 'subject'));
+        self::assertSame(['8'], $this->ids('/ak-plays?filter[subject][type]=ak-stations&filter[subject][id]=2'));
+        self::assertSame([], $this->ids('/ak-plays?filter[subject][type]=ak-stations&filter[subject][id]=1'));
+    }
+
+    #[Test]
+    public function aUuidTypedAlternateKeyIsLookedUpInItsColumnsForm(): void
+    {
+        self::assertSame(AkFixtures::TAPE, $this->data('/ak-tapes/' . AkFixtures::TAPE)['id'] ?? null);
+        self::assertSame(AkFixtures::TAPE, $this->data('/ak-tapes/' . \strtoupper(AkFixtures::TAPE))['id'] ?? null);
+        self::assertSame([AkFixtures::TAPE], $this->ids('/ak-tapes?filter[id]=' . AkFixtures::TAPE));
+        self::assertSame(404, $this->handle('/ak-tapes/0190c000-0000-7000-8000-000000000999')->getStatusCode());
+    }
+
+    #[Test]
     public function linkRowsHoldingPrimaryKeysRenderAndStoreThem(): void
     {
         self::assertSame(['1'], $this->ids('/ak-playlists?filter[entry][type]=ak-artists&filter[entry][id]=' . AkFixtures::BIX));

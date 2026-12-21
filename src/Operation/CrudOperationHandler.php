@@ -665,7 +665,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         $resource = $this->types->resourceFor($server, $type);
 
         $filters = $resource?->allFilters() ?? [];
-        $paths = FilterPaths::of($server, $resource, admission: $this->readRouter?->admissionFor($server), pivotRows: $this->readRouter?->pivotRows(), morphAdmission: $this->readRouter?->morphAdmissionFor($server), foreignKeyRead: $this->readRouter?->foreignKeyReaderFor($server));
+        $paths = FilterPaths::of($server, $resource, admission: $this->readRouter?->admissionFor($server), pivotRows: $this->readRouter?->pivotRows(), morphAdmission: $this->readRouter?->morphAdmissionFor($server), foreignKeyRead: $this->readRouter?->foreignKeyReaderFor($server), morphScopes: $this->readRouter !== null ? $this->readRouter->morphScopes(...) : null);
 
         // Validate each client-supplied filter value against the declared value
         // constraints before the filter reaches the provider, so a mistyped value
@@ -3455,7 +3455,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             }
 
             $map = $maps[$member->type] ?? null;
-            $wireKey = $member->type . "\0" . ($map !== null ? ($map[(string) $member->id] ?? '') : RelatedReadRouter::wireId($server->serializerFor($member->type), $member->id));
+            $wireKey = $member->type . "\0" . ($map !== null ? ($map[(string) $member->id] ?? throw RelatedReadRouter::dangling($type, $relation, $member->type, $member->id)) : RelatedReadRouter::wireId($server->serializerFor($member->type), $member->id));
             $keys[$wireKey] = $member->id;
             if ($visible !== null && !$visible->admits($member)) {
                 $hidden[$wireKey] = [$member->type, $member->id];
@@ -3624,7 +3624,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
                 }
             } elseif (RelatedReadRouter::identifiesMembers($relation)) {
                 // An identified relation's value is its link rows, so its members are its stored pairs.
-                foreach (RelatedReadRouter::wirePairs($this->providers, $server, $relation, $relation->storedIdentifierList($parent, $request)) as [$memberType, $id]) {
+                foreach (RelatedReadRouter::wirePairs($this->providers, $server, $type, $relation, $relation->storedIdentifierList($parent, $request)) as [$memberType, $id]) {
                     if ($server->hasSerializerFor($memberType)) {
                         $current[$memberType . "\0" . $id] = [$memberType, $id, null];
                     }

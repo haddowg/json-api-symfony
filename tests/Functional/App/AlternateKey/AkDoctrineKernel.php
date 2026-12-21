@@ -101,13 +101,22 @@ class AkDoctrineKernel extends Kernel
         ]);
 
         $services->set(QueryCountingLogger::class)->public();
+        $services->set('logger', \haddowg\JsonApiBundle\Tests\Functional\App\RelationOrder\CollectingLogger::class)->public();
         $services->set(DbalLoggingMiddleware::class)
             ->args([new Reference(QueryCountingLogger::class)])
             ->tag('doctrine.middleware');
 
-        foreach ([DoctrineAkArtistResource::class, DoctrineAkAlbumResource::class, DoctrineAkLabelResource::class, DoctrineAkPlayResource::class, DoctrineAkPinResource::class, DoctrineAkPlaylistResource::class, DoctrineAkReviewResource::class, DoctrineAkVenueResource::class, AkHiddenArtistsExtension::class] as $class) {
+        foreach ([DoctrineAkArtistResource::class, $this->albumResource(), DoctrineAkLabelResource::class, DoctrineAkPlayResource::class, DoctrineAkPinResource::class, DoctrineAkPlaylistResource::class, DoctrineAkReviewResource::class, DoctrineAkVenueResource::class, DoctrineAkStationResource::class, DoctrineAkTapeResource::class, AkHiddenArtistsExtension::class] as $class) {
             $services->set($class);
         }
+    }
+
+    /**
+     * @return class-string
+     */
+    protected function albumResource(): string
+    {
+        return DoctrineAkAlbumResource::class;
     }
 
     protected function configureRoutes(RoutingConfigurator $routes): void

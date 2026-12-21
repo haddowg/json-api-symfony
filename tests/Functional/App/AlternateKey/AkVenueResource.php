@@ -6,6 +6,7 @@ namespace haddowg\JsonApiBundle\Tests\Functional\App\AlternateKey;
 
 use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\Id;
+use haddowg\JsonApi\Resource\Field\MorphMany;
 use haddowg\JsonApi\Resource\Field\Str;
 use haddowg\JsonApi\Resource\Filter\WhereIdIn;
 use haddowg\JsonApi\Resource\Filter\WhereIdNotIn;
@@ -22,6 +23,8 @@ class AkVenueResource extends AbstractResource
         return [
             Id::make('code')->encodeUsing(new AkVenueCodeEncoder()),
             Str::make('name'),
+            MorphMany::make('plays', 'ak-plays', 'subject')->withData(),
+            MorphMany::make('pins', 'ak-pins', 'item')->withData(),
         ];
     }
 

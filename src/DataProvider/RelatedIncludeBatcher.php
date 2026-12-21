@@ -543,14 +543,14 @@ final class RelatedIncludeBatcher
         // otherwise only the guarded types load, so their pairs are checked.
         if ($relation instanceof MorphTo && $relation->storesIdentifiers()) {
             if ($included || $descends) {
-                return $this->loadIdentified($server, $entities, $relation, $request);
+                return $this->loadIdentified($server, $type, $entities, $relation, $request);
             }
 
             // A pair holding a primary key is translated to its wire id even when its type
             // isn't loaded.
             $guarded = $this->guard->guardedTypes($relation, $this->serverName($request));
             if ($guarded !== [] || $this->router->translatesStoredKeys($relation)) {
-                $this->loadIdentified($server, $entities, $relation, $request, $this->translatedRendersMeta($server, $relation) ? null : $guarded);
+                $this->loadIdentified($server, $type, $entities, $relation, $request, $this->translatedRendersMeta($server, $relation) ? null : $guarded);
             }
 
             return [];
@@ -739,8 +739,7 @@ final class RelatedIncludeBatcher
         }
 
         // Only a type whose provider keeps its rows under another key gains from it.
-        $provider = $this->providers->supportsType($relatedTypes[0]) ? $this->providers->forType($relatedTypes[0]) : null;
-        if (!$provider instanceof TranslatesStoredKeysInterface || !$provider->translatesStoredKeys($relatedTypes[0])) {
+        if ($this->providers->storedKeyTranslatorFor($relatedTypes[0]) === null) {
             return false;
         }
 
@@ -1093,11 +1092,11 @@ final class RelatedIncludeBatcher
      *
      * @return list<object>
      */
-    private function loadIdentified(Server $server, array $entities, MorphTo $relation, JsonApiRequestInterface $request, ?array $types = null): array
+    private function loadIdentified(Server $server, string $type, array $entities, MorphTo $relation, JsonApiRequestInterface $request, ?array $types = null): array
     {
         $targets = [];
         $unloaded = [];
-        foreach ($this->router->identifiedTargets($server, $relation, $entities, $request, $types) as $index => $identified) {
+        foreach ($this->router->identifiedTargets($server, $type, $relation, $entities, $request, $types) as $index => $identified) {
             if ($identified === null) {
                 continue;
             }

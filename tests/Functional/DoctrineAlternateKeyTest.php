@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\Tests\Functional;
 
 use Doctrine\ORM\EntityManagerInterface;
-use Doctrine\ORM\Tools\SchemaTool;
 use haddowg\JsonApiBundle\Tests\Functional\App\AlternateKey\AkDoctrineKernel;
 use haddowg\JsonApiBundle\Tests\Functional\App\AlternateKey\AkFixtures;
 use haddowg\JsonApiBundle\Tests\Functional\App\QueryCountingLogger;
@@ -13,27 +12,11 @@ use PHPUnit\Framework\Attributes\Test;
 
 final class DoctrineAlternateKeyTest extends AlternateKeyConformanceTestCase
 {
+    use SeedsAlternateKeys;
+
     protected static function getKernelClass(): string
     {
         return AkDoctrineKernel::class;
-    }
-
-    protected function afterBoot(): void
-    {
-        $entityManager = $this->entityManager();
-        (new SchemaTool($entityManager))->createSchema($entityManager->getMetadataFactory()->getAllMetadata());
-
-        $graph = AkFixtures::graph();
-        foreach ([...$graph['artists'], ...$graph['labels'], ...$graph['albums'], ...$graph['venues']] as $row) {
-            $row->id = $row instanceof \haddowg\JsonApiBundle\Tests\Functional\App\AlternateKey\AkLabel ? $row->id : null;
-            $entityManager->persist($row);
-            $entityManager->flush();
-        }
-        foreach ([...$graph['plays'], ...$graph['pins'], ...$graph['playlists'], ...$graph['reviews'], ...$graph['credits']] as $row) {
-            $entityManager->persist($row);
-        }
-        $entityManager->flush();
-        $entityManager->clear();
     }
 
     #[Test]
@@ -59,15 +42,15 @@ final class DoctrineAlternateKeyTest extends AlternateKeyConformanceTestCase
         }
         self::assertStringNotContainsString(' as name_', $artistReads[0]);
 
-        // The album to-one and the subject pairs each project the albums' identifiers once
-        // for the page, whatever its size, and no album row loads.
+        // The album to-one, the subject pairs and the origin closure each project the albums'
+        // identifiers once for the page, whatever its size, and no album row loads.
         $albumReads = static fn(array $statements): array => \array_values(\array_filter($statements, static fn(string $sql): bool => \str_contains($sql, 'from ak_album ')));
         $plays = $albumReads($this->statementsOf('/ak-plays'));
-        self::assertCount(2, $plays, \implode("\n", $plays));
+        self::assertCount(3, $plays, \implode("\n", $plays));
         foreach ($plays as $sql) {
             self::assertStringNotContainsString(' as title_', $sql);
         }
-        self::assertCount(2, $albumReads($this->statementsOf('/ak-plays?filter[id]=1,2')));
+        self::assertCount(3, $albumReads($this->statementsOf('/ak-plays?filter[id]=1,2')));
 
         $one = $this->statementsOf('/ak-albums/' . AkFixtures::album(1));
         $six = $this->statementsOf('/ak-albums?filter[id]=' . \implode(',', \array_map(AkFixtures::album(...), [1, 2, 3, 4, 5, 6])));
@@ -107,6 +90,32 @@ final class DoctrineAlternateKeyTest extends AlternateKeyConformanceTestCase
         self::assertSame(['6'], $this->ids('/ak-pins?filter[item][type]=ak-venues'));
         self::assertNull($this->linkage($this->rows('/ak-pins')['7'] ?? [], 'item'));
         self::assertSame(['7'], $this->ids('/ak-plays?filter[subject][type]=ak-venues'));
+    }
+
+    #[Test]
+    public function aPivotLinkageLeavesOutAHiddenMemberAsItsRowsDo(): void
+    {
+        $entityManager = $this->entityManager();
+        $entityManager->getConnection()->executeStatement("INSERT INTO ak_credit (album_id, artist_id, role, since, weight) VALUES (1, 3, 'ghost', NULL, 9)");
+
+        $linkageOnly = $this->listLinkage($this->data('/ak-albums/' . AkFixtures::album(1)), 'credited');
+        $included = $this->listLinkage($this->data('/ak-albums/' . AkFixtures::album(1) . '?include=credited'), 'credited');
+        self::assertNotContains(AkFixtures::HIDDEN, $this->idsOf($linkageOnly));
+        self::assertSame(\json_encode($included), \json_encode($linkageOnly));
+        self::assertNotContains(AkFixtures::HIDDEN, $this->ids('/ak-albums/' . AkFixtures::album(1) . '/credited'));
+    }
+
+    #[Test]
+    public function aPairStoringAnAlternateKeyMatchesItsDecodedValueUnderTheScope(): void
+    {
+        // A pin naming the hidden venue renders nothing, and a type-only filter leaves it out.
+        self::assertSame(['6'], $this->ids('/ak-pins?filter[item][type]=ak-venues'));
+    }
+
+    #[Test]
+    public function aStoredPairNoRowHoldsIsAServerErrorAndAHiddenOneIsNot(): void
+    {
+        $this->assertDanglingPairsAreServerErrors();
     }
 
     #[Test]

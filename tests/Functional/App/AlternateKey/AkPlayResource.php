@@ -22,9 +22,14 @@ class AkPlayResource extends AbstractResource
     {
         return [
             Id::make()->numeric(),
-            MorphTo::make('subject', ['ak-artists', 'ak-albums', 'ak-labels', 'ak-venues'])
+            MorphTo::make('subject', ['ak-artists', 'ak-albums', 'ak-labels', 'ak-venues', 'ak-stations'])
                 ->identifiedByColumns(type: 'subjectType', id: 'subjectId')
                 ->nullable(),
+            // The same pair read through a closure.
+            MorphTo::make('origin', ['ak-artists', 'ak-albums', 'ak-labels', 'ak-venues', 'ak-stations'])
+                ->identifiedBy(static fn(mixed $play): ?array => $play instanceof AkPlay && $play->subjectType !== null && $play->subjectId !== null ? [$play->subjectType, $play->subjectId] : null)
+                ->nullable()
+                ->readOnly(),
             BelongsTo::make('album', 'ak-albums')->nullable(),
         ];
     }

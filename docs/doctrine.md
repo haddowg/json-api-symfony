@@ -404,20 +404,46 @@ store a `[type, id]` pair per target, and by default the id is the target's prim
 The Doctrine provider translates a stored primary key to the target's `identifier` in
 one query per type before the pair renders, loads or is compared with linkage, and
 translates a wire id back to the primary key for a `WhereMorph` filter and for the link
-rows and columns a write stores. A pair whose primary key no row holds renders nothing.
+rows and columns a write stores.
+
+A pair whose primary key no row holds is a `500`, and the error log names the parent type,
+the relation, the target type and the stored key. Such a pair has no wire id to render,
+and leaving it out would hide broken data behind a short page. Whether a row exists is
+checked without any scope, so a row the caller's query extensions, read gate or a wrapping
+provider hide is not a fault: it is left out, and the response doesn't show that
+it exists. A write to the relation reads its current pairs, so it fails the same way. A
+pair that stores an alternate key, or names a type whose `Id` reads the primary key,
+renders the value it stores.
+
 The translation is part of the
 [`TranslatesStoredKeysInterface`](../src/DataProvider/TranslatesStoredKeysInterface.php)
-a provider implements; the in-memory provider keys its rows by their wire ids and has
-nothing to translate.
+a provider implements, and it follows the type's storage rather than the provider
+registered for it: an application provider wrapping the Doctrine one for an entity-mapped
+type gets the Doctrine provider's translation. A provider that keeps a type's rows itself
+under a primary key its wire ids don't show implements the interface, or the bundle reads
+that type's pairs as wire ids. The in-memory provider keys its rows by their wire ids and
+has nothing to translate.
+
+Translation only maps a primary key to its alternate key and back. The provider registered
+for the type decides which members exist, render, are included, match a `WhereMorph` filter
+or may be written, so a row a wrapping provider hides stays hidden in every one of them,
+and linkage naming it is a `404`. A `WhereMorph` filter run in SQL admits the stored ids of
+a type another provider serves through that provider, for any type, not only one with an
+alternate key.
 
 Declare `storesAlternateKeys()` on the relation when its pairs hold `identifier`
-instead. They then render, filter and write as stored. It only changes the targets of
+instead, the value the type's encoder decodes a wire id to. They then render, filter and
+write as stored, and so does the inverse side: a `MorphMany` reading the rows whose pair
+names its parent compares the parent's alternate key, and a write of it stores that. It only changes the targets of
 types with an alternate key, so they and primary-key types can share one id column. One
 relation can't store one alternate-key type by primary key and another by alternate key.
 The warm-up logs a warning when none of the relation's types has an alternate key.
 
 A plain foreign key read with `HasMany::make('reviews', 'reviews', 'artistId')` holds the
-parent's primary key, and a write of it stores the primary key there.
+parent's primary key, and a write of it stores the primary key there. So does the pair a
+`MorphMany` reads through a `MorphTo` that doesn't store alternate keys, and that pair is
+compared as a primary key only, so an alternate key from the same range, such as an
+integer `number`, never matches another row's primary key.
 
 ## Eager-loading includes (no N+1)
 

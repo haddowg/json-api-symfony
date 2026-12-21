@@ -227,6 +227,7 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
         private readonly ?\Closure $entityClassFor = null,
         private readonly ?\Closure $storedKeys = null,
         private readonly ?\Closure $admitStored = null,
+        private readonly ?object $provider = null,
     ) {
         $this->arms = \is_array($arms) ? \array_values($arms) : \iterator_to_array($arms, false);
         $this->dates = new NaiveDateTimeStorage();
@@ -457,6 +458,14 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
         }
         if ($paths->refuses($relation)) {
             return $predicateOn->andWhere('1 = 0');
+        }
+
+        // A type another provider serves decides which of its rows exist, which no query
+        // here can apply, so its stored keys are admitted through that provider.
+        if ($paths->scopesMorphTargets($relation, $type, $this->provider)) {
+            $keys = \array_map(static fn(mixed $key): mixed => $key instanceof \Stringable ? (string) $key : $key, $forms ?? $this->storedMorphIds($predicateOn, $alias, $typeField, $storedTypes, $idField));
+
+            return $this->storedIdIn($query, $predicateOn, $alias, $idField, $this->comparableIds($query, $this->metadataOfAlias($predicateOn, $alias), $idField, StoredIdForms::forms(null, $paths->admitMorphTargets($relation, $type, \array_values($keys)))));
         }
 
         $extensions = $this->extensionsFor !== null ? ($this->extensionsFor)($type) : [];

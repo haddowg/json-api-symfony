@@ -14,9 +14,14 @@ use haddowg\JsonApiBundle\DataProvider\Doctrine\ExtensionContext;
  */
 final class AkHiddenArtistsExtension implements DoctrineExtensionInterface
 {
+    /**
+     * @param list<string> $types the types it hides a row of
+     */
+    public function __construct(private readonly array $types = ['ak-artists', 'ak-venues']) {}
+
     public function supports(string $type): bool
     {
-        return $type === 'ak-artists' || $type === 'ak-venues';
+        return \in_array($type, $this->types, true);
     }
 
     public function apply(QueryBuilder $builder, ExtensionContext $context): QueryBuilder

@@ -59,6 +59,7 @@ final readonly class FilterPaths
         private ?\Closure $morphAdmission = null,
         private ?SerializerResolverInterface $resources = null,
         private ?\Closure $foreignKeyRead = null,
+        private ?\Closure $morphScopes = null,
     ) {}
 
     /**
@@ -74,7 +75,7 @@ final readonly class FilterPaths
      * @param (\Closure(RelationInterface, string, list<mixed>, JsonApiRequestInterface): list<mixed>)|null $morphAdmission
      * @param (\Closure(RelationInterface, string, object, JsonApiRequestInterface): (list<object>|null))|null $foreignKeyRead
      */
-    public static function of(SerializerResolverInterface $resources, ?AbstractResource $resource, ?string $parentType = null, ?\Closure $admission = null, ?RelationInterface $relation = null, ?PivotRowRelations $pivotRows = null, ?\Closure $morphAdmission = null, ?\Closure $foreignKeyRead = null): ?self
+    public static function of(SerializerResolverInterface $resources, ?AbstractResource $resource, ?string $parentType = null, ?\Closure $admission = null, ?RelationInterface $relation = null, ?PivotRowRelations $pivotRows = null, ?\Closure $morphAdmission = null, ?\Closure $foreignKeyRead = null, ?\Closure $morphScopes = null): ?self
     {
         if ($resource === null) {
             return null;
@@ -90,7 +91,7 @@ final readonly class FilterPaths
             $serializer = $resources->serializerFor($type);
 
             return $serializer instanceof AbstractResource ? $serializer->allFields() : null;
-        }, $resource::$type, self::namedBy($resource, $parentType), ThroughReadAccess::forResolver($resources, $pivotRows), $admission, under: $under, morphAdmission: $morphAdmission, resources: $resources, foreignKeyRead: $foreignKeyRead);
+        }, $resource::$type, self::namedBy($resource, $parentType), ThroughReadAccess::forResolver($resources, $pivotRows), $admission, under: $under, morphAdmission: $morphAdmission, resources: $resources, foreignKeyRead: $foreignKeyRead, morphScopes: $morphScopes);
     }
 
     /**
@@ -120,7 +121,7 @@ final readonly class FilterPaths
      */
     public function scoped(?JsonApiRequestInterface $request, array $refused = []): self
     {
-        return new self($this->resolver, $this->fields, $this->fieldsOf, $this->type, $this->named, $this->access, $this->admission, $request, $refused, $this->under, $this->morphAdmission, $this->resources, $this->foreignKeyRead);
+        return new self($this->resolver, $this->fields, $this->fieldsOf, $this->type, $this->named, $this->access, $this->admission, $request, $refused, $this->under, $this->morphAdmission, $this->resources, $this->foreignKeyRead, $this->morphScopes);
     }
 
     /**
@@ -223,6 +224,16 @@ final readonly class FilterPaths
     public function admitsMorphTargets(): bool
     {
         return $this->morphAdmission !== null && $this->request !== null;
+    }
+
+    /**
+     * Whether a provider other than `$querying` serves `$type` and may hide a target of the
+     * polymorphic `$relation`, so a query `$querying` runs can't apply its scope and
+     * {@see admitMorphTargets()} admits the targets instead.
+     */
+    public function scopesMorphTargets(RelationInterface $relation, string $type, ?object $querying = null): bool
+    {
+        return $this->admitsMorphTargets() && $this->morphScopes !== null && ($this->morphScopes)($relation, $type, $querying);
     }
 
     /**
