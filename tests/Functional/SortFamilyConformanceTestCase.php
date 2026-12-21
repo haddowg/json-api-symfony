@@ -48,8 +48,8 @@ abstract class SortFamilyConformanceTestCase extends JsonApiFunctionalTestCase
     #[Group('spec:fetching-sorting')]
     public function aFamilyKeyResolvingToACustomSortOrdersNumerically(): void
     {
-        self::assertSame(['3', '6', '2', '5', '1', '4'], $this->ids('/campaigns?sort=value.cap,id&page[number]=1&page[size]=10'));
-        self::assertSame(['4', '1', '2', '5', '3', '6'], $this->ids('/campaigns?sort=-value.cap,id&page[number]=1&page[size]=10'));
+        self::assertSame(['2', '5', '1', '4', '3', '6'], $this->ids('/campaigns?sort=value.cap,id&page[number]=1&page[size]=10'));
+        self::assertSame(['3', '6', '4', '1', '2', '5'], $this->ids('/campaigns?sort=-value.cap,id&page[number]=1&page[size]=10'));
     }
 
     #[Test]
@@ -57,16 +57,16 @@ abstract class SortFamilyConformanceTestCase extends JsonApiFunctionalTestCase
     public function aFamilyKeyMixesWithAFixedKey(): void
     {
         // Bravo before Foxtrot breaks the tie on cap 5.
-        self::assertSame(['4', '1', '5', '2', '3', '6'], $this->ids('/campaigns?sort=-value.cap,name&page[number]=1&page[size]=10'));
+        self::assertSame(['3', '6', '4', '1', '5', '2'], $this->ids('/campaigns?sort=-value.cap,name&page[number]=1&page[size]=10'));
     }
 
     #[Test]
     #[Group('spec:fetching-pagination')]
     public function aFamilySortedCollectionPagesByNumber(): void
     {
-        self::assertSame(['3', '6'], $this->ids('/campaigns?sort=value.cap,id&page[number]=1&page[size]=2'));
-        self::assertSame(['2', '5'], $this->ids('/campaigns?sort=value.cap,id&page[number]=2&page[size]=2'));
-        self::assertSame(['1', '4'], $this->ids('/campaigns?sort=value.cap,id&page[number]=3&page[size]=2'));
+        self::assertSame(['2', '5'], $this->ids('/campaigns?sort=value.cap,id&page[number]=1&page[size]=2'));
+        self::assertSame(['1', '4'], $this->ids('/campaigns?sort=value.cap,id&page[number]=2&page[size]=2'));
+        self::assertSame(['3', '6'], $this->ids('/campaigns?sort=value.cap,id&page[number]=3&page[size]=2'));
     }
 
     #[Test]

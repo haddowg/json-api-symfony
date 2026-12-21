@@ -23,7 +23,10 @@ final class DoctrinePlaceholderValueSortArm implements DoctrineKeysetSortArmInte
 
     public function apply(SortInterface $sort, QueryBuilder $query, bool $descending, string $alias): void
     {
-        $query->addOrderBy($this->keysetExpression($sort, $query, $alias)->dql, $descending ? 'DESC' : 'ASC');
+        // An arm writes its own ORDER BY; this one puts null last, as the bundle's sorts do.
+        $expression = $this->keysetExpression($sort, $query, $alias)->dql;
+        $query->addOrderBy(\sprintf('CASE WHEN %s IS NULL THEN 1 ELSE 0 END', $expression), $descending ? 'DESC' : 'ASC')
+            ->addOrderBy($expression, $descending ? 'DESC' : 'ASC');
     }
 
     public function keysetExpression(SortInterface $sort, QueryBuilder $query, string $alias): KeysetExpression

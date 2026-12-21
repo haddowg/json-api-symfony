@@ -49,7 +49,7 @@ abstract class KeysetDqlConformanceTestCase extends JsonApiFunctionalTestCase
      */
     private const array RENDERED_PAGES = [
         '/leagues/1' => ['rankedTeams' => [['5', '2'], ['4', '1']], 'rankedSlots' => [['5', '2'], ['4', '1']]],
-        '/divisions/1' => ['rankedTeams' => [['5', '2'], ['4', '1']], 'tieredTeams' => [['1', '6'], ['2', '5']], 'pointedTeams' => [['5', '4'], ['1', '2']]],
+        '/divisions/1' => ['rankedTeams' => [['5', '2'], ['4', '1']], 'tieredTeams' => [['1', '6'], ['2', '5']], 'pointedTeams' => [['3', '5'], ['4', '1']]],
     ];
 
     #[Test]

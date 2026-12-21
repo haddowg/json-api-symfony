@@ -23,8 +23,12 @@ final class DoctrineTeamSortArm implements DoctrineKeysetSortArmInterface
 
     public function apply(SortInterface $sort, QueryBuilder $query, bool $descending, string $alias): void
     {
+        // An arm writes its own ORDER BY; this one puts null last, as the bundle's sorts do.
         $name = 'team_sort_' . $sort->key();
-        $query->addSelect(\sprintf('%s AS HIDDEN %s', $this->keysetExpression($sort, $query, $alias)->dql, $name))
+        $expression = $this->keysetExpression($sort, $query, $alias)->dql;
+        $query->addSelect(\sprintf('%s AS HIDDEN %s', $expression, $name))
+            ->addSelect(\sprintf('CASE WHEN %s IS NULL THEN 1 ELSE 0 END AS HIDDEN %s_null', $expression, $name))
+            ->addOrderBy($name . '_null', $descending ? 'DESC' : 'ASC')
             ->addOrderBy($name, $descending ? 'DESC' : 'ASC');
     }
 

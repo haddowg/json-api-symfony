@@ -227,10 +227,10 @@ abstract class ThroughRelationsConformanceTestCase extends JsonApiFunctionalTest
     public static function offsetSorts(): iterable
     {
         // Hedy's advertiser is hidden, Katherine has no campaign and Lin's has no advertiser.
-        yield 'ascending' => ['advertiserName,name', ['3', '5', '6', '1', '4', '2']];
-        yield 'descending' => ['-advertiserName,name', ['2', '1', '4', '3', '5', '6']];
-        yield 'one hop' => ['campaignStart,name', ['5', '1', '4', '2', '3', '6']];
-        yield 'from a family' => ['-by.budget,name', ['1', '4', '3', '2', '6', '5']];
+        yield 'ascending' => ['advertiserName,name', ['1', '4', '2', '3', '5', '6']];
+        yield 'descending' => ['-advertiserName,name', ['3', '5', '6', '2', '1', '4']];
+        yield 'one hop' => ['campaignStart,name', ['1', '4', '2', '3', '6', '5']];
+        yield 'from a family' => ['-by.budget,name', ['5', '1', '4', '3', '2', '6']];
     }
 
     #[Test]

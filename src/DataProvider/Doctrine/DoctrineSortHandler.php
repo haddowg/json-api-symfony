@@ -113,13 +113,14 @@ final class DoctrineSortHandler implements SortHandlerInterface, AliasAwareSortH
         foreach ($directives as $directive) {
             $sort = $directive->sort;
             if ($sort instanceof SortByField && $sort->through !== null) {
-                $query->addOrderBy($this->throughColumn($sort, $query, $alias)[0], $directive->descending ? 'DESC' : 'ASC');
+                // A relation the path reaches may be missing, so its value may be null.
+                self::orderNullsLargest($query, $this->throughColumn($sort, $query, $alias)[0], $directive->descending, true);
 
                 continue;
             }
 
             if ($sort instanceof SortByField) {
-                $query->addOrderBy($this->path($sort->column, $alias), $directive->descending ? 'DESC' : 'ASC');
+                self::orderNullsLargest($query, $this->path($sort->column, $alias), $directive->descending, $this->mayBeNull($query, $alias, $sort->column));
 
                 continue;
             }
@@ -351,6 +352,64 @@ final class DoctrineSortHandler implements SortHandlerInterface, AliasAwareSortH
      * default, the join alias on the pivot path), validated as an identifier path
      * (dots allowed for embedded fields).
      */
+    /**
+     * Orders `$query` by `$path` in its direction with null as the largest value, as a
+     * cursor page orders it, whatever the database's own placement: a leading
+     * `CASE WHEN … IS NULL` term in the same direction, then the value. A column that
+     * can't hold null needs only the value.
+     */
+    public static function orderNullsLargest(QueryBuilder $query, string $path, bool $descending, bool $nullable = true): void
+    {
+        $direction = $descending ? 'DESC' : 'ASC';
+        if ($nullable) {
+            $query->addOrderBy(\sprintf('CASE WHEN %s IS NULL THEN 1 ELSE 0 END', $path), $direction);
+        }
+        $query->addOrderBy($path, $direction);
+    }
+
+    /**
+     * Whether `$column` of the entity at `$alias` may hold null: anything but a field, or
+     * a single-column association, mapped NOT NULL.
+     */
+    private function mayBeNull(QueryBuilder $query, string $alias, string $column): bool
+    {
+        $metadata = $this->metadataOfAlias($query, $alias);
+        if ($metadata === null) {
+            return true;
+        }
+        if ($metadata->hasField($column)) {
+            return $metadata->isNullable($column);
+        }
+        if ($metadata->hasAssociation($column) && $metadata->isSingleValuedAssociation($column) && $metadata->isAssociationWithSingleJoinColumn($column)) {
+            return $this->joinColumnNullable($metadata, $column);
+        }
+
+        return true;
+    }
+
+    /**
+     * @param ClassMetadata<object> $metadata
+     */
+    private function joinColumnNullable(ClassMetadata $metadata, string $association): bool
+    {
+        $joinColumns = self::member($metadata->getAssociationMapping($association), 'joinColumns');
+        $first = \is_array($joinColumns) ? (\array_values($joinColumns)[0] ?? null) : null;
+
+        return self::member($first, 'nullable') !== false;
+    }
+
+    /**
+     * A member of a mapping, an array on ORM 2 and an object on ORM 3.
+     */
+    private static function member(mixed $mapping, string $key): mixed
+    {
+        if (\is_array($mapping)) {
+            return $mapping[$key] ?? null;
+        }
+
+        return \is_object($mapping) && isset($mapping->{$key}) ? $mapping->{$key} : null;
+    }
+
     private function path(string $column, string $alias): string
     {
         if (\preg_match('/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/', $column) !== 1) {

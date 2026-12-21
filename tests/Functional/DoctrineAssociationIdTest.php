@@ -400,8 +400,8 @@ final class DoctrineAssociationIdTest extends JsonApiFunctionalTestCase
         self::assertSame(['first', 'third'], $names('sort=name&filter[primary]=10,20'));
         self::assertSame([], $names('sort=name&filter[primary]=50'));
         self::assertSame(['fourth'], $names('sort=name&filter[configId]=40'));
-        self::assertSame(['fifth', 'second', 'third', 'first', 'fourth'], $names('sort=primaryId,name'));
-        self::assertSame(['fourth', 'first', 'third', 'fifth', 'second'], $names('sort=-primaryId,name'));
+        self::assertSame(['third', 'first', 'fourth', 'fifth', 'second'], $names('sort=primaryId,name'));
+        self::assertSame(['fifth', 'second', 'fourth', 'first', 'third'], $names('sort=-primaryId,name'));
     }
 
     /**

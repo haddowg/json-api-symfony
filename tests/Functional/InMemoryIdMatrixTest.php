@@ -46,8 +46,9 @@ final class InMemoryIdMatrixTest extends IdMatrixConformanceTestCase
             return \array_map(static fn(mixed $row): mixed => \is_array($row) ? $row['id'] ?? null : null, $data);
         };
 
-        // Post 2 has no note, so it sorts as null; post 1 sorts by its first note's title.
-        self::assertSame(['2', '1'], $ids('firstNoteTitle'));
-        self::assertSame(['1', '2'], $ids('-firstNoteTitle'));
+        // Post 2 has no note, so it sorts as null, last ascending; post 1 sorts by its first
+        // note's title.
+        self::assertSame(['1', '2'], $ids('firstNoteTitle'));
+        self::assertSame(['2', '1'], $ids('-firstNoteTitle'));
     }
 }

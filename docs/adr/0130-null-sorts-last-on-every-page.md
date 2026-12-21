@@ -1,0 +1,3 @@
+# Null sorts last on every page
+
+The Doctrine layer orders a nullable `SortByField` column with null as the largest value on offset pages, related endpoints, include windows and their per-parent fallback, as cursor pages always have, rather than leaving it to the database, because SQLite and MySQL put null first ascending while PostgreSQL and the cursor keyset put it last, so the same request ordered differently by database, by page kind and by `window_functions`. Core's in-memory handler follows the same rule, so the kernels agree; arms and self-applying sorts write their own `ORDER BY` and keep whatever placement they choose.
