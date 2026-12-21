@@ -16,5 +16,8 @@ class TpPlaylistEntity
         public int $id,
         #[ORM\Column]
         public string $name,
+        #[ORM\ManyToOne(targetEntity: TpUserEntity::class)]
+        #[ORM\JoinColumn(name: 'curator_id', referencedColumnName: 'id', nullable: true)]
+        public ?TpUserEntity $curator = null,
     ) {}
 }

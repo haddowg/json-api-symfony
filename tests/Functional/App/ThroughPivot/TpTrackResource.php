@@ -56,6 +56,7 @@ final class TpTrackResource extends AbstractResource
                 ->withSorts(
                     SortByField::make('added', 'addedAt')->through('pivot'),
                     SortByField::make('adder', 'name')->through('pivot.addedBy'),
+                    SortByField::make('curator', 'name')->through('curator'),
                 ),
             // The same pivot rows on cursor pages, newest addition first by default.
             BelongsToMany::make('cursorPlaylists', 'tpPlaylists')
@@ -64,6 +65,7 @@ final class TpTrackResource extends AbstractResource
                 ->withSorts(
                     SortByField::make('added', 'addedAt')->through('pivot'),
                     SortByField::make('adder', 'name')->through('pivot.addedBy'),
+                    SortByField::make('curator', 'name')->through('curator'),
                 )
                 ->defaultSort(new SortDirective(SortByField::make('added', 'addedAt')->through('pivot'), descending: true))
                 ->paginate(CursorPaginator::make()->withDefaultSize(1)),
