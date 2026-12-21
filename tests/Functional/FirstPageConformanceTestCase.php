@@ -305,6 +305,27 @@ abstract class FirstPageConformanceTestCase extends JsonApiFunctionalTestCase
         self::assertSame(self::BASE_URI . '/fp-boards/1/relationships/cards?sort=-title&page%5Bnumber%5D=2&page%5Bsize%5D=2', $this->links($cards)['next'] ?? null);
     }
 
+    #[Test]
+    public function aRelatedQueryOrdersANumberedFirstPageThroughARelation(): void
+    {
+        // Blue first, then green, Five before Three by title; red last, Four before Two.
+        $ascending = $this->relationship($this->fetch('/fp-boards/1?include=cards&relatedQuery[cards][sort]=labelName,title', self::QUERIES_ACCEPT)['data'] ?? null, 'cards');
+        self::assertSame(['1', '5'], $this->linkageIds($ascending));
+
+        $descending = $this->relationship($this->fetch('/fp-boards/1?include=cards&relatedQuery[cards][sort]=-labelName,title', self::QUERIES_ACCEPT)['data'] ?? null, 'cards');
+        self::assertSame(['4', '2'], $this->linkageIds($descending));
+    }
+
+    #[Test]
+    public function aRelatedQueryOrdersACursorFirstPageThroughARelation(): void
+    {
+        $ascending = $this->relationship($this->fetch('/desk?include=cards&relatedQuery[cards][sort]=labelName,title', self::QUERIES_ACCEPT)['data'] ?? null, 'cards');
+        self::assertSame(['1', '5'], $this->linkageIds($ascending));
+
+        $descending = $this->relationship($this->fetch('/desk?include=cards&relatedQuery[cards][sort]=-labelName,title', self::QUERIES_ACCEPT)['data'] ?? null, 'cards');
+        self::assertSame(['4', '2'], $this->linkageIds($descending));
+    }
+
     /**
      * @return array<string, mixed>
      */
