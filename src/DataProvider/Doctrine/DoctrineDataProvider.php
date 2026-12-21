@@ -27,6 +27,7 @@ use haddowg\JsonApi\Request\JsonApiRequestInterface;
 use haddowg\JsonApi\Resource\Field\BelongsToMany;
 use haddowg\JsonApi\Resource\Field\ForeignKey;
 use haddowg\JsonApi\Resource\Field\IdEncoderInterface;
+use haddowg\JsonApi\Resource\Field\MorphTo;
 use haddowg\JsonApi\Resource\Field\MorphToMany;
 use haddowg\JsonApi\Resource\Field\PivotRelationInterface;
 use haddowg\JsonApi\Resource\Field\RelationInterface;
@@ -54,12 +55,14 @@ use haddowg\JsonApiBundle\DataProvider\PivotAwareProviderInterface;
 use haddowg\JsonApiBundle\DataProvider\PivotCollectionResult;
 use haddowg\JsonApiBundle\DataProvider\PivotCursorCollectionResult;
 use haddowg\JsonApiBundle\DataProvider\PivotFields;
+use haddowg\JsonApiBundle\DataProvider\ProjectsLinkageInterface;
 use haddowg\JsonApiBundle\DataProvider\QueriesFilteredCollectionInterface;
 use haddowg\JsonApiBundle\DataProvider\ReadsByForeignKeyInterface;
 use haddowg\JsonApiBundle\DataProvider\ReadsLinkRowsInterface;
 use haddowg\JsonApiBundle\DataProvider\RelatedBatch;
 use haddowg\JsonApiBundle\DataProvider\ScopesRelatedReadsInterface;
 use haddowg\JsonApiBundle\DataProvider\ScopesToParentsInterface;
+use haddowg\JsonApiBundle\DataProvider\TranslatesStoredKeysInterface;
 use haddowg\JsonApiBundle\Serializer\RequestScopedOutputTimezone;
 use haddowg\JsonApiBundle\Server\IdEncoderResolver;
 
@@ -113,7 +116,7 @@ use haddowg\JsonApiBundle\Server\IdEncoderResolver;
  * @implements DataProviderInterface<object>
  * @implements PivotAwareProviderInterface<object>
  */
-final class DoctrineDataProvider implements DataProviderInterface, PivotAwareProviderInterface, ScopesRelatedReadsInterface, AdmitsRowsInterface, LoadsRowsInterface, FetchesByIdsInterface, AdmitsIdsInterface, QueriesFilteredCollectionInterface, LinkRowQueryInterface, LinkRowKeysInterface, ReadsLinkRowsInterface, ReadsByForeignKeyInterface, ScopesToParentsInterface, KeysCursorSortsInterface, PivotRowRelations
+final class DoctrineDataProvider implements DataProviderInterface, PivotAwareProviderInterface, ScopesRelatedReadsInterface, AdmitsRowsInterface, LoadsRowsInterface, FetchesByIdsInterface, AdmitsIdsInterface, QueriesFilteredCollectionInterface, LinkRowQueryInterface, LinkRowKeysInterface, ReadsLinkRowsInterface, ReadsByForeignKeyInterface, ScopesToParentsInterface, KeysCursorSortsInterface, PivotRowRelations, TranslatesStoredKeysInterface, ProjectsLinkageInterface
 {
     /**
      * The root alias every generated QueryBuilder uses; handlers re-read it
@@ -158,6 +161,8 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
     private readonly IdsFirstQuery $idsFirst;
 
+    private readonly DoctrineAlternateKeys $keys;
+
     /**
      * @param array<string, class-string>            $entityClassByType a `type → entity FQCN` map
      * @param IdEncoderResolver                      $idEncoders        resolves a type's id encoder (route `{id}` decode)
@@ -184,6 +189,8 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $this->extensions = \is_array($extensions) ? \array_values($extensions) : \iterator_to_array($extensions, false);
         $this->targetEncoders = new DoctrineTargetEncoders($this->entityManager, $this->entityClassByType, $this->idEncoders);
         $this->pivotRows = new DoctrinePivotRowRelations($this->entityManager, $this->entityClassByType, $this->pivotAssociations);
+        $this->ids = new DoctrineIdentifiers($this->entityManager);
+        $this->keys = new DoctrineAlternateKeys($this->entityManager, $this->idEncoders, $this->ids, $this->entityClassByType);
         $this->applier = new CriteriaApplier();
         $this->windowExecutor = new WindowExecutor();
         $this->filterHandler = new DoctrineFilterHandler(
@@ -194,9 +201,12 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             fn(string $class, array $named): ?IdEncoderInterface => $this->targetEncoders->encoderFor($class, $named),
             $this->appliedExtensionsFor(...),
             fn(string $type): ?string => $this->entityClassByType[$type] ?? null,
+            fn(RelationInterface $relation, string $type, array $wireIds): ?array => $this->storesPrimaryKeys($relation, $type)
+                ? \array_values($this->storedKeysOfWireIds($type, $wireIds))
+                : null,
+            $this->admitStoredKeys(...),
         );
         $this->sortHandler = new DoctrineSortHandler($sortArms, $this->appliedExtensionsFor(...));
-        $this->ids = new DoctrineIdentifiers($this->entityManager);
         $this->linkRows = new DoctrineLinkRows($this->entityManager, $this->filterHandler, $this->sortHandler);
         $this->relationScope = new RelationScope($this->entityManager, $this->ids);
         $this->idsFirst = new IdsFirstQuery($this->entityManager, $this->ids);
@@ -212,6 +222,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             $this->minter,
             $this->ids,
             $this->idsFirst,
+            $this->keys,
         );
     }
 
@@ -224,6 +235,21 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
     public function fetchOne(string $type, string $id): ?object
     {
         $entityClass = $this->entityClassFor($type);
+
+        // An alternate key is compared in a query: find() only reads the primary key.
+        $alternate = $this->keys->field($type);
+        if ($alternate !== null) {
+            $metadata = $this->entityManager->getClassMetadata($entityClass);
+            $builder = $this->entityManager->getRepository($entityClass)->createQueryBuilder(self::ROOT_ALIAS);
+            if (!$this->keys->whereWireIdsAre($builder, $type, $metadata, $alternate, self::ROOT_ALIAS, [$id], 'jsonapi_id')) {
+                return null;
+            }
+            $builder->setMaxResults(1);
+            $builder = $this->extend($builder, new ExtensionContext($type, QueryPurpose::FetchOne, aliases: ExtensionAliases::of($builder)));
+            $result = $builder->getQuery()->getOneOrNullResult();
+
+            return \is_object($result) ? $result : null;
+        }
 
         // Decode the wire id to its storage key when the type declares an encoder.
         // An undecodable id is a 404: no entity holds that key, so short-circuit
@@ -313,6 +339,23 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             return [];
         }
 
+        $alternate = $this->keys->field($type);
+        if ($alternate !== null) {
+            if ($ids === []) {
+                return [];
+            }
+
+            $builder = $this->entityManager->getRepository($entityClass)->createQueryBuilder(self::ROOT_ALIAS);
+            if (!$this->keys->whereWireIdsAre($builder, $type, $metadata, $alternate, self::ROOT_ALIAS, $ids, 'jsonapi_target_ids')) {
+                return [];
+            }
+            $builder = $this->extend($builder, new ExtensionContext($type, QueryPurpose::FetchRelatedCollection, $request, aliases: ExtensionAliases::of($builder)));
+            $loaded = $builder->getQuery()->getResult();
+            \assert(\is_array($loaded));
+
+            return \array_values(\array_filter($loaded, \is_object(...)));
+        }
+
         $encoder = $this->idEncoders->encoderFor($type);
         $keys = [];
         foreach ($ids as $id) {
@@ -324,6 +367,130 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         }
 
         return \array_values($this->loadToOneTargets($entityClass, $metadata, $type, $keys, $request));
+    }
+
+    /**
+     * Projects a single-valued association to a type whose `Id` reads an alternate key:
+     * the target's primary key comes off the parent's reference without loading it, and
+     * one `SELECT pk, alternate key` under the related type's extensions gives the page's
+     * wire ids. Any other relation, or a type whose `Id` reads the primary key, isn't
+     * projected: a reference renders the primary key without a load already.
+     */
+    public function projectToOneLinkage(string $parentType, array $parents, RelationInterface $relation, string $relatedType, JsonApiRequestInterface $request): ?array
+    {
+        if ($parents === [] || !isset($this->entityClassByType[$relatedType]) || $this->keys->field($relatedType) === null) {
+            return null;
+        }
+
+        $property = $relation->column() ?? $relation->name();
+        foreach ($parents as $parent) {
+            if (!$this->isEntity($parent)) {
+                return null;
+            }
+            $metadata = $this->entityManager->getClassMetadata($parent::class);
+            if (!$metadata->hasAssociation($property) || !$metadata->isSingleValuedAssociation($property)) {
+                return null;
+            }
+        }
+
+        $relatedMetadata = $this->entityManager->getClassMetadata($this->entityClassFor($relatedType));
+        $targets = [];
+        foreach ($parents as $parent) {
+            $this->entityManager->initializeObject($parent);
+            $targets[\spl_object_id($parent)] = $this->toOneTargetId($parent, $property, $relatedMetadata);
+        }
+
+        $scope = $this->extensionsFor($relatedType) !== [] ? $this->scopeOf($relatedType, $request) : null;
+        $wireIds = $this->keys->wireIdsOfKeys($relatedType, $relatedMetadata, \array_values(\array_filter($targets, static fn(?string $key): bool => $key !== null)), $scope);
+
+        return \array_map(static fn(?string $key): ?string => $key === null ? null : $wireIds[$key] ?? null, $targets);
+    }
+
+    /**
+     * Whether `$relation`'s pairs of `$type` hold a primary key that isn't the wire id: the
+     * type's Id reads an alternate key and the relation doesn't store alternate keys.
+     */
+    private function storesPrimaryKeys(RelationInterface $relation, string $type): bool
+    {
+        if (($relation instanceof MorphTo || $relation instanceof MorphToMany) && $relation->storesAlternateKeys()) {
+            return false;
+        }
+
+        return $this->translatesStoredKeys($type);
+    }
+
+    /**
+     * The values among `$stored`, ids a morph relation stores for `$type`, whose rows the
+     * type's scope admits, when the type's Id reads an alternate key; `null` otherwise.
+     *
+     * @param \Closure(): list<mixed> $stored
+     *
+     * @return list<mixed>|null
+     */
+    private function admitStoredKeys(RelationInterface $relation, string $type, \Closure $stored, ?JsonApiRequestInterface $request): ?array
+    {
+        if (!$this->translatesStoredKeys($type)) {
+            return null;
+        }
+
+        $stored = $stored();
+
+        $metadata = $this->entityManager->getClassMetadata($this->entityClassFor($type));
+        if (!$this->storesPrimaryKeys($relation, $type)) {
+            $wireIds = \array_values(\array_filter(\array_map(static fn(mixed $value): ?string => \is_scalar($value) ? (string) $value : null, $stored), \is_string(...)));
+
+            return \array_keys($this->keys->keysOfWireIds($type, $metadata, $wireIds, $this->scopeOf($type, $request)));
+        }
+
+        $admitted = $this->keys->wireIdsOfKeys($type, $metadata, $stored, $this->scopeOf($type, $request));
+
+        return \array_values(\array_filter($stored, fn(mixed $key): bool => isset($admitted[$this->ids->key($metadata, $key) ?? ''])));
+    }
+
+    public function translatesStoredKeys(string $type): bool
+    {
+        return isset($this->entityClassByType[$type]) && $this->keys->field($type) !== null;
+    }
+
+    public function wireIdsOfStoredKeys(string $type, array $keys): array
+    {
+        $metadata = $this->entityManager->getClassMetadata($this->entityClassFor($type));
+        $byKey = $this->keys->wireIdsOfKeys($type, $metadata, $keys);
+
+        $wireIds = [];
+        foreach ($keys as $key) {
+            $mapKey = $this->ids->key($metadata, $key);
+            if ($mapKey !== null && isset($byKey[$mapKey])) {
+                $wireIds[(string) $key] = $byKey[$mapKey];
+            }
+        }
+
+        return $wireIds;
+    }
+
+    public function storedKeysOfWireIds(string $type, array $wireIds): array
+    {
+        $metadata = $this->entityManager->getClassMetadata($this->entityClassFor($type));
+        $keys = [];
+        foreach ($this->keys->keysOfWireIds($type, $metadata, $wireIds) as $wireId => $key) {
+            $database = $this->ids->toDatabase($metadata, $key);
+            if (\is_int($database) || \is_string($database)) {
+                $keys[(string) $wireId] = $database;
+            }
+        }
+
+        return $keys;
+    }
+
+    /**
+     * A closure applying `$type`'s query extensions to a builder, as a related read is
+     * scoped.
+     *
+     * @return \Closure(QueryBuilder): QueryBuilder
+     */
+    private function scopeOf(string $type, ?JsonApiRequestInterface $request): \Closure
+    {
+        return fn(QueryBuilder $builder): QueryBuilder => $this->extend($builder, new ExtensionContext($type, QueryPurpose::FetchRelatedCollection, $request, aliases: ExtensionAliases::of($builder)));
     }
 
     /**
@@ -344,6 +511,10 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $metadata = $this->entityManager->getClassMetadata($entityClass);
         if ($metadata->isIdentifierComposite || $ids === []) {
             return [];
+        }
+
+        if ($this->keys->field($type) !== null) {
+            return \array_keys($this->keys->keysOfWireIds($type, $metadata, $ids, $this->scopeOf($type, $request)));
         }
 
         $encoder = $this->idEncoders->encoderFor($type);
@@ -953,7 +1124,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
         $results = [];
         foreach ($parents as $parent) {
-            $wireId = $this->parentWireId($parent, $parentMetadata, $encoder);
+            $wireId = $this->parentWireId($parentType, $parent, $parentMetadata);
             if ($wireId === null) {
                 continue;
             }
@@ -1010,7 +1181,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             // association property is not populated until it loads.
             $this->entityManager->initializeObject($parent);
 
-            $wireId = $this->parentWireId($parent, $parentMetadata, $encoder);
+            $wireId = $this->parentWireId($parentType, $parent, $parentMetadata);
             if ($wireId === null) {
                 continue;
             }
@@ -1040,9 +1211,9 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      *
      * @param \Doctrine\ORM\Mapping\ClassMetadata<object> $parentMetadata
      */
-    private function parentWireId(object $parent, \Doctrine\ORM\Mapping\ClassMetadata $parentMetadata, ?IdEncoderInterface $encoder): ?string
+    private function parentWireId(string $parentType, object $parent, \Doctrine\ORM\Mapping\ClassMetadata $parentMetadata): ?string
     {
-        return $this->ids->wireId($parentMetadata, $this->ids->valueOf($parentMetadata, $parent), $encoder);
+        return $this->keys->wireIdOf($parentType, $parentMetadata, $parent);
     }
 
     /**
@@ -1269,13 +1440,13 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $parentMetadata = $this->entityManager->getClassMetadata($this->entityClassFor($parentType));
 
         if ($scope->relatedClass !== null && $scope->relatedIdField !== null) {
-            return $this->partitionPairs($builder, $scope->relatedClass, $relatedType, $parentMetadata, $encoder, $request);
+            return $this->partitionPairs($builder, $scope->relatedClass, $relatedType, $parentType, $parentMetadata, $request);
         }
 
         // A member an extension's join repeats is kept once per parent, first where it falls.
         return IdsFirstQuery::firstOccurrencesBy(
             $this->idsFirst->rows($builder, $this->includeLoader($relatedType, $request, QueryPurpose::FetchRelatedCollection)),
-            fn(array $row): ?string => $this->ids->wireId($parentMetadata, $row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null, $encoder),
+            fn(array $row): ?string => $this->keys->wireIdOfKey($parentType, $parentMetadata, $row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null),
         );
     }
 
@@ -1294,7 +1465,6 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      *
      * @param class-string           $relatedClass
      * @param ClassMetadata<object>  $parentMetadata
-     * @param ?IdEncoderInterface    $encoder the parent type's id encoder, or null
      *
      * @return array<string, list<object>> `parentWireId => related entities`, query order preserved per parent
      */
@@ -1302,8 +1472,8 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         QueryBuilder $builder,
         string $relatedClass,
         string $relatedType,
+        string $parentType,
         ClassMetadata $parentMetadata,
-        ?IdEncoderInterface $encoder,
         ?JsonApiRequestInterface $request,
     ): array {
         /** @var list<array<string, mixed>> $pairs */
@@ -1319,7 +1489,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
                 [$relatedMetadata->getSingleIdentifierFieldName() => BatchScope::RELATED_DISCRIMINATOR_ALIAS],
                 $this->includeLoader($relatedType, $request, QueryPurpose::IncludeHydration),
             ),
-            fn(array $row): ?string => $this->ids->wireId($parentMetadata, $row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null, $encoder),
+            fn(array $row): ?string => $this->keys->wireIdOfKey($parentType, $parentMetadata, $row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null),
         );
     }
 
@@ -1400,7 +1570,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         foreach ($parents as $parent) {
             $storageKey = $this->ids->valueOf($parentMetadata, $parent);
             $key = $this->ids->key($parentMetadata, $storageKey);
-            $wireId = $this->ids->wireId($parentMetadata, $storageKey, $encoder);
+            $wireId = $this->keys->wireIdOf($type, $parentMetadata, $parent);
             if ($key === null || $wireId === null) {
                 continue;
             }
@@ -1588,7 +1758,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             // association property is not populated until it loads.
             $this->entityManager->initializeObject($parent);
 
-            $wireId = $this->parentWireId($parent, $parentMetadata, $encoder);
+            $wireId = $this->parentWireId($parentType, $parent, $parentMetadata);
             if ($wireId === null) {
                 continue;
             }
@@ -2033,7 +2203,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $rows = $this->idsFirst->idsQuery($builder)->getQuery()->getResult();
         $map = [];
         foreach ($rows as $row) {
-            $wireId = $this->ids->wireId($metadata, $row[$idAlias] ?? null, $encoder);
+            $wireId = $this->keys->wireIdOfKey($relatedType, $metadata, $row[$idAlias] ?? null);
             if ($wireId !== null) {
                 $map[$wireId] = $this->pivotValues($row, $relation);
             }
@@ -2156,13 +2326,13 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $relatedEncoder = $this->idEncoders->encoderFor($relatedType);
         $relatedMetadata = $this->entityManager->getClassMetadata($this->entityClassFor($relatedType));
         $parentMetadata = $this->entityManager->getClassMetadata($parents[0]::class);
-        $parentWireIds = $this->parentWireIdsByKey($parents, $parentMetadata, $this->idEncoders->encoderFor($parentType));
+        $parentWireIds = $this->parentWireIdsByKey($parents, $parentMetadata, $parentType);
 
         $map = [];
         foreach ($rows as $row) {
             $parentKey = $this->comparableKey($parentMetadata, $row['jsonapi_parent_id'] ?? null);
             $parentWireId = $parentKey === null ? null : $parentWireIds[$parentKey] ?? null;
-            $farWireId = $this->ids->wireId($relatedMetadata, $row['jsonapi_far_id'] ?? null, $relatedEncoder);
+            $farWireId = $this->keys->wireIdOfKey($relatedType, $relatedMetadata, $row['jsonapi_far_id'] ?? null);
             if ($parentWireId === null || $farWireId === null) {
                 continue;
             }
@@ -2422,7 +2592,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
         $results = [];
         foreach ($parents as $parent) {
-            $wireId = $this->parentWireId($parent, $parentMetadata, $encoder);
+            $wireId = $this->parentWireId($parentType, $parent, $parentMetadata);
             if ($wireId !== null) {
                 $results[$wireId] = $this->fetchRelatedPivotCollection($relatedType, $parent, $relation, $criteria, $request);
             }
@@ -2629,7 +2799,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
     private function pivotRowsByParent(array $rows, string $parentType, array $parents): array
     {
         $parentMetadata = $this->entityManager->getClassMetadata($parents[0]::class);
-        $wireIds = $this->parentWireIdsByKey($parents, $parentMetadata, $this->idEncoders->encoderFor($parentType));
+        $wireIds = $this->parentWireIdsByKey($parents, $parentMetadata, $parentType);
 
         $grouped = \array_fill_keys(\array_values($wireIds), []);
         foreach ($rows as $row) {
@@ -2652,13 +2822,13 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      *
      * @return array<string, string>
      */
-    private function parentWireIdsByKey(array $parents, \Doctrine\ORM\Mapping\ClassMetadata $parentMetadata, ?IdEncoderInterface $encoder): array
+    private function parentWireIdsByKey(array $parents, \Doctrine\ORM\Mapping\ClassMetadata $parentMetadata, string $parentType): array
     {
         $wireIds = [];
         foreach ($parents as $parent) {
             $value = $this->ids->valueOf($parentMetadata, $parent);
             $key = $this->comparableKey($parentMetadata, $value);
-            $wireId = $this->ids->wireId($parentMetadata, $value, $encoder);
+            $wireId = $this->keys->wireIdOf($parentType, $parentMetadata, $parent);
             if ($key !== null && $wireId !== null) {
                 $wireIds[$key] = $wireId;
             }
@@ -2868,7 +3038,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             }
             $items[\spl_object_id($far)] = $far;
 
-            $wireId = $this->ids->wireId($relatedMetadata, $this->ids->valueOf($this->entityManager->getClassMetadata($far::class), $far), $encoder);
+            $wireId = $this->keys->wireIdOf($relatedType, $relatedMetadata, $far);
             if ($wireId === null) {
                 continue;
             }
@@ -3145,6 +3315,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         CollectionCriteria $criteria,
         JsonApiRequestInterface $request,
     ): RelatedBatch {
+        $parents = $this->primaryKeyed($parents);
         if ($parents->isEmpty()) {
             return new RelatedBatch([]);
         }
@@ -3214,6 +3385,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         JsonApiRequestInterface $request,
     ): array {
         $counts = \array_fill_keys(\array_map('strval', \array_keys($parents->keys)), 0);
+        $parents = $this->primaryKeyed($parents);
         if ($parents->isEmpty()) {
             return $counts;
         }
@@ -3291,7 +3463,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $metadata = $this->entityManager->getClassMetadata($parent::class);
         $key = $this->ids->valueOf($metadata, $parent);
         $parentType = $this->foreignKeyParentType($parent, $relation, $foreignKey);
-        $parents = new ForeignKeyParents($parentType, ['0' => $parent], ['0' => $key], $this->idEncoders->encoderFor($parentType));
+        $parents = new ForeignKeyParents($parentType, ['0' => $parent], ['0' => $key], $this->keys->field($parentType) === null ? $this->idEncoders->encoderFor($parentType) : null);
 
         return $this->fetchByForeignKey($relatedType, $relation, $foreignKey, $parents, $criteria, $request)->for('0');
     }
@@ -3363,6 +3535,27 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         }
 
         return new ForeignKeyParents($parentType, $objects, $keys, $this->idEncoders->encoderFor($parentType));
+    }
+
+    /**
+     * `$parents` keyed by their primary keys when their type's `Id` reads an alternate
+     * key: a foreign key holds the primary key, while the parents arrive keyed by the value
+     * their `Id` reads. Parents that aren't entities keep their keys.
+     */
+    private function primaryKeyed(ForeignKeyParents $parents): ForeignKeyParents
+    {
+        if ($this->keys->field($parents->type) === null) {
+            return $parents;
+        }
+
+        $keys = $parents->keys;
+        foreach ($parents->parents as $wireId => $parent) {
+            if (\is_object($parent) && $this->isEntity($parent)) {
+                $keys[$wireId] = $this->ids->valueOf($this->entityManager->getClassMetadata($parent::class), $parent);
+            }
+        }
+
+        return new ForeignKeyParents($parents->type, $parents->parents, $keys);
     }
 
     /**

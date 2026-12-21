@@ -286,7 +286,7 @@ final class InMemoryDataPersister implements DataPersisterInterface, DeclaresWri
             $type = $identifier?->id !== null ? $this->relatedTypeOf($relation, $identifier) : null;
             $related = $type !== null && $identifier?->id !== null ? $this->resolveRelated($type, $identifier->id) : null;
             Accessor::set($entity, $columns->type, $type === null ? null : $columns->storedValueFor($type));
-            Accessor::set($entity, $columns->id, $type === null ? null : self::storable($entity, $columns->id, $related !== null && \property_exists($related, 'id') ? $related->id : $identifier?->id));
+            Accessor::set($entity, $columns->id, $type === null || $related === null ? null : self::storable($entity, $columns->id, $identifier?->id));
         } elseif ($linkage instanceof ToOneRelationship) {
             // Replace (or, when the linkage is empty, clear) the to-one reference.
             $identifier = $linkage->resourceIdentifier;

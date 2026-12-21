@@ -111,6 +111,7 @@ final class WindowedRelationBatch
         private readonly CursorTokenMinter $minter,
         private readonly DoctrineIdentifiers $ids,
         private readonly IdsFirstQuery $idsFirst,
+        private readonly ?DoctrineAlternateKeys $keys = null,
     ) {}
 
     /**
@@ -1044,7 +1045,9 @@ final class WindowedRelationBatch
      */
     private function wireId(mixed $storageKey, string $parentType, ClassMetadata $parentMetadata): ?string
     {
-        return $this->ids->wireId($parentMetadata, $storageKey, $this->idEncoders->encoderFor($parentType));
+        return $this->keys !== null
+            ? $this->keys->wireIdOfKey($parentType, $parentMetadata, $storageKey)
+            : $this->ids->wireId($parentMetadata, $storageKey, $this->idEncoders->encoderFor($parentType));
     }
 
     /**

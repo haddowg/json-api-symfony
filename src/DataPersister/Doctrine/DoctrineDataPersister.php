@@ -47,6 +47,7 @@ use haddowg\JsonApiBundle\DataPersister\TransactionalDataPersisterInterface;
 use haddowg\JsonApiBundle\DataPersister\WritesLinkRowsInterface;
 use haddowg\JsonApiBundle\DataPersister\WritesPolymorphicForeignKeysInterface;
 use haddowg\JsonApiBundle\DataPersister\WritesPositionsInterface;
+use haddowg\JsonApiBundle\DataProvider\Doctrine\DoctrineAlternateKeys;
 use haddowg\JsonApiBundle\DataProvider\Doctrine\DoctrineIdentifiers;
 use haddowg\JsonApiBundle\DataProvider\Doctrine\NaiveDateTimeStorage;
 use haddowg\JsonApiBundle\DataProvider\Doctrine\PivotAssociation;
@@ -96,6 +97,8 @@ use Symfony\Contracts\Service\ResetInterface;
 final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWriteRefusalsInterface, DefersRelationshipWritesInterface, BuildsPivotRowsInterface, TransactionalDataPersisterInterface, ReportsMovedMembersInterface, IdentifiesInverseRelationInterface, StoresDateTimesInterface, StoresDecimalsInterface, WritesLinkRowsInterface, WritesPositionsInterface, WritesPolymorphicForeignKeysInterface, ResetInterface
 {
     private readonly DoctrineIdentifiers $ids;
+
+    private readonly DoctrineAlternateKeys $keys;
 
     private readonly NaiveDateTimeStorage $dates;
 
@@ -155,6 +158,7 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
         private readonly ?WrittenPivotRelations $writtenPivotRelations = null,
     ) {
         $this->ids = new DoctrineIdentifiers($entityManager);
+        $this->keys = new DoctrineAlternateKeys($entityManager, $idEncoders, $this->ids, $entityClassByType);
         $this->dates = new NaiveDateTimeStorage();
     }
 
@@ -302,8 +306,17 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
         $ids = $metadata->getIdentifierValues($entity);
         $managed = $this->entityManager->contains($entity);
         $inserts = !$managed || $this->entityManager->getUnitOfWork()->isScheduledForInsert($entity);
+        // A type whose Id reads an alternate key takes its client id there.
+        $alternate = $this->keys->field($type);
+        if ($alternate !== null) {
+            $value = $metadata->getFieldValue($entity, $alternate);
+            $ids = $value === null ? [] : [$alternate => $value];
+        }
         $clientId = $ids !== [] && !\in_array(null, $ids, true) && $inserts;
-        if ($clientId && !$managed && $this->entityManager->find($metadata->getName(), $ids) !== null) {
+        $taken = $alternate !== null
+            ? $clientId && !$managed && $this->keys->holds($metadata, $alternate, $ids[$alternate])
+            : $clientId && !$managed && $this->entityManager->find($metadata->getName(), $ids) !== null;
+        if ($taken) {
             throw new ClientGeneratedIdAlreadyExists(self::describeId($ids));
         }
 
@@ -566,7 +579,14 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
         $type = $this->relatedTypeOf($relation, $identifier);
         $class = $this->entityClassFor($type);
         $target = $this->referenceTo($class, $this->decodeLinkageId($type, (string) $identifier->id));
-        $key = $target === null ? null : $this->ids->valueOf($this->entityManager->getClassMetadata($class), $target);
+        $targetMetadata = $this->entityManager->getClassMetadata($class);
+        $key = $target === null ? null : $this->ids->valueOf($targetMetadata, $target);
+        // The pair holds the primary key unless the relation stores alternate keys.
+        $alternate = $relation instanceof MorphTo && $relation->storesAlternateKeys() ? $this->keys->field($type) : null;
+        if ($target !== null && $alternate !== null) {
+            $this->entityManager->initializeObject($target);
+            $key = $targetMetadata->getFieldValue($target, $alternate);
+        }
 
         $metadata->setFieldValue($entity, $columns->type, $columns->storedValueFor($type));
         $metadata->setFieldValue($entity, $columns->id, $key === null ? null : $this->ids->fieldToPhp($metadata, $columns->id, $key));
@@ -604,6 +624,12 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
         $metadata = $this->entityManager->getClassMetadata($this->entityClassFor($relatedType));
         $column = $foreignKey->column;
         // The key arrives as the parent's decoded wire id, in whatever form its encoder gives.
+        // A foreign key holds the primary key, which an entity parent carries even when its
+        // Id reads an alternate key.
+        if (!$metadata->hasAssociation($column) && !$this->entityManager->getMetadataFactory()->isTransient($parent::class)) {
+            $parentMetadata = $this->entityManager->getClassMetadata($parent::class);
+            $parentKey = $parentMetadata->isIdentifierComposite ? $parentKey : $this->ids->valueOf($parentMetadata, $parent) ?? $parentKey;
+        }
         $value = $metadata->hasAssociation($column) ? $parent : $this->ids->fieldToPhp($metadata, $column, $parentKey);
 
         foreach ($detach as $row) {
@@ -627,6 +653,12 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
             ?? throw new \LogicException(\sprintf('The foreign key "%s" is no MorphTo declared with identifiedByColumns().', $foreignKey->name));
         $metadata = $this->entityManager->getClassMetadata($this->entityClassFor($relatedType));
         $stored = $morph->storedValueFor($parentType);
+        // A polymorphic foreign key holds the primary key of a parent whose Id reads an
+        // alternate key, and the key arrives as the alternate key's value.
+        if ($this->keys->field($parentType) !== null && (\is_scalar($parentKey) || $parentKey instanceof \Stringable)) {
+            $encoder = $this->idEncoders->encoderFor($parentType);
+            $parentKey = $this->keys->keyOfWireId($parentType, $this->entityManager->getClassMetadata($this->entityClassFor($parentType)), $encoder !== null ? $encoder->encode($parentKey) : (string) $parentKey) ?? $parentKey;
+        }
         $key = $this->ids->fieldToPhp($metadata, $morph->id, $parentKey);
 
         foreach ($detach as $row) {
@@ -643,7 +675,8 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
 
     /**
      * Whether linkage naming a related resource can be refused with a `404`: by
-     * {@see decodeLinkageId()}, for a related type whose ids pass an encoder or whose
+     * {@see decodeLinkageId()}, for a related type whose ids pass an encoder, whose `Id`
+     * reads an alternate key, or whose
      * identifier is not a plain string column, since it can be sent an id that is not one
      * of its own; and, for an inverse to-many of `$type`, whose members are loaded to set
      * their owner.
@@ -681,7 +714,8 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
         }
 
         foreach ($relation->relatedTypes() as $relatedType) {
-            if (!isset($this->entityClassByType[$relatedType]) || $this->idEncoders->encoderFor($relatedType) !== null) {
+            // An alternate key is looked up, so any id may name no row.
+            if (!isset($this->entityClassByType[$relatedType]) || $this->idEncoders->encoderFor($relatedType) !== null || $this->keys->field($relatedType) !== null) {
                 return true;
             }
 
@@ -1865,6 +1899,12 @@ final class DoctrineDataPersister implements DataPersisterInterface, DeclaresWri
      */
     private function decodeLinkageId(string $relatedType, string $id): mixed
     {
+        // An alternate key resolves to the primary key of the row holding it.
+        if ($this->keys->field($relatedType) !== null) {
+            return $this->keys->keyOfWireId($relatedType, $this->entityManager->getClassMetadata($this->entityClassFor($relatedType)), $id)
+                ?? throw new ResourceNotFound();
+        }
+
         $encoder = $this->idEncoders->encoderFor($relatedType);
         $storageKey = $encoder !== null ? $encoder->decode($id) : $id;
 

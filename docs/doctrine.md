@@ -299,6 +299,120 @@ A `uuid` id needs no encoder: `Id::make()->uuid()` is enough, and the wire id is
 canonical UUID string. An encoder still
 works: when its `decode()` returns the 16-byte form, the `uuid` type accepts that too.
 
+## Which value the id is
+
+Core's [ids guide](https://github.com/haddowg/json-api/blob/main/docs/ids.md#which-value-the-id-is)
+lists the cases by what the table looks like. This section says what the Doctrine layer
+does in each.
+
+### The id is the primary key
+
+`Id::make()` over an entity keyed by `id`, or by any single identifier field when the
+entity maps no `id` field. Lookups use `find()` when no extension scopes the type, and an
+`IN (...)` on the identifier otherwise. Nothing below applies.
+
+### The id is an alternate key
+
+An `artists` table has an integer primary key that albums point at, and a unique
+`identifier` column clients see:
+
+```php
+#[ORM\Entity]
+class Artist
+{
+    #[ORM\Id, ORM\GeneratedValue, ORM\Column]
+    public ?int $id = null;
+
+    #[ORM\Column(length: 36, unique: true)]
+    public string $identifier;
+}
+
+// in ArtistResource::fields()
+Id::make('identifier')->uuid(),
+// or
+Id::make()->storedAs('identifier')->uuid(),
+```
+
+The type has an alternate key when its `Id` reads a mapped field that isn't the entity's
+identifier. There's nothing else to declare. The Doctrine layer then compares
+`identifier` wherever a wire id comes in, and reads it wherever one goes out:
+
+- `GET /artists/{id}`, by-id loads and the linkage check before a write run
+  `WHERE identifier IN (...)` under the type's extensions, never `find()`.
+- `filter[id]` with a `WhereIdIn` or `WhereIdNotIn` declared without a column compares
+  `identifier`. So does a relationship filter such as `filter[artist]=<id>`, and a
+  `->through('artist')` filter or sort whose leaf is the artist's id, through the usual
+  join or `EXISTS`.
+- Linkage renders `identifier`. A to-one rendered for its linkage alone reads it in one
+  `SELECT id, identifier ... WHERE id IN (...)` per page and related type, under the
+  type's extensions, so a hidden target renders `null` and no target row loads. The
+  rows load instead when the relation is included or an include path goes through it,
+  when it declares an `identifierMeta()` resolver, when the related type gates its rows
+  one by one or renders meta of its own, and when an `on()` attribute reads through it.
+- Writes resolve linkage by `identifier` and store the primary key in the foreign key.
+  The rows the linkage check loaded are reused, so a write reads each one once. A
+  client id is checked for a `409` against `identifier`, and the unique index still
+  catches a race. `generated()` and `generateUsing()` fill `identifier`; the primary key
+  stays the database's.
+- A row's wire id in a batched include, a windowed to-many or a count is its
+  `identifier`, so includes and linkage partition by the id the parent renders.
+
+Joins, foreign keys, ids-first paging, include preloading and the cursor's tiebreak keep
+using the primary key, which is indexed and opaque to the client.
+
+Two things are up to you. The column must be unique: the warm-up logs a warning when the
+mapping declares no unique column or unique index on it alone. And the database's
+collation decides letter case. A uuid-shaped id matches in lower or upper case, since a
+uuid renders in lower case whatever case the column keeps; any other id matches as the
+column compares it, so a `_ci` MySQL column matches it in any case.
+
+`sort=id` sorts by the column its `SortByField` names. Declare
+`SortByField::make('id', 'identifier')` to sort by the alternate key.
+
+### The id is an alternate key read through a hook
+
+`Id::make()->storedAs('identifier')->extractUsing(...)` still looks up by `identifier`,
+so the hook must return what that column stores. Linkage to such a type renders from the
+projection too, since the projection reads the column the hook reads.
+
+### The wire id is an encoded form of the column
+
+`Id::make('identifier')->encodeUsing($codec)`: `decode()` returns the `identifier`
+value, which lookups compare, and `encode()` takes it. An encoder that decoded to the
+primary key, as a bridge for an alternate key had to before, decodes to the wrong column
+now: remove it, or use the next case.
+
+### The wire id is computed and maps back to the primary key
+
+`Id::make()->computed()->extractUsing(...)->encodeUsing($codec)`, or an id rendered by
+`serializeUsing()`, reads no column, so lookups decode the wire id and compare the
+result with the primary key, as before. Linkage to such a type loads its rows, since
+only the object renders its id. The warm-up logs a warning when such an id has no
+encoder, because the wire id would be compared with the primary key exactly as sent.
+
+### Polymorphic pairs pointing at alternate-key types
+
+A `MorphTo` declared with `identifiedBy()` or `identifiedByColumns()`, and a
+`MorphToMany` declared with `identifiedBy()`, `identifiedByRows()` or `queriedBy()`,
+store a `[type, id]` pair per target, and by default the id is the target's primary key.
+The Doctrine provider translates a stored primary key to the target's `identifier` in
+one query per type before the pair renders, loads or is compared with linkage, and
+translates a wire id back to the primary key for a `WhereMorph` filter and for the link
+rows and columns a write stores. A pair whose primary key no row holds renders nothing.
+The translation is part of the
+[`TranslatesStoredKeysInterface`](../src/DataProvider/TranslatesStoredKeysInterface.php)
+a provider implements; the in-memory provider keys its rows by their wire ids and has
+nothing to translate.
+
+Declare `storesAlternateKeys()` on the relation when its pairs hold `identifier`
+instead. They then render, filter and write as stored. It only changes the targets of
+types with an alternate key, so they and primary-key types can share one id column. One
+relation can't store one alternate-key type by primary key and another by alternate key.
+The warm-up logs a warning when none of the relation's types has an alternate key.
+
+A plain foreign key read with `HasMany::make('reviews', 'reviews', 'artistId')` holds the
+parent's primary key, and a write of it stores the primary key there.
+
 ## Eager-loading includes (no N+1)
 
 Eager-loading of a read's `?include` tree is **automatic and built in** — there is

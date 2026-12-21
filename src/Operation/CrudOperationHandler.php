@@ -3439,16 +3439,38 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
 
         $keys = [];
         $hidden = [];
+        // Pairs holding primary keys are matched with the linkage by the wire ids they
+        // translate to, and a new member's wire id is translated to the key it stores.
+        $byType = [];
+        foreach ($current as $member) {
+            $byType[$member->type][] = $member->id;
+        }
+        $maps = [];
+        foreach ($byType as $memberType => $ids) {
+            $maps[$memberType] = $this->readRouter?->storedWireIds($relation, $memberType, $ids);
+        }
         foreach ($current as $member) {
             if (!$server->hasSerializerFor($member->type)) {
                 continue;
             }
 
-            $wireKey = $member->type . "\0" . RelatedReadRouter::wireId($server->serializerFor($member->type), $member->id);
+            $map = $maps[$member->type] ?? null;
+            $wireKey = $member->type . "\0" . ($map !== null ? ($map[(string) $member->id] ?? '') : RelatedReadRouter::wireId($server->serializerFor($member->type), $member->id));
             $keys[$wireKey] = $member->id;
             if ($visible !== null && !$visible->admits($member)) {
                 $hidden[$wireKey] = [$member->type, $member->id];
             }
+        }
+
+        $sent = [];
+        foreach ($linkage->resourceIdentifiers as $identifier) {
+            if ($identifier->id !== null && !isset($keys[$identifier->type . "\0" . $identifier->id])) {
+                $sent[$identifier->type][] = $identifier->id;
+            }
+        }
+        $storedKeys = [];
+        foreach ($sent as $memberType => $ids) {
+            $storedKeys[$memberType] = $this->readRouter?->storedKeysOf($relation, $memberType, $ids);
         }
 
         $members = [];
@@ -3457,7 +3479,10 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
                 continue;
             }
 
-            $key = $keys[$identifier->type . "\0" . $identifier->id] ?? $this->idEncoders?->encoderFor($identifier->type)?->decode($identifier->id) ?? $identifier->id;
+            $key = $keys[$identifier->type . "\0" . $identifier->id]
+                ?? (($storedKeys[$identifier->type] ?? null) !== null ? $storedKeys[$identifier->type][$identifier->id] ?? null : null)
+                ?? $this->idEncoders?->encoderFor($identifier->type)?->decode($identifier->id)
+                ?? $identifier->id;
             $pivot = [];
             foreach (\is_array($identifier->meta['pivot'] ?? null) ? $identifier->meta['pivot'] : [] as $field => $value) {
                 $pivot[(string) $field] = $value;
@@ -3599,9 +3624,8 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
                 }
             } elseif (RelatedReadRouter::identifiesMembers($relation)) {
                 // An identified relation's value is its link rows, so its members are its stored pairs.
-                foreach ($relation->storedIdentifierList($parent, $request) as [$memberType, $key]) {
+                foreach (RelatedReadRouter::wirePairs($this->providers, $server, $relation, $relation->storedIdentifierList($parent, $request)) as [$memberType, $id]) {
                     if ($server->hasSerializerFor($memberType)) {
-                        $id = RelatedReadRouter::wireId($server->serializerFor($memberType), $key);
                         $current[$memberType . "\0" . $id] = [$memberType, $id, null];
                     }
                 }

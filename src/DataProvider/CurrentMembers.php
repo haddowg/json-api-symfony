@@ -40,11 +40,7 @@ final class CurrentMembers
         }
 
         if (RelatedReadRouter::identifiesMembers($relation)) {
-            foreach ($relation->storedIdentifierList($parent, $request) as [$type, $key]) {
-                $members[] = [$type, $server->hasSerializerFor($type) ? RelatedReadRouter::wireId($server->serializerFor($type), $key) : (string) $key];
-            }
-
-            return $members;
+            return RelatedReadRouter::wirePairs($providers, $server, $relation, $relation->storedIdentifierList($parent, $request));
         }
 
         $value = $relation->readValue($parent, $request);

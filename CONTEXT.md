@@ -100,6 +100,13 @@ _Avoid_: join table (when it has columns)
 How a relation declared with a foreign key (core's term) is read: always by the related type's provider, through `ReadsByForeignKeyInterface`, as the rows whose foreign key holds one of a page of parents' keys, whatever provider serves the parents. The parent model never holds the relation, and a write of it sets or clears the foreign key on the related rows through the related type's persister (`WritesForeignKeysInterface`).
 _Avoid_: inverse read, reverse lookup
 
+**Stored-key translation**:
+How a stored `[type, id]` pair holding the primary key of a type whose `Id` reads an alternate key (core's term) becomes its wire id before it renders, loads or meets linkage, and back before a `WhereMorph` filter or a write stores it, through `TranslatesStoredKeysInterface`. A relation declaring `storesAlternateKeys()` skips it.
+
+**Linkage projection**:
+A to-one's linkage read from one id-column query per page and related type under its scope, through `ProjectsLinkageInterface`, instead of the targets' rows. The Doctrine provider projects only types whose `Id` reads an alternate key.
+_Avoid_: id prefetch
+
 **Windowed include**:
 A to-many whose linkage renders, included or `withData()`, cut to its first page per parent under its effective paginator, and reordered or narrowed by a Relationship Queries `relatedQuery`.
 
