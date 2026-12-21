@@ -356,9 +356,9 @@ final class WindowedRelationBatch
      * {@see BatchScope::RELATED_DISCRIMINATOR_ALIAS}, and each `$orderBy` result alias.
      * The window orders by those aliases, then the related id ascending.
      *
-     * The pivot batch reads through this. Its terms are bare columns, so NULLs fall where
-     * the engine puts them, as they do in the single-parent pivot query this replaces.
-     * `$nullsLargest` orders NULL as the largest value instead, as a keyset does.
+     * The pivot batch reads through this with `$nullsLargest`, so each term orders NULL as
+     * the largest value behind a `CASE WHEN ... IS NULL` term, as every page does. Without it
+     * NULLs fall where the engine puts them.
      * The inner query selects scalars only, so the rows are scalars; the caller loads the
      * related rows by id.
      *
