@@ -50,7 +50,8 @@ final class InMemoryDoctrineOnlyCriteriaTest extends JsonApiFunctionalTestCase
         $warnings = \implode("\n", $logger->messages('warning'));
         self::assertStringContainsString('The sort "points" (' . \haddowg\JsonApiBundle\Tests\Functional\App\KeysetDql\QueryTeamSort::class . ') of type "teams" runs only on the Doctrine provider, but type "teams" is served by ', $warnings);
         self::assertStringContainsString('The filter "named" (' . \haddowg\JsonApiBundle\Tests\Functional\App\KeysetDql\SelfAppliedTeamFilter::class . ') of type "teams" runs only on the Doctrine provider', $warnings);
-        self::assertSame(4, \substr_count($warnings, 'runs only on the Doctrine provider'), $warnings);
+        self::assertStringContainsString('The filter "noted" (' . \haddowg\JsonApiBundle\Tests\Functional\App\KeysetDql\PivotSelfAppliedFilter::class . ') of relation "rivals" on type "teams" runs only on the Doctrine provider, but its link rows are filtered and sorted in memory', $warnings);
+        self::assertSame(5, \substr_count($warnings, 'runs only on the Doctrine provider'), $warnings);
     }
 
     #[Test]

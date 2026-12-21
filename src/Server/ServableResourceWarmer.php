@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\Server;
 
 use haddowg\JsonApi\Collection\LinkRows\LinkRowQuery;
+use haddowg\JsonApi\Collection\LinkRows\LinkRowQueryInterface;
 use haddowg\JsonApi\OpenApi\Metadata\ActionDeclarations;
 use haddowg\JsonApi\OpenApi\Metadata\OperationType;
 use haddowg\JsonApi\OpenApi\ProjectedTypes;
@@ -613,6 +614,11 @@ final class ServableResourceWarmer implements CacheWarmerInterface
      * Doctrine one: an `AppliesToQueryBuilder` or `WhereHasMatching` filter, at any depth of
      * a group, and an `OrdersQueryBuilder` sort. Another provider raises a `500` for them
      * unless it applies them itself.
+     *
+     * A relation's run on its related type's provider. An identified `MorphToMany`'s run on
+     * its link rows instead, whatever its related types: on `$type`'s provider when the
+     * relation declares the rows' fields, else in memory, and a `queriedBy()` closure applies
+     * its own. Any other relation to several types takes no query, so it runs none.
      */
     private function warnDoctrineOnlyCriteria(string $serverName, string $type): void
     {
@@ -628,6 +634,13 @@ final class ServableResourceWarmer implements CacheWarmerInterface
 
         $declared = [[$type, null, [...$resource->allFilters(), ...$resource->allSorts(), ...\array_map(static fn(SortDirective $d): SortInterface => $d->sort, $resource->defaultSort())]]];
         foreach ($resource->allFields() as $relation) {
+            if ($relation instanceof MorphToMany && ($relation->storesIdentifiers() || $relation->isQueried())) {
+                if (!$relation->isQueried()) {
+                    $this->warnDoctrineOnlyLinkRowCriteria($serverName, $type, $relation);
+                }
+
+                continue;
+            }
             if ($relation instanceof RelationInterface && \count($relation->relatedTypes()) === 1) {
                 $declared[] = [$relation->relatedTypes()[0], $relation, [...$relation->allFilters(), ...$relation->sorts(), ...\array_map(static fn(SortDirective $d): SortInterface => $d->sort, $relation instanceof DefaultSortedRelationInterface ? $relation->defaultSort() : [])]];
             }
@@ -650,6 +663,48 @@ final class ServableResourceWarmer implements CacheWarmerInterface
                     $provider::class,
                 ), ['type' => $type, 'server' => $serverName]);
             }
+        }
+    }
+
+    /**
+     * Logs a warning for each Doctrine-only filter or sort an identified `MorphToMany` of
+     * `$type` runs on its link rows somewhere the Doctrine provider doesn't query them. Its
+     * endpoints filter and sort the rows through `$type`'s provider when the relation declares
+     * their fields, else in memory. The first page that renders with a parent is sorted in
+     * memory by the relation's default order, unless the relation pages only by cursor.
+     */
+    private function warnDoctrineOnlyLinkRowCriteria(string $serverName, string $type, MorphToMany $relation): void
+    {
+        if ($this->logger === null) {
+            return;
+        }
+
+        $provider = $this->providers->supportsType($type) ? $this->providers->forType($type) : null;
+        $rows = $relation->linkRowFields() !== null && $provider instanceof LinkRowQueryInterface ? $provider : null;
+        $byCursor = $relation->pagination($this->servers->get($serverName)->defaultPaginator()) instanceof CursorPaginator;
+
+        $queried = self::doctrineOnly([...LinkRowQuery::filters($relation), ...LinkRowQuery::sorts($relation)]);
+        $defaults = self::doctrineOnly(\array_map(static fn(SortDirective $directive): SortInterface => $directive->sort, RelationSorts::ownDefault($relation)));
+        foreach ([...$queried, ...$defaults] as $item) {
+            $where = match (true) {
+                $rows === null => 'its link rows are filtered and sorted in memory, so a request using it is a 500',
+                !$rows instanceof DoctrineDataProvider => \sprintf('its link rows are queried by %s, so a request using it is a 500 unless that provider applies it itself', $rows::class),
+                !$byCursor && \in_array($item, $defaults, true) => 'the first page it renders with a parent is sorted in memory, so rendering one is a 500',
+                default => null,
+            };
+            if ($where === null) {
+                continue;
+            }
+
+            $this->logger->warning(\sprintf(
+                'The %s "%s" (%s) of relation "%s" on type "%s" runs only on the Doctrine provider, but %s.',
+                $item instanceof SortInterface ? 'sort' : 'filter',
+                $item->key(),
+                $item::class,
+                $relation->name(),
+                $type,
+                $where,
+            ), ['type' => $type, 'server' => $serverName]);
         }
     }
 
