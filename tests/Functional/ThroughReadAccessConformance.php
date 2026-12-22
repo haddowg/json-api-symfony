@@ -106,6 +106,15 @@ trait ThroughReadAccessConformance
     }
 
     #[Test]
+    public function a_column_compared_through_a_hop_the_caller_may_not_read_is_forbidden(): void
+    {
+        $this->assertForbidden('ada', '/crates?filter[namedAsVault]');
+        self::assertSame([], $this->crateIds('admin', 'filter[namedAsVault]'));
+        $this->assertForbidden('ada', '/crates?filter[namedAsLedger]=false');
+        self::assertSame(['1', '2', '3'], $this->crateIds('admin', 'filter[namedAsLedger]=false'));
+    }
+
+    #[Test]
     public function a_forbidden_hop_inside_a_group_forbids_the_group(): void
     {
         $this->assertForbidden('ada', '/crates?filter[anyCode]=v1');

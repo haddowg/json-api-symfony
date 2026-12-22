@@ -42,6 +42,12 @@ use haddowg\JsonApiBundle\DataProvider\ReadsFilterPathsInterface;
  * nothing, or a row a scope hides, leaves the join null, so the row sorts as a null
  * column does. On a cursor page the level reads its boundary value from the query.
  *
+ * An {@see OrdersQueryBuilder} sort is asked for its expression before the arm registry.
+ * An offset page orders by it with null as the largest value, the same two-part
+ * `ORDER BY` {@see DoctrineKeyset} gives a cursor page, selecting a non-path expression
+ * `AS HIDDEN` first. Each such sort gets a name stem unique within its query,
+ * `jsonapi_sortexpr_<n>`, for the variables and parameters it declares.
+ *
  * @implements SortHandlerInterface<QueryBuilder>
  * @implements AliasAwareSortHandler<QueryBuilder>
  */
@@ -66,12 +72,18 @@ final class DoctrineSortHandler implements SortHandlerInterface, AliasAwareSortH
     private ?FilterPaths $paths = null;
 
     /**
+     * @var \WeakMap<QueryBuilder, int> how many {@see OrdersQueryBuilder} sorts each query has named
+     */
+    private \WeakMap $named;
+
+    /**
      * @param iterable<DoctrineSortArmInterface>                         $arms          author arms for custom sort types, consulted in order
      * @param (\Closure(string): list<DoctrineExtensionInterface>)|null $extensionsFor the query extensions scoping a type, applied to every row a `->through()` sort reaches
      */
     public function __construct(iterable $arms = [], private readonly ?\Closure $extensionsFor = null)
     {
         $this->arms = \is_array($arms) ? \array_values($arms) : \iterator_to_array($arms, false);
+        $this->named = new \WeakMap();
     }
 
     public function withPaths(FilterPaths $paths, \Closure $apply): mixed
@@ -125,10 +137,60 @@ final class DoctrineSortHandler implements SortHandlerInterface, AliasAwareSortH
                 continue;
             }
 
+            if ($sort instanceof OrdersQueryBuilder) {
+                $this->orderByExpression($sort, $query, $alias, $directive->descending ? 'DESC' : 'ASC');
+
+                continue;
+            }
+
             $this->applyArm($sort, $query, $directive->descending, $alias);
         }
 
         return $query;
+    }
+
+    /**
+     * Orders `$query` by `$sort`'s expression, null as the largest value: a path directly,
+     * any other expression through hidden result variables holding its value and its null
+     * flag, as {@see DoctrineKeyset::orderBy()} orders a cursor page.
+     */
+    private function orderByExpression(OrdersQueryBuilder $sort, QueryBuilder $query, string $alias, string $direction): void
+    {
+        $expression = $this->queryExpression($sort, $query, $alias, $index);
+        if (self::isPath($expression->dql)) {
+            $query->addOrderBy(\sprintf('CASE WHEN %s IS NULL THEN 1 ELSE 0 END', $expression->dql), $direction);
+            $query->addOrderBy($expression->dql, $direction);
+
+            return;
+        }
+
+        $value = 'jsonapi_sortval_' . $index;
+        $query->addSelect(\sprintf('%s AS HIDDEN %s', $expression->dqlFor(0), $value));
+        $query->addSelect(\sprintf('CASE WHEN %s = %s THEN 0 ELSE 1 END AS HIDDEN %s_null', $expression->dqlFor(1), $expression->dqlFor(2), $value));
+        $query->addOrderBy($value . '_null', $direction);
+        $query->addOrderBy($value, $direction);
+    }
+
+    /**
+     * The expression `$sort` orders `$alias`'s rows of `$query` by, built under the next
+     * name stem free in `$query`, `jsonapi_sortexpr_<$index>`. Its cursor value is always
+     * read from the query.
+     *
+     * @internal
+     *
+     * @param-out int $index
+     */
+    public function queryExpression(OrdersQueryBuilder $sort, QueryBuilder $query, string $alias, ?int &$index = null): KeysetExpression
+    {
+        $index = $this->named[$query] ?? 0;
+        $this->named[$query] = $index + 1;
+
+        return $sort->orderExpression($query, $alias, 'jsonapi_sortexpr_' . $index)->readFromQuery();
+    }
+
+    private static function isPath(string $dql): bool
+    {
+        return \preg_match('/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/', $dql) === 1;
     }
 
     /**
@@ -150,10 +212,11 @@ final class DoctrineSortHandler implements SortHandlerInterface, AliasAwareSortH
     }
 
     /**
-     * The keyset expression for a custom sort level of a cursor page, from the first
-     * registered arm that {@see DoctrineSortArmInterface::supports()} `$sort`. That arm
-     * must be a {@see DoctrineKeysetSortArmInterface}; otherwise, or with no arm at
-     * all, the level is an {@see UnsupportedSort}.
+     * The keyset expression for a custom sort level of a cursor page: an
+     * {@see OrdersQueryBuilder}'s own, else the one from the first registered arm that
+     * {@see DoctrineSortArmInterface::supports()} `$sort`. That arm must be a
+     * {@see DoctrineKeysetSortArmInterface}; otherwise, or with no arm at all, the level
+     * is an {@see UnsupportedSort}.
      */
     public function keysetExpression(SortInterface $sort, QueryBuilder $query, string $alias): KeysetExpression
     {
@@ -163,6 +226,10 @@ final class DoctrineSortHandler implements SortHandlerInterface, AliasAwareSortH
             // The boundary row's value is the one the scoped joins reached, so the cursor
             // reads it from the query rather than walking the entity's relations.
             return new KeysetExpression($column, $metadata->hasField($field) ? $metadata->getTypeOfField($field) : null, valueFromQuery: true);
+        }
+
+        if ($sort instanceof OrdersQueryBuilder) {
+            return $this->queryExpression($sort, $query, $alias);
         }
 
         foreach ($this->arms as $arm) {
@@ -181,12 +248,13 @@ final class DoctrineSortHandler implements SortHandlerInterface, AliasAwareSortH
     }
 
     /**
-     * Whether a cursor page can order by `$sort`: a field sort always, a custom sort
-     * when the first arm supporting it implements {@see DoctrineKeysetSortArmInterface}.
+     * Whether a cursor page can order by `$sort`: a field sort and an
+     * {@see OrdersQueryBuilder} always, any other custom sort when the first arm
+     * supporting it implements {@see DoctrineKeysetSortArmInterface}.
      */
     public function keysCursorSort(SortInterface $sort): bool
     {
-        if ($sort instanceof SortByField) {
+        if ($sort instanceof SortByField || $sort instanceof OrdersQueryBuilder) {
             return true;
         }
 

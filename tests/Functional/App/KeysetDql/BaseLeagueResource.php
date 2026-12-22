@@ -11,6 +11,7 @@ use haddowg\JsonApi\Resource\Field\BelongsToManyBuilder;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\Integer;
 use haddowg\JsonApi\Resource\Sort\SortDirective;
+use haddowg\JsonApi\Resource\Sort\SortInterface;
 
 /**
  * A league holding every team. `teams` pages by cursor through the teams' association
@@ -30,11 +31,11 @@ abstract class BaseLeagueResource extends AbstractResource
                 ->paginate(CursorPaginator::make()->withDefaultSize(2)),
             BelongsToMany::make('rankedTeams', 'teams')
                 ->storedAs('teams')
-                ->defaultSort(new SortDirective(new TeamSort('topScore'), true))
+                ->defaultSort(new SortDirective($this->teamSort('topScore'), true))
                 ->paginate(CursorPaginator::make()->withDefaultSize(2))
                 ->withData(),
             $this->pivot(BelongsToMany::make('rankedSlots', 'teams')->storedAs('teams')->fields(Integer::make('slot')->build()))
-                ->defaultSort(new SortDirective(new TeamSort('topScore'), true))
+                ->defaultSort(new SortDirective($this->teamSort('topScore'), true))
                 ->paginate(CursorPaginator::make()->withDefaultSize(2))
                 ->withData(),
         ];
@@ -43,5 +44,13 @@ abstract class BaseLeagueResource extends AbstractResource
     protected function pivot(BelongsToManyBuilder $relation): BelongsToManyBuilder
     {
         return $relation;
+    }
+
+    /**
+     * The team sort named `$key` that orders a relation by default.
+     */
+    protected function teamSort(string $key): SortInterface
+    {
+        return new TeamSort($key);
     }
 }

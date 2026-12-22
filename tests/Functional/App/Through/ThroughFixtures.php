@@ -58,14 +58,14 @@ final class ThroughFixtures
 
         $leads = [];
         foreach ([
-            [1, 'Ada', self::SPRING, [1, 2]],
-            [2, 'Grace', self::SUMMER, [2]],
-            [3, 'Hedy', self::AUTUMN, []],
-            [4, 'Joan', self::SPRING, [3]],
-            [5, 'Katherine', null, [1]],
-            [6, 'Lin', self::WINTER, []],
-        ] as [$id, $name, $campaign, $templateIds]) {
-            $lead = new ThrLeadEntity($id, $name, $campaign !== null ? $campaigns[$campaign] : null);
+            [1, 'Ada', self::SPRING, [1, 2], [2, 2]],
+            [2, 'Grace', self::SUMMER, [2], [3, 1]],
+            [3, 'Hedy', self::AUTUMN, [], [1, null]],
+            [4, 'Joan', self::SPRING, [3], [null, null]],
+            [5, 'Katherine', null, [1], [4, 5]],
+            [6, 'Lin', self::WINTER, [], [0, 0]],
+        ] as [$id, $name, $campaign, $templateIds, [$revision, $published]]) {
+            $lead = new ThrLeadEntity($id, $name, $campaign !== null ? $campaigns[$campaign] : null, $revision, $published);
             foreach ($templateIds as $templateId) {
                 $lead->templates->add($templates[$templateId]);
             }

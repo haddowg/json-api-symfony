@@ -912,9 +912,9 @@ public function filters(): array
 Two boundaries set it apart from `WhereThrough`:
 
 - **Doctrine-only.** It lives in the Doctrine namespace and is recognised only by the
-  Doctrine handler. On the in-memory provider the same `filter[<key>]` key is
-  undeclared, so the request is a clean `400` (the unrecognised-filter boundary) —
-  never a silent non-match.
+  Doctrine handler. A type served by another provider, such as the in-memory one, that
+  declares it answers a request using it with a `500` `UnsupportedFilter`, never a
+  silent non-match, and `cache:warmup` logs a warning naming the filter and the type.
 - **Not value-validated.** The author owns the request value (the closure consumes it,
   no declared operator compares it), so `constraints()` returns `[]` — there is
   nothing for the validator bridge to check.

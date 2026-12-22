@@ -5,14 +5,17 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\Tests\Functional\App\KeysetDql;
 
 use Doctrine\Bundle\DoctrineBundle\DoctrineBundle;
+use Doctrine\DBAL\Logging\Middleware as DbalLoggingMiddleware;
 use haddowg\JsonApiBundle\JsonApiBundle;
 use haddowg\JsonApiBundle\Routing\JsonApiRouteLoader;
 use haddowg\JsonApiBundle\Tests\Functional\App\PinnedConfigDefaults;
+use haddowg\JsonApiBundle\Tests\Functional\App\QueryCountingLogger;
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
 use Symfony\Component\Config\Loader\LoaderInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
+use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\HttpKernel\Kernel;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 
@@ -95,6 +98,27 @@ final class KeysetDqlDoctrineTestKernel extends Kernel
             'base_uri' => 'https://example.test',
             'version' => '1.1',
         ]);
+
+        $container->services()
+            ->defaults()
+            ->autowire()
+            ->autoconfigure()
+            ->set(QueryCountingLogger::class)->public()
+            ->set(DbalLoggingMiddleware::class)
+                ->args([new Reference(QueryCountingLogger::class)])
+                ->tag('doctrine.middleware');
+
+        if (static::$variant === 'queryOrdered') {
+            $container->services()
+                ->defaults()
+                ->autowire()
+                ->autoconfigure()
+                ->set(QueryOrderedLeagueResource::class)
+                ->set(QueryOrderedDivisionResource::class)
+                ->set(QueryOrderedTeamResource::class);
+
+            return;
+        }
 
         $container->services()
             ->defaults()

@@ -6,8 +6,9 @@ namespace haddowg\JsonApiBundle\DataProvider\Doctrine;
 
 /**
  * What a {@see DoctrineKeysetSortArmInterface} hands {@see DoctrineKeyset} for one
- * custom sort level of a cursor page: the DQL expression the level orders and
- * compares by, and the DBAL type its cursor boundary value binds with.
+ * custom sort level of a cursor page, or an {@see OrdersQueryBuilder} sort hands the
+ * handler for any page: the DQL expression the level orders and compares by, and the
+ * DBAL type its cursor boundary value binds with.
  *
  * The expression is any scalar DQL: a field path (`value_cap.amount`), a function call
  * (`CAST_INTEGER(value_cap.value)`, with the function registered by the application),
@@ -53,6 +54,17 @@ final readonly class KeysetExpression
     public static function repeatable(\Closure $dql, ?string $type = null, bool $valueFromQuery = false): self
     {
         return new self($dql(''), $type, $valueFromQuery, $dql);
+    }
+
+    /**
+     * This expression with the cursor reading its value from the query, as an
+     * {@see OrdersQueryBuilder}'s always does.
+     *
+     * @internal
+     */
+    public function readFromQuery(): self
+    {
+        return new self($this->dql, $this->type, true, $this->rebuild);
     }
 
     /**

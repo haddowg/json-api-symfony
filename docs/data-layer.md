@@ -622,6 +622,23 @@ values add no predicate. A relation keeps the related type's default unless it d
 and as a [collection action's filter](actions.md). `WhereNull` and `WhereNotNull` are
 unchanged: they apply when the key is present and ignore its value.
 
+A condition the server composes, rather than one column, is a `WhereMatches` toggle:
+
+```php
+WhereMatches::make('changed', [WhereColumn::make('revision', '<>', 'publishedRevision')]),
+WhereMatches::make('orphaned', [WhereNull::make('label')]),
+```
+
+`filter[changed]=true` keeps the rows every child matches and `filter[changed]=false`
+every other row, so the two are always the whole collection, a row whose condition is
+unknown in SQL included under `false`. Its value is one boolean, and `true,false` is a
+`400`. Each child needs no value: `WhereNull`, `WhereNotNull`, `WhereHas`, `WhereColumn`,
+a filter pinned with `fixed()`, or a group of those, and a child may reach
+`->through()` a relation. `WhereColumn` compares two columns of the row, or with
+`->through()` a column of the row with one on the type a path of to-one relations
+reaches, scoped like any traversal. Both run on the in-memory and Doctrine providers;
+see [Doctrine's translation](doctrine.md#filter-translation-to-dql).
+
 ### Validating filter values
 
 A filter is metadata: a key, a target column, an operator. By default any value a

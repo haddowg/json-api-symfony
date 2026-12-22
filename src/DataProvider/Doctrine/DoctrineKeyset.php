@@ -51,8 +51,9 @@ use haddowg\JsonApi\Resource\Sort\UnsupportedSort;
  * non-pivot keyset is byte-identical to before.
  *
  * A level ordered by a custom sort (a {@see KeysetColumn} carrying a `$sort`) has no
- * column. Its expression and boundary type come from the sort's
- * {@see DoctrineKeysetSortArmInterface} through `$sorts`, and the level is
+ * column. Its expression and boundary type come from the sort itself when it is an
+ * {@see OrdersQueryBuilder}, or else from its {@see DoctrineKeysetSortArmInterface},
+ * through `$sorts`, and the level is
  * otherwise built exactly as a column's: the same NULL=largest terms, the same four
  * AFTER cases and the same equality prefix.
  *

@@ -29,9 +29,9 @@ use haddowg\JsonApi\Resource\Filter\ExemplifiedFilter;
  *    (the author owns its correctness and any parameter binding).
  *
  * NOT portable: it lives in the Doctrine namespace and is recognised only by the
- * Doctrine handler. On the in-memory provider the same `filter[<key>]` key is
- * undeclared, so the request is a clean `400` (the unrecognised-filter boundary,
- * exactly like the pivot-filter prefix) — never a silent non-match.
+ * Doctrine handler. A type served by another provider that declares it answers a
+ * request using it with a `500` `UnsupportedFilter`, never a silent non-match, and
+ * `cache:warmup` logs a warning naming it and the type.
  *
  * NOT value-validated: the author owns the value (it is consumed by their closure,
  * not compared by a declared operator), so {@see constraints()} returns `[]`.

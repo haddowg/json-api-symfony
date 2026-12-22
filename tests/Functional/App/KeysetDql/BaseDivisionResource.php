@@ -10,6 +10,7 @@ use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\HasMany;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Sort\SortDirective;
+use haddowg\JsonApi\Resource\Sort\SortInterface;
 
 /**
  * A division every team belongs to, whose teams render their first page with it best top
@@ -27,19 +28,27 @@ abstract class BaseDivisionResource extends AbstractResource
             Id::make()->build(),
             HasMany::make('rankedTeams', 'teams')
                 ->storedAs('teams')
-                ->defaultSort(new SortDirective(new TeamSort('topScore'), true))
+                ->defaultSort(new SortDirective($this->teamSort('topScore'), true))
                 ->paginate(CursorPaginator::make()->withDefaultSize(2))
                 ->withData(),
             HasMany::make('tieredTeams', 'teams')
                 ->storedAs('teams')
-                ->defaultSort(new SortDirective(new TeamSort('tier'), false))
+                ->defaultSort(new SortDirective($this->teamSort('tier'), false))
                 ->paginate(CursorPaginator::make()->withDefaultSize(2))
                 ->withData(),
             HasMany::make('pointedTeams', 'teams')
                 ->storedAs('teams')
-                ->defaultSort(new SortDirective(new TeamSort('points'), true))
+                ->defaultSort(new SortDirective($this->teamSort('points'), true))
                 ->paginate(PagePaginator::make()->withDefaultPerPage(2))
                 ->withData(),
         ];
+    }
+
+    /**
+     * The team sort named `$key` that orders a relation by default.
+     */
+    protected function teamSort(string $key): SortInterface
+    {
+        return new TeamSort($key);
     }
 }

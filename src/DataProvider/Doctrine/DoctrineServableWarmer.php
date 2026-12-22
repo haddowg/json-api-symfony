@@ -20,6 +20,7 @@ use haddowg\JsonApi\Resource\Filter\Range;
 use haddowg\JsonApi\Resource\Filter\RelationHop;
 use haddowg\JsonApi\Resource\Filter\TraversesPath;
 use haddowg\JsonApi\Resource\Filter\Where;
+use haddowg\JsonApi\Resource\Filter\WhereColumn;
 use haddowg\JsonApi\Resource\Filter\WhereDoesntHave;
 use haddowg\JsonApi\Resource\Filter\WhereGroup;
 use haddowg\JsonApi\Resource\Filter\WhereHas;
@@ -655,6 +656,7 @@ final class DoctrineServableWarmer implements CacheWarmerInterface
      */
     private function guardFilters(string $type, array $filters, ClassMetadata $metadata): void
     {
+        $this->guardColumnComparisons($type, $filters, $metadata);
         foreach ($filters as $filter) {
             $column = $filter instanceof ReachesThrough && $filter->throughRelations() !== null ? null : $this->filterColumn($filter);
             if ($column === null || \str_contains($column, '.')) {
@@ -672,6 +674,40 @@ final class DoctrineServableWarmer implements CacheWarmerInterface
                     $column,
                     $metadata->getName(),
                 ));
+            }
+        }
+    }
+
+    /**
+     * Asserts each {@see WhereColumn}, at any depth of a group, compares fields or
+     * associations of the entity: both columns, or with a path only the first, since the
+     * second is checked on the entity the path reaches.
+     *
+     * @param list<FilterInterface> $filters
+     * @param ClassMetadata<object> $metadata
+     */
+    private function guardColumnComparisons(string $type, array $filters, ClassMetadata $metadata): void
+    {
+        foreach ($filters as $filter) {
+            if ($filter instanceof WhereGroup) {
+                $this->guardColumnComparisons($type, $filter->children, $metadata);
+
+                continue;
+            }
+            if (!$filter instanceof WhereColumn) {
+                continue;
+            }
+
+            foreach ($filter->throughRelations() === null ? [$filter->column, $filter->otherColumn] : [$filter->column] as $column) {
+                if (!\str_contains($column, '.') && !$metadata->hasField($column) && !$metadata->hasAssociation($column)) {
+                    throw new \LogicException(\sprintf(
+                        'The filter "%s" on JSON:API type "%s" compares column "%s", which is not a field or association on %s.',
+                        $filter->key(),
+                        $type,
+                        $column,
+                        $metadata->getName(),
+                    ));
+                }
             }
         }
     }
