@@ -137,6 +137,10 @@ composer cs-check   # PHP-CS-Fixer, PER-CS 2.0
   "What/Why" headings, no reference to internal planning. Follow
   `~/.claude/references/commits.md` and `~/.claude/references/pull-requests.md`.
   Rebase with `--force-with-lease`.
+- **Generated DQL aliases and parameters start with `jsonapi_`, one stem per kind**
+  (`jsonapi_sortexpr_`, `jsonapi_order_`, `jsonapi_keyset_` and so on). Before adding one, grep
+  `src` for `'jsonapi_` and pick a stem nothing else uses: a reused stem collides when one query
+  combines both.
 - **CS disables `global_namespace_import`** (same as core): reference global
   classes/functions inline (`\Exception`, `\dirname`), never imported.
 - **PHPStan level 9.** Consider adding `phpstan/phpstan-symfony` if container/magic
