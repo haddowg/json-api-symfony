@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.34.0](https://github.com/haddowg/json-api-symfony/compare/v2.33.0...v2.34.0) (2026-12-22)
+
+
+### Features
+
+* add self-applying Doctrine sorts, WhereMatches and WhereColumn ([#514](https://github.com/haddowg/json-api-symfony/issues/514)) ([b8eed57](https://github.com/haddowg/json-api-symfony/commit/b8eed576a06fce4054bf6d423dd896f6648ad34a))
+* look an alternate-key id up by its own column ([#515](https://github.com/haddowg/json-api-symfony/issues/515)) ([c89922b](https://github.com/haddowg/json-api-symfony/commit/c89922bc8bb1c84a211ede2d4e0d49c593ba0de0))
+
+
+### Bug Fixes
+
+* answer 404 for an unknown type in a scoped atomic batch ([#519](https://github.com/haddowg/json-api-symfony/issues/519)) ([1153383](https://github.com/haddowg/json-api-symfony/commit/1153383b9c51b5cbf72648b91d305aba70ebd82e))
+* order a windowed include by a sort reaching through a relation ([#516](https://github.com/haddowg/json-api-symfony/issues/516)) ([f2752a1](https://github.com/haddowg/json-api-symfony/commit/f2752a11a485e457dd6a43a4d873abd46cadbc74))
+* sort null as the largest value on every Doctrine page ([#518](https://github.com/haddowg/json-api-symfony/issues/518)) ([4aa5639](https://github.com/haddowg/json-api-symfony/commit/4aa56395af9ec6acdc33d25c730bbb0c7bfcd9b5))
+* window a pivot include sorted through a relation ([#520](https://github.com/haddowg/json-api-symfony/issues/520)) ([4c47d72](https://github.com/haddowg/json-api-symfony/commit/4c47d72f8b221fe55e1ebd14671478fdd58a1c0b))
+
+
+### Miscellaneous Chores
+
+* keep generated DQL alias stems distinct ([#521](https://github.com/haddowg/json-api-symfony/issues/521)) ([b4deb99](https://github.com/haddowg/json-api-symfony/commit/b4deb9985eefdc837a42d0004c79b9497f9a7d79))
+* keep new examples out of real applications' domains ([#512](https://github.com/haddowg/json-api-symfony/issues/512)) ([df00669](https://github.com/haddowg/json-api-symfony/commit/df00669cc7ceda57ab812f7502d54297ba5a8604))
+
 ## [2.33.0](https://github.com/haddowg/json-api-symfony/compare/v2.32.1...v2.33.0) (2026-12-20)
 
 
