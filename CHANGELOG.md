@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.34.1](https://github.com/haddowg/json-api-symfony/compare/v2.34.0...v2.34.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* build a repeatable sort expression only for the places a query writes ([#522](https://github.com/haddowg/json-api-symfony/issues/522)) ([8b2804e](https://github.com/haddowg/json-api-symfony/commit/8b2804e102059498170df1ed1613ceaae98f1e38))
+
 ## [2.34.0](https://github.com/haddowg/json-api-symfony/compare/v2.33.0...v2.34.0) (2026-12-22)
 
 
