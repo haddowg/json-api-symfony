@@ -1251,6 +1251,17 @@ so the request's first `sort` field is the primary key, as the spec requires. Th
 `-` descending prefix is resolved by the shared `CriteriaApplier` and arrives as a
 per-directive `descending` flag.
 
+Null sorts as the largest value on every page, offset and cursor alike, whatever the
+database's own placement: last ascending and first descending, as core's
+[null ordering rule](https://github.com/haddowg/json-api/blob/main/docs/adapters.md#null-is-the-largest-value-on-every-page)
+asks of every adapter. A nullable column orders by a leading
+`CASE WHEN column IS NULL THEN 1 ELSE 0 END` term in the directive's direction, then the
+column; a column mapped `NOT NULL` orders by the column alone, so an index on it still
+serves the sort. The same terms order a related endpoint, an include's first-page window
+(pivot rows included) and the per-parent read that replaces the window when
+`window_functions` is off. A registered [arm](#custom-filters-and-sorts-the-arm-seam)
+and a self-applying sort write their own `ORDER BY`, so they place null as they choose.
+
 Anything computed or multi-column has no generic DQL translation. A directive whose
 sort is not a `SortByField` is delegated to a registered
 [`DoctrineSortArmInterface`](#custom-filters-and-sorts-the-arm-seam); if none supports
@@ -1268,7 +1279,7 @@ left-joins each to-one relation of its path, once per query however many sorts s
 and orders by the leaf column of the entity the last join reaches. Each join is kept to
 the rows the reached type's query extensions admit, so a relation that holds nothing and
 a row a scope hides both leave the join null, and the row sorts as a null column does:
-by the platform's own order on an offset page, and as the largest value on a cursor page.
+as the largest value.
 On a cursor page the level selects the joined column and the cursor reads its boundary
 value from the query rather than from the entity's relations, so the token and the
 `WHERE` agree on scoped rows. A path through a to-many is refused at warm-up.

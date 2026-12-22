@@ -69,7 +69,7 @@ final class DoctrineIdsFirstReadTest extends JsonApiFunctionalTestCase
     public function aSortedPageBreaksItsTiesById(): void
     {
         $articles = $this->selectsFrom($this->statementsOf('/articles?sort=-category&page[size]=2'), 'article');
-        self::assertMatchesRegularExpression('/ORDER BY a0_\.category DESC, a0_\.id ASC LIMIT 3$/', $articles[0]);
+        self::assertMatchesRegularExpression('/ORDER BY CASE WHEN a0_\.category IS NULL THEN 1 ELSE 0 END DESC, a0_\.category DESC, a0_\.id ASC LIMIT 3$/', $articles[0]);
 
         $articles = $this->selectsFrom($this->statementsOf('/articles?page[size]=2'), 'article');
         self::assertMatchesRegularExpression('/ORDER BY a0_\.id ASC LIMIT 3$/', $articles[0]);

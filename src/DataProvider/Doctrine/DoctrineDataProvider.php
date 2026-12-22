@@ -2281,7 +2281,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
         $countable = $criteria->wantsCount;
         $rowCap = $window->offset + $window->limit + ($countable ? 0 : 1);
-        $byParent = $this->pivotRowsByParent($this->windowRowsInOrder($builder, $order, $rowCap, $countable), $parentType, $parents);
+        $byParent = $this->pivotRowsByParent($this->windowRowsInOrder($builder, $order, $rowCap, $countable, nullsLargest: true), $parentType, $parents);
 
         // Only the page's members load. A member deleted before its load keeps its row,
         // so the page still counts it for hasMore.

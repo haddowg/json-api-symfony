@@ -356,9 +356,9 @@ final class WindowedRelationBatch
      * {@see BatchScope::RELATED_DISCRIMINATOR_ALIAS}, and each `$orderBy` result alias.
      * The window orders by those aliases, then the related id ascending.
      *
-     * The pivot batch reads through this. Its terms are bare columns, so NULLs fall where
-     * the engine puts them, as they do in the single-parent pivot query this replaces.
-     * `$nullsLargest` orders NULL as the largest value instead, as a keyset does.
+     * The pivot batch reads through this with `$nullsLargest`, so each term orders NULL as
+     * the largest value behind a `CASE WHEN ... IS NULL` term, as every page does. Without it
+     * NULLs fall where the engine puts them.
      * The inner query selects scalars only, so the rows are scalars; the caller loads the
      * related rows by id.
      *
@@ -723,8 +723,8 @@ final class WindowedRelationBatch
     }
 
     /**
-     * The window ORDER BY: the resolved sort columns (each a portable NULL=smallest
-     * `CASE WHEN c IS NULL` term then the column) over the projected sort scalars' SQL
+     * The window ORDER BY: the resolved sort columns (each a portable NULL=largest
+     * `CASE WHEN c IS NULL` term then the column, as every ordering path places null) over the projected sort scalars' SQL
      * aliases READ off the inner query's {@see ResultSetMapping}, plus a trailing related
      * id tiebreak so the partition scan is deterministic — the same tiebreak the witness
      * appends.
@@ -738,8 +738,8 @@ final class WindowedRelationBatch
             $column = 'w.' . $this->scalarAlias($innerRsm, DoctrineKeyset::windowAlias($i));
             $direction = $directive->descending ? 'DESC' : 'ASC';
 
-            // Portable NULL placement matching PHP `null <=> value` (null smallest on ASC):
-            // a leading CASE WHEN c IS NULL term in the same direction, then the column.
+            // Null is the largest value, as on every ordering path: a leading CASE WHEN c IS
+            // NULL term in the same direction, then the column.
             $terms[] = \sprintf('CASE WHEN %s IS NULL THEN 1 ELSE 0 END %s', $column, $direction);
             $terms[] = \sprintf('%s %s', $column, $direction);
         }
