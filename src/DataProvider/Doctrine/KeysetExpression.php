@@ -27,7 +27,6 @@ namespace haddowg\JsonApiBundle\DataProvider\Doctrine;
  * date class that type converts, and a naive `datetime`/`datetime_immutable` type
  * also moves it into PHP's default timezone, the zone Doctrine reads such a column
  * in. Any other type binds the token value with that type.
-
  *
  * @property-read string $dql the expression the level orders and compares by
  */
@@ -114,6 +113,11 @@ final class KeysetExpression
     public function __isset(string $name): bool
     {
         return $name === 'dql';
+    }
+
+    public function __set(string $name, mixed $value): never
+    {
+        throw new \LogicException(\sprintf('Cannot modify %s::$%s.', self::class, $name));
     }
 
     private function dql(): string

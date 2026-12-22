@@ -53,4 +53,13 @@ final class KeysetExpressionTest extends TestCase
         self::assertSame('team.name', $expression->dqlFor(3));
         self::assertFalse($expression->isRepeatable());
     }
+
+    #[Test]
+    public function itsDqlCannotBeReassigned(): void
+    {
+        $expression = new KeysetExpression('team.name');
+
+        $this->expectException(\LogicException::class);
+        $expression->dql = 'team.label'; // @phpstan-ignore assign.propertyReadOnly
+    }
 }
