@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\Tests\Functional\App\ThroughPivot;
 
 use haddowg\JsonApi\Pagination\CursorPaginator;
+use haddowg\JsonApi\Pagination\PagePaginator;
 use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\BelongsTo;
 use haddowg\JsonApi\Resource\Field\BelongsToMany;
@@ -69,6 +70,16 @@ final class TpTrackResource extends AbstractResource
                 )
                 ->defaultSort(new SortDirective(SortByField::make('added', 'addedAt')->through('pivot'), descending: true))
                 ->paginate(CursorPaginator::make()->withDefaultSize(1)),
+            // The same pivot rows on numbered pages of one.
+            BelongsToMany::make('pagedPlaylists', 'tpPlaylists')
+                ->through(TpEntryEntity::class)
+                ->fields(Integer::make('position'), DateTime::make('addedAt')->readOnly())
+                ->withSorts(
+                    SortByField::make('added', 'addedAt')->through('pivot'),
+                    SortByField::make('adder', 'name')->through('pivot.addedBy'),
+                    SortByField::make('curator', 'name')->through('curator'),
+                )
+                ->paginate(PagePaginator::make()->withDefaultPerPage(1)),
         ];
     }
 
