@@ -122,7 +122,7 @@ final class DoctrineKeyset
         foreach ($columns as $column) {
             $direction = $column->descending ? 'DESC' : 'ASC';
             $path = $this->expression($builder, $column);
-            if ($column->sort !== null && (!self::isPath($path) || $this->expressions[$column->column]->valueFromQuery)) {
+            if ($path === null || ($column->sort !== null && (!self::isPath($path) || $this->expressions[$column->column]->valueFromQuery))) {
                 [$value, $null] = $this->select($builder, $column);
                 $builder->addOrderBy($null, $direction);
                 $builder->addOrderBy($value, $direction);
@@ -273,8 +273,12 @@ final class DoctrineKeyset
         return $this->selects[$column->column] = [$value, $null];
     }
 
-    private static function isPath(string $dql): bool
+    private static function isPath(?string $dql): bool
     {
+        if ($dql === null) {
+            return false;
+        }
+
         return \preg_match(self::PATH, $dql) === 1;
     }
 
@@ -494,10 +498,10 @@ final class DoctrineKeyset
 
     /**
      * The DQL a level orders and compares by: the column's path, or for a custom sort
-     * level the expression its keyset arm supplies, asked for once per query.
+     * level the expression its keyset arm supplies, asked for once per query. Null for an
+     * expression built afresh for each place, which {@see use()} writes.
      */
-
-    private function expression(QueryBuilder $builder, KeysetColumn $column): string
+    private function expression(QueryBuilder $builder, KeysetColumn $column): ?string
     {
         if ($column->sort === null) {
             return $this->path($column->column);
@@ -507,7 +511,9 @@ final class DoctrineKeyset
             throw new UnsupportedSort($column->sort);
         }
 
-        return ($this->expressions[$column->column] ??= $this->sorts->keysetExpression($column->sort, $builder, $this->rootAlias))->dql;
+        $expression = $this->expressions[$column->column] ??= $this->sorts->keysetExpression($column->sort, $builder, $this->rootAlias);
+
+        return $expression->isRepeatable() ? null : $expression->dql;
     }
 
     /**
@@ -518,7 +524,7 @@ final class DoctrineKeyset
     {
         $dql = $this->expression($builder, $column);
 
-        return $column->sort !== null ? $this->expressions[$column->column]->dqlFor($this->uses++) : $dql;
+        return $column->sort !== null || $dql === null ? $this->expressions[$column->column]->dqlFor($this->uses++) : $dql;
     }
 
     private function path(string $column): string
