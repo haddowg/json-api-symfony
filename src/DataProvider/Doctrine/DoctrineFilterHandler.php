@@ -216,6 +216,8 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
      * @param (\Closure(class-string, list<string>): ?IdEncoderInterface)|null $encoderFor   the id encoder that decodes a wire id compared with the entity class's id, given the types the filter names
      * @param (\Closure(string): list<DoctrineExtensionInterface>)|null        $extensionsFor the query extensions that scope a type's rows, applied to every relation a path reaches through
      * @param (\Closure(string): ?class-string)|null                            $entityClassFor the entity class serving a type, whose query extensions scope the targets a WhereMorph of that type matches
+     * @param (\Closure(RelationInterface, string, list<string>): ?list<mixed>)|null $storedKeys the keys a morph relation stores for the decoded ids a WhereMorph selects of a type whose Id reads an alternate key, or null when it stores those ids
+     * @param (\Closure(RelationInterface, string, \Closure(): list<mixed>, ?\haddowg\JsonApi\Request\JsonApiRequestInterface): ?list<mixed>)|null $admitStored the stored keys among those given whose targets of a type with an alternate key its scope admits, or null when the type has none
      */
     public function __construct(
         iterable $arms = [],
@@ -223,6 +225,9 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
         private readonly ?\Closure $encoderFor = null,
         private readonly ?\Closure $extensionsFor = null,
         private readonly ?\Closure $entityClassFor = null,
+        private readonly ?\Closure $storedKeys = null,
+        private readonly ?\Closure $admitStored = null,
+        private readonly ?object $provider = null,
     ) {
         $this->arms = \is_array($arms) ? \array_values($arms) : \iterator_to_array($arms, false);
         $this->dates = new NaiveDateTimeStorage();
@@ -391,6 +396,13 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
         $target = $filter->resolvedTarget();
         $relation = $target?->relation;
         $forms = $selection->ids !== null && $target !== null ? $target->storedForms($selection->type, $selection->ids) : $selection->ids;
+        // A pair holding a primary key compares the keys of the rows the wire ids name.
+        $translated = $selection->ids !== null && $relation !== null && $this->storedKeys !== null
+            ? ($this->storedKeys)($relation, $selection->type, \array_values(\array_map(static fn(mixed $id): string => \is_scalar($id) || $id instanceof \Stringable ? (string) $id : '', $selection->ids)))
+            : null;
+        if ($translated !== null) {
+            $forms = $translated;
+        }
 
         if ($relation instanceof MorphTo && ($columns = $relation->identifierColumns()) !== null) {
             $stored = $columns->storedValues($selection->type);
@@ -448,10 +460,28 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
             return $predicateOn->andWhere('1 = 0');
         }
 
+        // A type another provider serves decides which of its rows exist, which no query
+        // here can apply, so its stored keys are admitted through that provider.
+        if ($paths->scopesMorphTargets($relation, $type, $this->provider)) {
+            $keys = \array_map(static fn(mixed $key): mixed => $key instanceof \Stringable ? (string) $key : $key, $forms ?? $this->storedMorphIds($predicateOn, $alias, $typeField, $storedTypes, $idField));
+
+            return $this->storedIdIn($query, $predicateOn, $alias, $idField, $this->comparableIds($query, $this->metadataOfAlias($predicateOn, $alias), $idField, StoredIdForms::forms(null, $paths->admitMorphTargets($relation, $type, \array_values($keys)))));
+        }
+
         $extensions = $this->extensionsFor !== null ? ($this->extensionsFor)($type) : [];
         $class = $this->entityClassFor !== null ? ($this->entityClassFor)($type) : null;
         if ($extensions === [] || $class === null) {
             return $predicateOn;
+        }
+
+        // A type whose Id reads an alternate key admits the stored keys by its own lookup,
+        // whichever key the pairs hold.
+        if ($this->admitStored !== null) {
+            $keys = fn(): array => \array_values(\array_map(static fn(mixed $key): mixed => $key instanceof \Stringable ? (string) $key : $key, $forms ?? $this->storedMorphIds($predicateOn, $alias, $typeField, $storedTypes, $idField)));
+            $admitted = ($this->admitStored)($relation, $type, $keys, $paths->request());
+            if ($admitted !== null) {
+                return $this->storedIdIn($query, $predicateOn, $alias, $idField, $this->comparableIds($query, $this->metadataOfAlias($predicateOn, $alias), $idField, StoredIdForms::forms(null, $admitted)));
+            }
         }
 
         $metadata = $query->getEntityManager()->getClassMetadata($class);
@@ -488,6 +518,19 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
         $keys = \array_map(static fn(mixed $key): mixed => $key instanceof \Stringable ? (string) $key : $key, $forms ?? $this->storedMorphIds($predicateOn, $alias, $typeField, $storedTypes, $idField));
         // An admitted uuid-like id is bound in both cases, since a text column may keep either.
         $admitted = $this->comparableIds($query, $owner, $idField, StoredIdForms::forms(null, $paths->admitMorphTargets($relation, $type, $keys)));
+
+        return $this->storedIdIn($query, $predicateOn, $alias, $idField, $admitted);
+    }
+
+    /**
+     * Keeps the rows `$alias` names whose stored id under `$idField` is one of
+     * `$admitted`, or none when there are none.
+     *
+     * @param list<mixed> $admitted
+     */
+    private function storedIdIn(QueryBuilder $query, QueryBuilder $predicateOn, string $alias, string $idField, array $admitted): QueryBuilder
+    {
+        $owner = $this->metadataOfAlias($predicateOn, $alias);
         if ($admitted === []) {
             return $predicateOn->andWhere('1 = 0');
         }

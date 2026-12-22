@@ -23,6 +23,7 @@ use haddowg\JsonApi\Resource\Field\RelationInterface;
 use haddowg\JsonApi\Resource\Sort\SortByField;
 use haddowg\JsonApi\Resource\Sort\SortDirective;
 use haddowg\JsonApi\Resource\Sort\SortMatcher;
+use haddowg\JsonApi\Schema\Relationship\IdentifiedMember;
 use haddowg\JsonApiBundle\DataProvider\CollectionCriteria;
 use haddowg\JsonApiBundle\DataProvider\CriteriaApplier;
 use haddowg\JsonApiBundle\DataProvider\RelatedBatch;
@@ -101,6 +102,11 @@ use haddowg\JsonApiBundle\Server\IdEncoderResolver;
  */
 final class WindowedRelationBatch
 {
+    /**
+     * The scalar a window selects a linkage's alternate key under.
+     */
+    private const string ALTERNATE_KEY_ALIAS = 'jsonapi_alternate_key';
+
     public function __construct(
         private readonly EntityManagerInterface $entityManager,
         private readonly IdEncoderResolver $idEncoders,
@@ -111,6 +117,7 @@ final class WindowedRelationBatch
         private readonly CursorTokenMinter $minter,
         private readonly DoctrineIdentifiers $ids,
         private readonly IdsFirstQuery $idsFirst,
+        private readonly ?DoctrineAlternateKeys $keys = null,
     ) {}
 
     /**
@@ -174,6 +181,12 @@ final class WindowedRelationBatch
         // filter executor. Apply ONLY the filters (a sort-stripped criteria), so the
         // inner query carries no ORDER BY to strip.
         $builder = $this->innerQuery($shape, $relatedClass, $parentMetadata, $parentIds, $sortDirectives, $criteria, $extensions);
+        // A linkage rendered by identifier reads the related alternate key in this query,
+        // so no row loads after it.
+        $alternate = $criteria->identifiersOnly ? $this->keys?->field($relatedType) : null;
+        if ($alternate !== null) {
+            $this->idsFirst->selectScalars($builder, [self::ALTERNATE_KEY_ALIAS => 'related.' . $alternate]);
+        }
         $query = $builder->getQuery();
         try {
             $innerSql = $query->getSQL();
@@ -224,7 +237,68 @@ final class WindowedRelationBatch
         /** @var list<array<int|string, mixed>> $rows */
         $rows = $this->runOrThrow($native);
 
-        return $this->partition($rows, $this->wireIdReader($foreignKey, $parentType, $parentMetadata), $window, $countable, $this->relatedLoader($relatedClass, $shape, $extensions), $relatedMetadata);
+        $wireIdOf = $this->wireIdReader($foreignKey, $parentType, $parentMetadata, $parents);
+        if ($alternate !== null) {
+            return $this->partitionIdentifiers($rows, $wireIdOf, $window, $countable, $relatedType, $relatedMetadata, $alternate);
+        }
+
+        return $this->partition($rows, $wireIdOf, $window, $countable, $this->relatedLoader($relatedClass, $shape, $extensions), $relatedMetadata);
+    }
+
+    /**
+     * {@see partition()} for a linkage rendered by identifier: each page's members are
+     * {@see IdentifiedMember} values carrying the alternate key each row selected, and no
+     * row loads. A member a join repeats is kept once, first where it falls.
+     *
+     * @param list<array<int|string, mixed>> $rows
+     * @param \Closure(mixed): ?string       $wireIdOf
+     * @param ClassMetadata<object>          $relatedMetadata
+     */
+    private function partitionIdentifiers(
+        array $rows,
+        \Closure $wireIdOf,
+        \haddowg\JsonApi\Pagination\OffsetWindow $window,
+        bool $countable,
+        string $relatedType,
+        ClassMetadata $relatedMetadata,
+        string $alternate,
+    ): RelatedBatch {
+        $byRn = [];
+        $hasMore = [];
+        $totals = [];
+        foreach ($rows as $row) {
+            $wireId = $wireIdOf($row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null);
+            $rn = $row['rn'] ?? null;
+            if ($wireId === null || !\is_numeric($rn)) {
+                continue;
+            }
+
+            $byRn[$wireId] ??= [];
+            $total = $row['total'] ?? null;
+            $totals[$wireId] = \is_numeric($total) ? (int) $total : 0;
+            if ((int) $rn > $window->offset + $window->limit) {
+                $hasMore[$wireId] = true;
+            } elseif ((int) $rn > $window->offset) {
+                $member = $this->keys?->wireIdOfValue($relatedType, $relatedMetadata, $alternate, $row[self::ALTERNATE_KEY_ALIAS] ?? null);
+                if ($member !== null) {
+                    $byRn[$wireId][(int) $rn] = $member;
+                }
+            }
+        }
+
+        $results = [];
+        foreach ($byRn as $wireId => $page) {
+            \ksort($page);
+            $items = [];
+            foreach (\array_unique($page) as $member) {
+                $items[] = new IdentifiedMember($relatedType, $member);
+            }
+            $results[$wireId] = $countable
+                ? new CollectionResult($items, total: $totals[$wireId] ?? 0, windowed: true)
+                : new CollectionResult($items, total: null, windowed: true, hasMore: isset($hasMore[$wireId]));
+        }
+
+        return new RelatedBatch($results);
     }
 
     /**
@@ -339,7 +413,7 @@ final class WindowedRelationBatch
         /** @var list<array<int|string, mixed>> $rows */
         $rows = $this->runOrThrow($native);
 
-        return $this->partitionCursor($rows, $this->wireIdReader($foreignKey, $parentType, $parentMetadata), $window, $this->relatedLoader($relatedClass, $shape, $extensions), $relatedMetadata, $columns, $keyset);
+        return $this->partitionCursor($rows, $this->wireIdReader($foreignKey, $parentType, $parentMetadata, $parents), $window, $this->relatedLoader($relatedClass, $shape, $extensions), $relatedMetadata, $columns, $keyset);
     }
 
     /**
@@ -583,10 +657,11 @@ final class WindowedRelationBatch
      * key's parents, or the parent entity's id and its type's encoder.
      *
      * @param ClassMetadata<object>|null $parentMetadata
+     * @param array<mixed>               $parents
      *
      * @return \Closure(mixed): ?string
      */
-    private function wireIdReader(?ForeignKeyScope $foreignKey, string $parentType, ?ClassMetadata $parentMetadata): \Closure
+    private function wireIdReader(?ForeignKeyScope $foreignKey, string $parentType, ?ClassMetadata $parentMetadata, array $parents): \Closure
     {
         if ($foreignKey !== null) {
             return $foreignKey->wireIdOf(...);
@@ -594,7 +669,10 @@ final class WindowedRelationBatch
 
         \assert($parentMetadata !== null);
 
-        return fn(mixed $raw): ?string => $this->wireId($raw, $parentType, $parentMetadata);
+        // The parents' wire ids are read for all of them at once.
+        return $this->keys !== null
+            ? $this->keys->reader($parentType, $parentMetadata, \array_filter($parents, \is_object(...)) === [] ? [] : $this->parentStorageIds(\array_values(\array_filter($parents, \is_object(...))), $parentMetadata))
+            : fn(mixed $raw): ?string => $this->wireId($raw, $parentType, $parentMetadata);
     }
 
     /**

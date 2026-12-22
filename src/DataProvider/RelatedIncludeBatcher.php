@@ -532,7 +532,8 @@ final class RelatedIncludeBatcher
         if ($firstPage && $relation->isToMany() && !RelatedReadRouter::identifiesMembers($relation)) {
             $loadComputed = $this->router->isComputed($relation)
                 && ($this->router->readsComputedTargets($server, $relation, $included || $descends) || $this->readsThroughProvider($server, $relation));
-            $targets = $this->loadFirstPages($server, $type, $entities, $relation, $request, $root, $linkages, $loadComputed);
+            $identifiersOnly = !$included && !$descends && $this->rendersIdentifiersOnly($server, $relation);
+            $targets = $this->loadFirstPages($server, $type, $entities, $relation, $request, $root, $linkages, $loadComputed, $identifiersOnly);
             if ($targets !== null) {
                 return $targets;
             }
@@ -542,12 +543,14 @@ final class RelatedIncludeBatcher
         // otherwise only the guarded types load, so their pairs are checked.
         if ($relation instanceof MorphTo && $relation->storesIdentifiers()) {
             if ($included || $descends) {
-                return $this->loadIdentified($server, $entities, $relation, $request);
+                return $this->loadIdentified($server, $type, $entities, $relation, $request);
             }
 
+            // A pair holding a primary key is translated to its wire id even when its type
+            // isn't loaded.
             $guarded = $this->guard->guardedTypes($relation, $this->serverName($request));
-            if ($guarded !== []) {
-                $this->loadIdentified($server, $entities, $relation, $request, $guarded);
+            if ($guarded !== [] || $this->router->translatesStoredKeys($relation)) {
+                $this->loadIdentified($server, $type, $entities, $relation, $request, $this->translatedRendersMeta($server, $relation) ? null : $guarded);
             }
 
             return [];
@@ -562,7 +565,7 @@ final class RelatedIncludeBatcher
         // Its linkage renders from the stored pairs. A read of the members loads them all;
         // otherwise each guarded type is narrowed to the ids its provider admits.
         if (RelatedReadRouter::identifiesMembers($relation)) {
-            return $this->loadIdentifiedMembers($server, $type, $entities, $relation, $request, $included || $descends, $linkages, $firstPage, $root);
+            return $this->loadIdentifiedMembers($server, $type, $entities, $relation, $request, $included || $descends || $this->translatedRendersMeta($server, $relation), $linkages, $firstPage, $root);
         }
 
         // An extractUsing() relation's closure picks its candidates. Into a scoped type the
@@ -604,6 +607,12 @@ final class RelatedIncludeBatcher
 
         // Core renders no data for a related type the server cannot serialize.
         if (!$server->hasSerializerFor($relatedType)) {
+            return [];
+        }
+
+        // A to-one rendered for its linkage alone renders from a projection of the related
+        // id column when its provider offers one, so no target loads.
+        if (!$included && !$descends && $this->projectsToOne($server, $type, $entities, $relation, $relatedType, $request)) {
             return [];
         }
 
@@ -678,6 +687,117 @@ final class RelatedIncludeBatcher
     }
 
     /**
+     * Supplies a to-one's linkage over `$entities` from its provider's projection of the
+     * related id column ({@see ProjectsLinkageInterface}), and says whether it did. It
+     * doesn't when the relation reads through a foreign key, resolves identifier meta, or
+     * reaches a type whose rows are gated one by one or whose serializer renders meta of
+     * its own, since each of those needs the targets.
+     *
+     * @param list<object> $entities
+     */
+    private function projectsToOne(Server $server, string $type, array $entities, RelationInterface $relation, string $relatedType, JsonApiRequestInterface $request): bool
+    {
+        if ($relation->isToMany() || $entities === [] || !$this->providers->supportsType($relatedType)) {
+            return false;
+        }
+
+        $provider = $this->providers->forType($relatedType);
+        if (!$provider instanceof ProjectsLinkageInterface || $this->router->readsByForeignKey($relation) || $this->router->isComputed($relation)) {
+            return false;
+        }
+        if (($relation instanceof \haddowg\JsonApi\Resource\Field\AbstractRelationValue && $relation->resolvesIdentifierMeta())
+            || $this->guard->gatesRows($relation, $relatedType, $this->serverName($request))
+            || !self::rendersNoMeta($server->serializerFor($relatedType))) {
+            return false;
+        }
+
+        $projected = $provider->projectToOneLinkage($type, $entities, $relation, $relatedType, $request);
+        if ($projected === null) {
+            return false;
+        }
+
+        foreach ($entities as $entity) {
+            $wireId = $projected[\spl_object_id($entity)] ?? null;
+            $this->toOne[\spl_object_id($entity)][$relation->name()] = $wireId === null
+                ? ToOneRelationshipLinkage::none()
+                : ToOneRelationshipLinkage::identified(new IdentifiedMember($relatedType, $wireId));
+        }
+
+        return true;
+    }
+
+    /**
+     * Whether a monomorphic to-many's linkage renders the same from its members'
+     * identifiers alone: it resolves no identifier meta, reads no pivot row, computes no
+     * value, and its related serializer renders no meta of its own.
+     */
+    private function rendersIdentifiersOnly(Server $server, RelationInterface $relation): bool
+    {
+        $relatedTypes = $relation->relatedTypes();
+        if (!$relation->isToMany() || \count($relatedTypes) !== 1 || !$server->hasSerializerFor($relatedTypes[0])) {
+            return false;
+        }
+
+        // Only a type whose provider keeps its rows under another key gains from it.
+        if ($this->providers->storedKeyTranslatorFor($relatedTypes[0]) === null) {
+            return false;
+        }
+
+        return !($relation instanceof \haddowg\JsonApi\Resource\Field\AbstractRelationValue && $relation->resolvesIdentifierMeta())
+            && (!$this->router->isPivot($relation) || self::rendersPivotFromRow($relation))
+            && !$this->router->isComputed($relation)
+            && self::rendersNoMeta($server->serializerFor($relatedTypes[0]));
+    }
+
+    /**
+     * Whether a pivot relation's `meta.pivot` renders the same from a member's stored pivot
+     * values alone: no field reads through a hook, whose closure gets the member, none is
+     * shown or hidden by a predicate, which may read the member, and no additional
+     * properties ride the row.
+     */
+    private static function rendersPivotFromRow(RelationInterface $relation): bool
+    {
+        if (!$relation instanceof \haddowg\JsonApi\Resource\Field\BelongsToMany || $relation->pivotAdditionalProperties() !== null || PivotFields::readsThroughHook($relation)) {
+            return false;
+        }
+
+        foreach ($relation->pivotFields() as $field) {
+            if ($field instanceof \haddowg\JsonApi\Resource\Field\AbstractFieldValue && $field->hasConditionalReadVisibility()) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Whether a type whose stored pairs `$relation` translates renders meta of its own,
+     * which a translated pair can't carry without its row, so the rows load.
+     */
+    private function translatedRendersMeta(Server $server, RelationInterface $relation): bool
+    {
+        foreach ($relation->relatedTypes() as $relatedType) {
+            if ($server->hasSerializerFor($relatedType)
+                && !self::rendersNoMeta($server->serializerFor($relatedType))
+                && $this->router->storedWireIds($relation, $relatedType, []) !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether `$serializer` renders no meta of its own for a resource, so its linkage
+     * renders the same without the object.
+     */
+    private static function rendersNoMeta(SerializerInterface $serializer): bool
+    {
+        return $serializer instanceof AbstractResource
+            && (new \ReflectionMethod($serializer, 'getMeta'))->getDeclaringClass()->getName() === AbstractResource::class;
+    }
+
+    /**
      * Cuts a to-many `$relation` to its first page for each of `$entities` and supplies
      * each page's members and pagination, returning the loaded targets, or `null` when the
      * relation has no page to cut ({@see RelationshipWindowBatcher::firstPages()}).
@@ -687,14 +807,14 @@ final class RelatedIncludeBatcher
      *
      * @return list<object>|null
      */
-    private function loadFirstPages(Server $server, string $type, array $entities, RelationInterface $relation, JsonApiRequestInterface $request, bool $root, array &$linkages, bool $loadComputed = false): ?array
+    private function loadFirstPages(Server $server, string $type, array $entities, RelationInterface $relation, JsonApiRequestInterface $request, bool $root, array &$linkages, bool $loadComputed = false, bool $identifiersOnly = false): ?array
     {
         $relatedTypes = $relation->relatedTypes();
         if ($relatedTypes === [] || (\count($relatedTypes) === 1 && !$server->hasSerializerFor($relatedTypes[0]))) {
             return null;
         }
 
-        $pages = $this->windows->firstPages($server, $type, $entities, $relation, $request, root: $root, loadComputed: $loadComputed);
+        $pages = $this->windows->firstPages($server, $type, $entities, $relation, $request, root: $root, loadComputed: $loadComputed, identifiersOnly: $identifiersOnly);
         if ($pages === null) {
             return null;
         }
@@ -706,7 +826,10 @@ final class RelatedIncludeBatcher
                 $this->pages[$objectId][$relation->name()] = $page['page'];
             }
             foreach ($page['items'] as $item) {
-                $targets[] = $item;
+                // A member returned by identifier is no row the walk can render or descend into.
+                if (!$item instanceof IdentifiedMember) {
+                    $targets[] = $item;
+                }
             }
         }
 
@@ -969,16 +1092,19 @@ final class RelatedIncludeBatcher
      *
      * @return list<object>
      */
-    private function loadIdentified(Server $server, array $entities, MorphTo $relation, JsonApiRequestInterface $request, ?array $types = null): array
+    private function loadIdentified(Server $server, string $type, array $entities, MorphTo $relation, JsonApiRequestInterface $request, ?array $types = null): array
     {
         $targets = [];
         $unloaded = [];
-        foreach ($this->router->identifiedTargets($server, $relation, $entities, $request, $types) as $index => $identified) {
+        foreach ($this->router->identifiedTargets($server, $type, $relation, $entities, $request, $types) as $index => $identified) {
             if ($identified === null) {
                 continue;
             }
 
             if (!$identified['loaded']) {
+                if ($identified['id'] !== null) {
+                    $this->toOne[\spl_object_id($entities[$index])][$relation->name()] = ToOneRelationshipLinkage::identified(new IdentifiedMember($identified['type'], $identified['id']));
+                }
                 if ($types === null) {
                     $target = $relation->readValue($entities[$index], $request);
                     if (\is_object($target)) {
@@ -991,9 +1117,12 @@ final class RelatedIncludeBatcher
             }
 
             $target = $identified['target'];
-            $this->toOne[\spl_object_id($entities[$index])][$relation->name()] = $target !== null
-                ? ToOneRelationshipLinkage::to($target)
-                : ToOneRelationshipLinkage::none();
+            $this->toOne[\spl_object_id($entities[$index])][$relation->name()] = match (true) {
+                $target === null => ToOneRelationshipLinkage::none(),
+                // A translated pair renders its wire id rather than the stored key.
+                $identified['id'] !== null => ToOneRelationshipLinkage::identified(new IdentifiedMember($identified['type'], $identified['id'], $target)),
+                default => ToOneRelationshipLinkage::to($target),
+            };
             if ($target !== null) {
                 $targets[] = $target;
                 $this->typeOf[\spl_object_id($target)] = $identified['type'];
@@ -1026,7 +1155,7 @@ final class RelatedIncludeBatcher
         // A closure relation's linkage renders from the closure unless a type is guarded or
         // it is cut to a page; a declared one is read for the whole page, so no parent
         // loads its rows alone.
-        if ($paginator === null && !$load && $relation->linkRowFields() === null && $this->guard->guardedMemberTypes($relation) === []) {
+        if ($paginator === null && !$load && $relation->linkRowFields() === null && $this->guard->guardedMemberTypes($relation) === [] && !$this->router->translatesStoredKeys($relation)) {
             return [];
         }
 

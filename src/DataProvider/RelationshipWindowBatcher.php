@@ -93,6 +93,13 @@ final class RelationshipWindowBatcher
      */
     private array $shared = [];
 
+    /**
+     * Whether each shared read returned its members by identifier, keyed as {@see $shared}.
+     *
+     * @var array<string, bool>
+     */
+    private array $sharedByIdentifier = [];
+
     public function __construct(
         private readonly DataProviderRegistry $providers,
         private readonly TypeMetadataResolver $types,
@@ -351,6 +358,7 @@ final class RelationshipWindowBatcher
         ?RelatedQuery $relatedQuery = null,
         bool $root = false,
         bool $loadComputed = false,
+        bool $identifiersOnly = false,
     ): ?array {
         if (!$relation->isToMany() || RelatedReadRouter::identifiesMembers($relation)) {
             return null;
@@ -402,6 +410,9 @@ final class RelationshipWindowBatcher
             resources: $server,
             parentType: $type,
         );
+        if ($identifiersOnly) {
+            $criteria = $criteria->withIdentifiersOnly(true);
+        }
 
         // A mistyped relatedQuery filter value is the endpoint's same 400. Raw client
         // input only; a no-op without the validator.
@@ -412,13 +423,15 @@ final class RelationshipWindowBatcher
             && !$this->relationCriteria->hasFilterDefaults($relatedResource, $relation)
             ? $this->shareKey($type, $relatedType, $parents, $relation, $criteria)
             : null;
-        $results = $shareKey !== null && isset($this->shared[$shareKey])
+        // A read by identifier serves only another one, while a read of rows serves both.
+        $results = $shareKey !== null && isset($this->shared[$shareKey]) && (!$this->sharedByIdentifier[$shareKey] || $criteria->identifiersOnly)
             ? $this->shared[$shareKey]
             : ($polymorphic
                 ? $this->polymorphicResults($server, $parents, $relation, $criteria, $pageRequest, $loadComputed)
                 : $this->batchedResults($server, $type, $parents, $relation, $relatedType, $criteria, $pageRequest, $loadComputed));
-        if ($shareKey !== null) {
+        if ($shareKey !== null && (!isset($this->shared[$shareKey]) || $this->sharedByIdentifier[$shareKey])) {
             $this->shared[$shareKey] = $results;
+            $this->sharedByIdentifier[$shareKey] = $criteria->identifiersOnly;
         }
 
         // A page the client asked to count links to pages that count too; one the
@@ -443,8 +456,8 @@ final class RelationshipWindowBatcher
                     $result,
                     $wantsCount,
                     $queryString,
-                    $items === [] || $relatedSerializer === null ? null : $relatedSerializer->getId($items[0]),
-                    $items === [] || $relatedSerializer === null ? null : $relatedSerializer->getId($items[\array_key_last($items)]),
+                    $items === [] || $relatedSerializer === null ? null : self::idOf($relatedSerializer, $items[0]),
+                    $items === [] || $relatedSerializer === null ? null : self::idOf($relatedSerializer, $items[\array_key_last($items)]),
                 );
             }
 
@@ -455,11 +468,21 @@ final class RelationshipWindowBatcher
     }
 
     /**
+     * The wire id of a page's `$item`: a member the provider returned by identifier, or a
+     * row through its serializer.
+     */
+    private static function idOf(\haddowg\JsonApi\Serializer\SerializerInterface $serializer, object $item): string
+    {
+        return $item instanceof \haddowg\JsonApi\Schema\Relationship\IdentifiedMember ? (string) $item->id : $serializer->getId($item);
+    }
+
+    /**
      * Forgets the first pages read so far, so a later read loads afresh.
      */
     public function forget(): void
     {
         $this->shared = [];
+        $this->sharedByIdentifier = [];
     }
 
     /**

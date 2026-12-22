@@ -6,6 +6,7 @@ namespace haddowg\JsonApiBundle\DataProvider;
 
 use haddowg\JsonApi\Resource\Field\MorphTo;
 use haddowg\JsonApi\Resource\Field\MorphToMany;
+use haddowg\JsonApi\Resource\Field\RelationInterface;
 use haddowg\JsonApiBundle\Security\ResourceSecurityRegistry;
 
 /**
@@ -67,6 +68,16 @@ final class IdentifiedTargetGuard
         }
 
         return $guarded;
+    }
+
+    /**
+     * Whether a target of `$type` must be loaded to be checked before `$relation`'s linkage
+     * renders it on `$server`, whatever its provider's scope: the relation declares its
+     * own read permission, or the type declares a read gate.
+     */
+    public function gatesRows(RelationInterface $relation, string $type, string $server): bool
+    {
+        return \is_string($relation->securityRead()) || $this->readGated($type, $server);
     }
 
     private function guards(MorphTo $relation, string $type, string $server): bool

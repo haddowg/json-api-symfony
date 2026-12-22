@@ -122,9 +122,9 @@ final class ScopedLinkageGuard
         $current = [];
         // An identified relation's current members are its stored pairs.
         if (RelatedReadRouter::identifiesMembers($relation)) {
-            foreach ($relation->storedIdentifierList($parent, $request) as [$type, $key]) {
+            foreach (RelatedReadRouter::wirePairs($this->providers, $server, $parentType, $relation, $relation->storedIdentifierList($parent, $request)) as [$type, $id]) {
                 if ($server->hasSerializerFor($type)) {
-                    $current[] = [$type, RelatedReadRouter::wireId($server->serializerFor($type), $key)];
+                    $current[] = [$type, $id];
                 }
             }
         } elseif (($pivotIds = CurrentMembers::throughPivot($this->providers, $parentType, $parent, $relation)) !== null) {

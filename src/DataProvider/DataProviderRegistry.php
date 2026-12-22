@@ -55,6 +55,25 @@ final class DataProviderRegistry
     }
 
     /**
+     * The provider that translates `$type`'s stored keys to wire ids, or `null` when its
+     * stored pairs hold wire ids: the first registered provider, in priority order, that
+     * supports the type, implements {@see TranslatesStoredKeysInterface} and translates it,
+     * as the Doctrine provider does for an entity-mapped type behind an application provider
+     * wrapping it. Translation only maps keys: which members exist, render, load or are
+     * written is still the type's registered provider's decision.
+     */
+    public function storedKeyTranslatorFor(string $type): ?TranslatesStoredKeysInterface
+    {
+        foreach ($this->providers as $provider) {
+            if ($provider instanceof TranslatesStoredKeysInterface && $provider->supports($type) && $provider->translatesStoredKeys($type)) {
+                return $provider;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Whether any registered provider {@see DataProviderInterface::supports()} the
      * type — so a caller can resolve a provider without risking the wiring-error
      * {@see \LogicException} of {@see forType()}. Used by the include-preloader path,

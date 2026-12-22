@@ -11,6 +11,7 @@ use haddowg\JsonApi\Resource\Field\BelongsToMany;
 use haddowg\JsonApi\Resource\Field\DefaultSortedRelationInterface;
 use haddowg\JsonApi\Resource\Field\ForeignKey;
 use haddowg\JsonApi\Resource\Field\HasMany;
+use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\MorphTo;
 use haddowg\JsonApi\Resource\Field\MorphToMany;
 use haddowg\JsonApi\Resource\Field\PivotRelationInterface;
@@ -52,6 +53,7 @@ use haddowg\JsonApiBundle\Server\IdEncoderResolver;
 use haddowg\JsonApiBundle\Server\RouteDescriptorRegistry;
 use haddowg\JsonApiBundle\Server\ServerProvider;
 use haddowg\JsonApiBundle\Server\TypeMetadataResolver;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpKernel\CacheWarmer\CacheWarmerInterface;
 
 /**
@@ -121,6 +123,7 @@ final class DoctrineServableWarmer implements CacheWarmerInterface
         private readonly ?IdEncoderResolver $idEncoders = null,
         private readonly ?DataProviderRegistry $providers = null,
         private readonly ?ActionRegistry $actions = null,
+        private readonly ?LoggerInterface $logger = null,
     ) {}
 
     /**
@@ -170,6 +173,7 @@ final class DoctrineServableWarmer implements CacheWarmerInterface
                     $this->guardTargetEncoders($serverName, $type, $resource, $metadata);
                     $this->guardMorphFilters($serverName, $type, $resource, $metadata);
                     $this->guardThroughPaths($serverName, $type, $resource, $metadata);
+                    $this->warnAboutIds($serverName, $type, $resource, $metadata);
                 }
 
                 $this->guardPivots($serverName, $type, $metadata);
@@ -178,6 +182,41 @@ final class DoctrineServableWarmer implements CacheWarmerInterface
 
         // No preloadable class files: a pure build-time guard.
         return [];
+    }
+
+    /**
+     * Logs a warning for an alternate key with no unique mapping, a computed id with no
+     * encoder, and a relation storing alternate keys of types that have none.
+     *
+     * @param ClassMetadata<object> $metadata
+     */
+    private function warnAboutIds(string $serverName, string $type, AbstractResource $resource, ClassMetadata $metadata): void
+    {
+        if ($this->logger === null) {
+            return;
+        }
+
+        $id = null;
+        foreach ($resource->allFields() as $field) {
+            if ($field instanceof Id) {
+                $id = $field;
+
+                break;
+            }
+        }
+
+        $hasAlternateKey = function (string $related) use ($serverName): ?bool {
+            $class = $this->entityClassByType[$related] ?? null;
+            if ($class === null) {
+                return null;
+            }
+
+            return DoctrineAlternateKeys::alternateField($this->entityManager->getClassMetadata($class), $this->idEncoders?->idFieldOf($related, $serverName)) !== null;
+        };
+
+        foreach (DoctrineAlternateKeyWarnings::of($type, $id, $metadata, $resource->allFields(), $hasAlternateKey) as $warning) {
+            $this->logger->warning($warning, ['type' => $type, 'server' => $serverName]);
+        }
     }
 
     /**

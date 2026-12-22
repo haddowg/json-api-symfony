@@ -70,6 +70,7 @@ final readonly class CollectionCriteria
      * @param bool                      $wantsCount  whether the provider should run the `COUNT` for this windowed fetch (author/client opt-in; default false = count-free)
      * @param ?JsonApiRequestInterface  $request     the request the fetch answers, passed to the sort and filter matchers so a family can resolve a key
      * @param ?FilterPaths              $paths       resolves each matched filter's traversal path against the type the filters run against
+     * @param bool                      $identifiersOnly whether the caller renders only the members' identifiers, so a provider may return {@see \haddowg\JsonApi\Schema\Relationship\IdentifiedMember} values instead of loading rows
      */
     public function __construct(
         public QueryParameters $queryParameters,
@@ -81,5 +82,14 @@ final readonly class CollectionCriteria
         public bool $wantsCount = false,
         public ?JsonApiRequestInterface $request = null,
         public ?FilterPaths $paths = null,
+        public bool $identifiersOnly = false,
     ) {}
+
+    /**
+     * This criteria, saying whether the caller renders only the members' identifiers.
+     */
+    public function withIdentifiersOnly(bool $identifiersOnly): self
+    {
+        return new self($this->queryParameters, $this->filters, $this->sorts, $this->window, $this->defaultSort, $this->aliasOf, $this->wantsCount, $this->request, $this->paths, $identifiersOnly);
+    }
 }

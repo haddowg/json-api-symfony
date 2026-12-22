@@ -879,6 +879,8 @@ holding the real storage key (an integer PK, a binary UUID, …). `Id::matchAs($
 decode happens entirely in the reference Doctrine layer (the in-memory provider has
 no encoder); the full storage-vs-wire boundary lives in
 [doctrine § Encoded resource ids](doctrine.md#encoded-resource-ids-storage-key--wire-id).
+When the id lives in a unique column other than the primary key, point the `Id` at it,
+`Id::make('identifier')`: see [doctrine § The id is an alternate key](doctrine.md#the-id-is-an-alternate-key).
 
 ## Compile-time guards
 

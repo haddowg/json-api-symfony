@@ -173,6 +173,24 @@ final class IdEncoderResolver
     }
 
     /**
+     * The {@see Id} field of `$type`'s resource on `$server`, or on the server the current
+     * operation bound, or `null` when the type has no resource or no id field. A data
+     * layer reads the column it looks a wire id up by from it.
+     */
+    public function idFieldOf(string $type, ?string $server = null): ?Id
+    {
+        return $this->idFieldFor($type, $server ?? $this->boundServer);
+    }
+
+    /**
+     * The server the current operation bound, which answers every lookup naming none.
+     */
+    public function boundServer(): string
+    {
+        return $this->boundServer;
+    }
+
+    /**
      * The {@see Id} field of `$type`'s resource, or `null` when the type has no
      * resource or no id field.
      */

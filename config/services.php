@@ -606,6 +606,7 @@ return static function (ContainerConfigurator $container): void {
                 '$idEncoders' => \Symfony\Component\DependencyInjection\Loader\Configurator\service(IdEncoderResolver::class),
                 '$providers' => \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataProvider\DataProviderRegistry::class),
                 '$actions' => \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\Action\ActionRegistry::class)->nullOnInvalid(),
+                '$logger' => \Symfony\Component\DependencyInjection\Loader\Configurator\service('logger')->nullOnInvalid(),
             ])
             ->tag('kernel.cache_warmer');
     }
