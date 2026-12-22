@@ -31,6 +31,17 @@ final readonly class QueryTeamSort implements OrdersQueryBuilder
             return new KeysetExpression(\sprintf('CASE WHEN COALESCE(%1$s.bonus, %1$s.base) >= :%2$s_floor THEN 1 ELSE 0 END', $alias, $name), Types::INTEGER);
         }
 
+        if ($this->key === 'scopedTop') {
+            return KeysetExpression::repeatable(
+                static function (string $suffix) use ($query, $name, $alias): string {
+                    $query->setParameter($name . '_m' . $suffix . '_min', 0);
+
+                    return \sprintf('(SELECT MAX(%1$s.score) FROM %2$s %1$s WHERE %1$s.team = %3$s AND %1$s.score >= :%1$s_min)', $name . '_m' . $suffix, MemberEntity::class, $alias);
+                },
+                Types::INTEGER,
+            );
+        }
+
         return match ($this->key) {
             'topScore' => KeysetExpression::repeatable(
                 static fn(string $suffix): string => \sprintf('(SELECT MAX(%1$s.score) FROM %2$s %1$s WHERE %1$s.team = %3$s)', $name . '_m' . $suffix, MemberEntity::class, $alias),

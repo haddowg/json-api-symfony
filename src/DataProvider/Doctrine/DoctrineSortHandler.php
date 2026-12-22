@@ -157,7 +157,7 @@ final class DoctrineSortHandler implements SortHandlerInterface, AliasAwareSortH
     private function orderByExpression(OrdersQueryBuilder $sort, QueryBuilder $query, string $alias, string $direction): void
     {
         $expression = $this->queryExpression($sort, $query, $alias, $index);
-        if (self::isPath($expression->dql)) {
+        if (!$expression->isRepeatable() && self::isPath($expression->dql)) {
             $query->addOrderBy(\sprintf('CASE WHEN %s IS NULL THEN 1 ELSE 0 END', $expression->dql), $direction);
             $query->addOrderBy($expression->dql, $direction);
 

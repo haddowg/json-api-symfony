@@ -82,6 +82,18 @@ final class DoctrineQueryOrderedSortTest extends KeysetDqlConformanceTestCase
     }
 
     #[Test]
+    public function aRepeatableBindingItsOwnParametersPagesByOffset(): void
+    {
+        self::assertCount(2, self::idsOf($this->decode($this->ok('/divisions/1/pointedTeams?sort=-scopedTop&page[number]=1&page[size]=2'))['data'] ?? null));
+    }
+
+    #[Test]
+    public function aRepeatableBindingItsOwnParametersPagesByCursor(): void
+    {
+        self::assertCount(2, self::idsOf($this->decode($this->ok('/teams?sort=-scopedTop&page[size]=2'))['data'] ?? null));
+    }
+
+    #[Test]
     #[Group('spec:fetching-pagination')]
     public function anOffsetPageCountsPastAnExpressionsParameter(): void
     {

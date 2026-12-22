@@ -1819,8 +1819,10 @@ the expression in several places of one query: the selected value, its null flag
 cursor page's `WHERE`. DQL refuses an identification variable declared twice, so an expression
 that declares one, such as a subquery's `FROM`, is built with
 `KeysetExpression::repeatable()` and adds the suffix it receives to each variable. A
-parameter is bound once and can be referenced from every place. A count drops the order,
-and with it any parameter only the order read.
+parameter is bound once and can be referenced from every place. The closure runs only for
+the places a query writes, so it may also bind parameters named with its suffix, as a
+reusable scope that builds its own subquery does. A count drops the order, and with it any
+parameter only the order read.
 
 It is Doctrine-only. On a type the in-memory provider serves, a request ordering by it is
 a `500` `UnsupportedSort` from core, and `cache:warmup` logs a warning naming the sort and

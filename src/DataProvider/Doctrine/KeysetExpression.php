@@ -27,9 +27,18 @@ namespace haddowg\JsonApiBundle\DataProvider\Doctrine;
  * date class that type converts, and a naive `datetime`/`datetime_immutable` type
  * also moves it into PHP's default timezone, the zone Doctrine reads such a column
  * in. Any other type binds the token value with that type.
+
+ *
+ * @property-read string $dql the expression the level orders and compares by
  */
-final readonly class KeysetExpression
+final class KeysetExpression
 {
+    /**
+     * Null until first read for a {@see repeatable()} expression, so a query that writes
+     * it only through {@see dqlFor()} never runs the unsuffixed build or binds what it binds.
+     */
+    private ?string $built;
+
     /**
      * @param string  $dql            the expression the level orders and compares by
      * @param ?string $type           the DBAL type name the boundary value binds with, `null` to let Doctrine infer it
@@ -37,23 +46,28 @@ final readonly class KeysetExpression
      * @param ?\Closure(string): string $rebuild builds the expression again with its identification variables suffixed, see {@see repeatable()}
      */
     public function __construct(
-        public string $dql,
-        public ?string $type = null,
-        public bool $valueFromQuery = false,
-        private ?\Closure $rebuild = null,
-    ) {}
+        string $dql,
+        public readonly ?string $type = null,
+        public readonly bool $valueFromQuery = false,
+        private readonly ?\Closure $rebuild = null,
+    ) {
+        $this->built = $dql;
+    }
 
     /**
      * An expression that declares its own identification variables, such as a subquery's
      * `FROM Member m`. DQL refuses a variable declared twice in one query, and the keyset
      * writes the expression in several places, so `$dql` builds it for each with a suffix
-     * to add to every variable it declares.
+     * to add to every variable it declares. A query only runs it for the places it writes.
      *
      * @param \Closure(string $suffix): string $dql
      */
     public static function repeatable(\Closure $dql, ?string $type = null, bool $valueFromQuery = false): self
     {
-        return new self($dql(''), $type, $valueFromQuery, $dql);
+        $expression = new self('', $type, $valueFromQuery, $dql);
+        $expression->built = null;
+
+        return $expression;
     }
 
     /**
@@ -64,7 +78,20 @@ final readonly class KeysetExpression
      */
     public function readFromQuery(): self
     {
-        return new self($this->dql, $this->type, true, $this->rebuild);
+        $expression = new self('', $this->type, true, $this->rebuild);
+        $expression->built = $this->built;
+
+        return $expression;
+    }
+
+    /**
+     * Whether the expression is built afresh for each place, which a field path never is.
+     *
+     * @internal
+     */
+    public function isRepeatable(): bool
+    {
+        return $this->rebuild !== null;
     }
 
     /**
@@ -72,6 +99,29 @@ final readonly class KeysetExpression
      */
     public function dqlFor(int $use): string
     {
-        return $this->rebuild !== null ? ($this->rebuild)('_' . $use) : $this->dql;
+        return $this->rebuild !== null ? ($this->rebuild)('_' . $use) : $this->dql();
+    }
+
+    public function __get(string $name): string
+    {
+        if ($name !== 'dql') {
+            throw new \LogicException(\sprintf('Undefined property %s::$%s.', self::class, $name));
+        }
+
+        return $this->dql();
+    }
+
+    public function __isset(string $name): bool
+    {
+        return $name === 'dql';
+    }
+
+    private function dql(): string
+    {
+        if ($this->built === null && $this->rebuild !== null) {
+            $this->built = ($this->rebuild)('');
+        }
+
+        return $this->built ?? '';
     }
 }
