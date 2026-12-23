@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.34.3](https://github.com/haddowg/json-api-symfony/compare/v2.34.2...v2.34.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* render a relation its fill hook wrote in the write's response ([#527](https://github.com/haddowg/json-api-symfony/issues/527)) ([7f2d532](https://github.com/haddowg/json-api-symfony/commit/7f2d5326e4d41dc1e8a903af64845382f32b2ce4))
+
 ## [2.34.2](https://github.com/haddowg/json-api-symfony/compare/v2.34.1...v2.34.2) (2026-12-23)
 
 
