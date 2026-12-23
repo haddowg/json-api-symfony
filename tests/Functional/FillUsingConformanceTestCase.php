@@ -359,6 +359,19 @@ abstract class FillUsingConformanceTestCase extends JsonApiFunctionalTestCase
         self::assertSame([['type' => 'fill-members', 'id' => '1']], $this->member($this->decode($updated), 'data', 'relationships', 'followers', 'data'));
     }
 
+    #[Test]
+    public function anActionsResponseRendersALazyRelationItsInputWrote(): void
+    {
+        $response = $this->handle('/fill-files/-actions/draft', 'POST', ['data' => [
+            'type' => 'fill-files',
+            'attributes' => ['name' => 'draft'],
+            'relationships' => ['followers' => ['data' => [['type' => 'fill-members', 'id' => '3']]]],
+        ]]);
+
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame([['type' => 'fill-members', 'id' => '3']], $this->member($this->decode($response), 'data', 'relationships', 'followers', 'data'));
+    }
+
     private function assertNotFound(Response $response): void
     {
         self::assertSame(404, $response->getStatusCode(), (string) $response->getContent());

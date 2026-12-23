@@ -99,6 +99,7 @@ abstract class AbstractFillUsingKernel extends Kernel
         }
         $services->set(RefuseAgencyThreeSubscriber::class);
         $services->set(FillSettingsProvider::class);
+        $services->set(DraftFillFile::class);
 
         $this->configureData($container, $services);
     }

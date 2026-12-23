@@ -37,6 +37,7 @@ use haddowg\JsonApiBundle\DataPersister\AfterCommit;
 use haddowg\JsonApiBundle\DataPersister\BeforeCommitValidation;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterInterface;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterRegistry;
+use haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenRelations;
 use haddowg\JsonApiBundle\DataPersister\WriteTransaction;
 use haddowg\JsonApiBundle\DataPersister\WriteTransactionContext;
 use haddowg\JsonApiBundle\DataProvider\CollectionCriteria;
@@ -105,6 +106,7 @@ final readonly class ActionInvoker
         private ?RelatedReadRouter $readRouter = null,
         private ?RequestMetaResolver $requestMeta = null,
         private ?BeforeCommitValidation $beforeCommit = null,
+        private ?WrittenRelations $writtenRelations = null,
     ) {}
 
     public function invoke(CustomActionOperation $operation): DataResponse|MetaResponse|NoContentResponse|AcceptedResponse|SeeOtherResponse|ErrorResponse|RawResponse
@@ -442,6 +444,9 @@ final readonly class ActionInvoker
             $filled = $relation->hydrateRelationship($instance, $body->getToManyRelationship($relation->name()));
             \assert(\is_object($filled));
             $instance = $filled;
+            if (RelationFillHook::declaredOn($relation)) {
+                $this->writtenRelations?->mark($instance, $relation->name());
+            }
             unset($relationships[$name]);
         }
 
@@ -502,6 +507,7 @@ final readonly class ActionInvoker
                 $filled = $relation->hydrateRelationship($instance, $linkage);
                 \assert(\is_object($filled));
                 $instance = $filled;
+                $this->writtenRelations?->mark($instance, $relation->name());
 
                 continue;
             }
