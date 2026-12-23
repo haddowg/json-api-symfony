@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace haddowg\JsonApiBundle\DataProvider\Doctrine;
 
+use Doctrine\DBAL\Types\DateIntervalType;
+use Doctrine\DBAL\Types\TimeType;
 use Doctrine\DBAL\Types\Type;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Mapping\ClassMetadata;
@@ -249,7 +251,8 @@ final class DoctrineKeyset
                 : $this->ids->fieldToPhp($metadata, $column, $value);
         }
 
-        return CursorTokenMinter::coerce($value);
+        // The text the column holds and orders by.
+        return CursorTokenMinter::coerce($value instanceof \DateInterval ? $value->format(DateIntervalType::FORMAT) : $value);
     }
 
     /**
@@ -444,7 +447,8 @@ final class DoctrineKeyset
             }
         }
 
-        $builder->setParameter($placeholder, $value, $type);
+        // An interval's cursor value is the column's own text, which its type would refuse.
+        $builder->setParameter($placeholder, $value, $type !== null && self::isInterval($type) ? null : $type);
 
         return $placeholder;
     }
@@ -468,7 +472,13 @@ final class DoctrineKeyset
 
         $parsed = DateTimeParser::tryParse($value);
 
-        return $parsed !== null ? $this->dates->asColumnClass($parsed, $type) : $value;
+        if ($parsed === null) {
+            return $value;
+        }
+
+        return Type::hasType($type) && Type::getType($type) instanceof TimeType
+            ? \DateTime::createFromImmutable($parsed)
+            : $this->dates->asColumnClass($parsed, $type);
     }
 
     /**
@@ -479,7 +489,12 @@ final class DoctrineKeyset
      */
     private function isDateType(string $type): bool
     {
-        return \str_contains(\strtolower($type), 'date') || \str_contains(\strtolower($type), 'time');
+        return !self::isInterval($type) && (\str_contains(\strtolower($type), 'date') || \str_contains(\strtolower($type), 'time'));
+    }
+
+    private static function isInterval(string $type): bool
+    {
+        return Type::hasType($type) && Type::getType($type) instanceof DateIntervalType;
     }
 
     /**
