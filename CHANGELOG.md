@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.35.0](https://github.com/haddowg/json-api-symfony/compare/v2.34.3...v2.35.0) (2026-12-23)
+
+
+### Features
+
+* apply a field's default before a create is validated ([#529](https://github.com/haddowg/json-api-symfony/issues/529)) ([3e5131e](https://github.com/haddowg/json-api-symfony/commit/3e5131e0439125af8beb112b2d7100461ca8112c))
+
 ## [2.34.3](https://github.com/haddowg/json-api-symfony/compare/v2.34.2...v2.34.3) (2026-12-23)
 
 
