@@ -335,7 +335,8 @@ final class RelatedIncludeBatcher
         $loaded = [];
         foreach ($skip as $name) {
             $relation = $this->types->relationNamedIncludingHidden($server, $type, $name);
-            if ($relation !== null) {
+            // An `on()` chain never crosses an inverse relation, whose parent holds no members.
+            if ($relation !== null && !RelatedReadRouter::isInverse($relation)) {
                 $loaded[$name] = $this->readTargets([$entity], $relation, $request);
             }
         }
@@ -848,7 +849,7 @@ final class RelatedIncludeBatcher
      */
     private function sharedBatch(Server $server, string $type, array $entities, RelationInterface $relation, JsonApiRequestInterface $request): RelatedBatch
     {
-        $key = $type . "\0" . $relation->relatedTypes()[0] . "\0" . ($relation->column() ?? $relation->name());
+        $key = $type . "\0" . $relation->relatedTypes()[0] . "\0" . (RelatedReadRouter::isInverse($relation) ? "\0inverse\0" . $relation->name() : ($relation->column() ?? $relation->name()));
         $shared = $this->shared[$key] ?? null;
         if ($shared !== null && \array_diff_key(\array_flip(\array_map(\spl_object_id(...), $entities)), $shared['parents']) === []) {
             return $shared['batch'];

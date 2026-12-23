@@ -93,6 +93,8 @@ declaration that would only break at request time fails the build instead:
 | A `sortable()` / `filterable` column does not resolve to a real field/association (commonly a `computed()` field marked sortable, whose sort column defaults to the field name) | *The sort/filter "…" on JSON:API type "…" targets column "…", which is not a field or association on …* |
 | A pivot `belongsToMany` declaring a stored pivot field whose association entity cannot be discovered (one whose pivot fields are all computed needs none) | *Could not auto-detect a Doctrine association entity for the pivot relation "…" … Declare it explicitly with ->through(PivotEntity::class).* |
 | A pivot `belongsToMany` whose association entity holds several `ManyToOne`s that could be its parent side, or its related side, and whose relation doesn't name that side in `through()` (or, for the parent side, isn't stored as the parent's `OneToMany` mapped by it) | *The pivot relation "…" reads …, which holds several ManyToOne associations that could be its parent side, to …: owner, peer. Name the one that points back at the parent, such as ->through(Seat::class, parent: 'owner').* (or *…its related side … such as ->through(Membership::class, related: 'user').*) |
+| An `inverseOf()` relation whose row class isn't an entity, whose rows' `owner` field isn't a `ManyToOne` to the owner's entity, or whose type, id or stored pivot field isn't mapped | *… the owner field "note" is not a ManyToOne of …* |
+| A filter crossing an `inverseOf()` relation whose rows' id field SQL can't compare with the member's key | *… has a type SQL can't compare with the key of …* |
 | A `through(parent:, related:)` name that is no `ManyToOne` of the entity to the parent's or the related type's entity | *The pivot relation "…" declares through(Seat::class, parent: 'rank'), but … has no ManyToOne "rank" to …. Its ManyToOne associations to … are: owner, peer.* |
 | A deprecated `pivot.`-prefixed `WhereThrough`, `WhereThroughIn`, `WhereHas` or `WhereDoesntHave`, or a `pivot.`-prefixed `WhereHasMatching`, whose path goes on from the pivot row to an entity no registered type serves, or several do | *The JSON:API resource for type "…" declares the filter "…" of relation "…", whose deprecated path "…" goes on from the pivot row to an entity no single registered type serves … Register exactly one resource type for that entity, or migrate the filter to a ->through() path that does not reach it.* |
 | A `WhereMorph` over a `MorphTo` identified only by a closure, or not at all, or over a `MorphToMany` without `identifiedByRows()` | *The filter "…" on JSON:API type "…" is a WhereMorph over the relation "…", which the Doctrine provider cannot query: declare the MorphTo with identifiedByColumns(type: ..., id: ...)…* |
@@ -1031,6 +1033,7 @@ so the same spec test passes on both providers.
 | `WhereMorph` over a `MorphTo` | `typeCol IN (:types)` and, when ids are sent, `idCol IN (:ids)` on the columns `identifiedByColumns()` names, each id bound as its storage key and its wire id; `idCol` is also kept to the ids the requested type's query extensions admit, when it has any |
 | `WhereMorph` over a `MorphToMany` | a correlated `EXISTS` over the `through()` entity `identifiedByRows()` names, its owner the outer row, its type and id compared and scoped as for a `MorphTo` |
 | `WhereHas` / `WhereDoesntHave` | correlated `EXISTS` / `NOT EXISTS` subquery |
+| `WhereHas` / `WhereDoesntHave` over an `inverseOf()` relation | the same subquery on the owner entity, its query extensions applied, inner-joined to the link rows whose stored type is the member's and whose id is its key |
 | any of the above with `->through()` | one correlated `EXISTS` joining each relation of the path, each reached entity kept to the rows its type's query extensions admit, with the filter's own translation applied to the last one |
 | `WhereThrough` (deprecated) | dotted-traversal correlated `EXISTS` (the related entity narrowed by the leaf comparison) |
 | `WhereThroughIn` (deprecated) | the same correlated `EXISTS` with `IN (:list)` at the leaf; an empty list is `1 = 0` |
@@ -1272,7 +1275,8 @@ After `pivot`, a segment names an association of the association entity, such as
 `pivot.addedBy`. The provider reads the type it reaches from the entity it targets: the one
 registered type whose entity that is. The warm-up refuses an association whose target no
 registered type serves, or several do, and a `pivot` after a relation the provider reads no
-pivot rows of, which includes a `morphToMany`: its link rows aren't walked by a path yet.
+pivot rows of, which includes a `morphToMany`: its link rows aren't walked by a path yet. An
+`inverseOf()` relation can be any segment of a path, but a `pivot` can't follow one.
 From the type it reaches, the path is scoped and gated like any other hop. A `pivot` hop
 itself is gated by its relation's read permission.
 
@@ -1990,6 +1994,31 @@ row: a member listed at positions 1 and 3, its position-1 row the lower id, matc
 renders a duplicate member once per association row. An association
 entity keyed by its parent and far member holds one row per pair already; one keyed by
 any other composite key falls back to grouping by the far id.
+
+### The owners of link rows (`inverseOf()`)
+
+A `belongsToMany` declared with
+[`inverseOf()`](relationships.md#listing-the-owners-of-link-rows-with-inverseof) runs the
+queries above. The far entity is the owner, joined to the link rows through their `owner`
+association, so its query extensions apply before paging and counting. Only the parent side
+differs. The rows hold the parent as a stored type and id, so the scope is
+`pivot.itemType IN (:types) AND pivot.itemId IN (:keys)`, with every stored value the
+`typeMap` gives the parent's type and every form its key is stored in: the key, either case
+of a uuid, and the wire id of a type with an encoder. An index on the type and id columns
+serves it.
+
+A page of parents still takes one query. Its rows are grouped and windowed by the id
+column when each key has one form, by its lower case when the forms differ only in case,
+and otherwise by a `CASE` over each parent's forms. Under duplicate membership the row with
+the least id stands for the owner, as for any pivot relation, and for a row entity with a
+composite identifier that is the first in the order of its identifier fields.
+
+A filter crossing the relation compares the stored id with the member's key column. When
+the two types differ, the key is read as text: an integer through `CONCAT`, a uuid through
+its canonical form. SQL can't encode an id, so for a member type with an id encoder the
+filter first runs one query for the stored ids that equal no member's key, and matches the
+ones that decode as wire ids. If a table holds mostly wire ids, every distinct one adds a
+comparison to the filter, so store the key in a table you filter through.
 
 ### Writing pivot fields (the association-entity diff)
 

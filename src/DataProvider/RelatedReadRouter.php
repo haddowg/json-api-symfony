@@ -6,6 +6,7 @@ namespace haddowg\JsonApiBundle\DataProvider;
 
 use haddowg\JsonApi\Collection\CollectionResult;
 use haddowg\JsonApi\Collection\CursorCollectionResult;
+use haddowg\JsonApi\Collection\LinkRows\InMemoryInverseLinkRows;
 use haddowg\JsonApi\Collection\LinkRows\InMemoryLinkRows;
 use haddowg\JsonApi\Collection\LinkRows\LinkRowKeysInterface;
 use haddowg\JsonApi\Collection\LinkRows\LinkRowQuery;
@@ -15,10 +16,13 @@ use haddowg\JsonApi\Pagination\OffsetWindow;
 use haddowg\JsonApi\Request\JsonApiRequestInterface;
 use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\AbstractFieldValue;
+use haddowg\JsonApi\Resource\Field\Accessor;
+use haddowg\JsonApi\Resource\Field\BelongsToMany;
 use haddowg\JsonApi\Resource\Field\ForeignKey;
 use haddowg\JsonApi\Resource\Field\HookedRelationInterface;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\IdEncoderInterface;
+use haddowg\JsonApi\Resource\Field\InverseLinkRows;
 use haddowg\JsonApi\Resource\Field\MorphTo;
 use haddowg\JsonApi\Resource\Field\MorphToMany;
 use haddowg\JsonApi\Resource\Field\RelationInterface;
@@ -758,7 +762,7 @@ final class RelatedReadRouter implements ResetInterface
      *
      * @param list<IdentifiedMember>               $members
      * @param array<int, string>                   $types    receives each row's type, keyed by object id
-     * @param array<int, IdentifiedMember>|null    $byObject receives each row's member, keyed by object id
+     * @param array<int, IdentifiedMember>|null    $byObject receives each row's member, the row its target, keyed by object id
      *
      * @param-out array<int, IdentifiedMember> $byObject
      *
@@ -789,7 +793,7 @@ final class RelatedReadRouter implements ResetInterface
             if ($row !== null) {
                 $loaded[] = $row;
                 $types[\spl_object_id($row)] = $member->type;
-                $byObject[\spl_object_id($row)] = $member;
+                $byObject[\spl_object_id($row)] = $member->withTarget($row);
             }
         }
 
@@ -817,11 +821,12 @@ final class RelatedReadRouter implements ResetInterface
     /**
      * Whether the provider of any type `$relation` reaches scopes its reads, so a
      * polymorphic relation is scoped when any of its types is. A related type with no
-     * provider has nothing to scope by.
+     * provider has nothing to scope by. An inverse relation always counts as scoped, since
+     * its parent holds none of its members.
      */
     public function isScoped(RelationInterface $relation): bool
     {
-        if ($this->readsByForeignKey($relation)) {
+        if ($this->readsByForeignKey($relation) || self::isInverse($relation)) {
             return true;
         }
 
@@ -874,6 +879,163 @@ final class RelatedReadRouter implements ResetInterface
     }
 
     /**
+     * Whether `$relation` lists the owners of another type's link rows
+     * (`BelongsToMany::inverseOf()`).
+     *
+     * @phpstan-assert-if-true =BelongsToMany $relation
+     */
+    public static function isInverse(RelationInterface $relation): bool
+    {
+        return $relation instanceof BelongsToMany && $relation->isInverse();
+    }
+
+    /**
+     * Whether `$relation` is an inverse whose owner type's provider doesn't query link rows
+     * ({@see PivotAwareProviderInterface::supportsPivot()}), so {@see inversePages()} finds
+     * its members by scanning the stored owners.
+     *
+     * @phpstan-assert-if-true =BelongsToMany $relation
+     */
+    public function scansInverse(RelationInterface $relation): bool
+    {
+        return self::isInverse($relation) && $this->providers->supportsType($relation->relatedTypes()[0]) && !$this->isPivot($relation);
+    }
+
+    /**
+     * The page of an inverse relation {@see scansInverse()} names for each of `$parents`,
+     * per `$criteria`, with each member's stored pivot values: the owners the owner type's
+     * provider admits, found by core's {@see InMemoryInverseLinkRows} in one scan for the
+     * whole page of parents.
+     *
+     * @param list<object> $parents
+     *
+     * @return list<PivotCollectionResult<object>|PivotCursorCollectionResult<object>>
+     */
+    public function inversePages(Server $server, string $type, array $parents, BelongsToMany $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request): array
+    {
+        $ownerType = $relation->relatedTypes()[0];
+        $provider = $this->providers->forType($ownerType);
+
+        return \array_map(function (array $members) use ($provider, $ownerType, $relation, $criteria): PivotCollectionResult|PivotCursorCollectionResult {
+            $owners = \array_values(\array_filter(\array_map(static fn(IdentifiedMember $member): mixed => $member->target, $members), \is_object(...)));
+            $page = $provider instanceof InMemoryDataProvider
+                ? $provider->queryRows($owners, $criteria)
+                : (new InMemoryDataProvider($ownerType, $owners))->queryRows($owners, $criteria);
+            $map = self::pivotMapOf($relation, $members);
+
+            return $page instanceof CursorCollectionResult
+                ? new PivotCursorCollectionResult($page->items, $map, $page->cursorBefore, $page->cursorAfter, $page->hasPrevious, $page->hasMore, $page->total)
+                : new PivotCollectionResult($page->items, $map, $page->total, $page->windowed, $page->hasMore);
+        }, $this->inverseMembers($server, $type, $parents, $relation, $request));
+    }
+
+    /**
+     * The stored pivot values of every member of an inverse relation {@see scansInverse()}
+     * names, keyed by parent wire id, then member wire id.
+     *
+     * @param list<object> $parents
+     *
+     * @return array<string, array<string, array<string, mixed>>>
+     */
+    public function inversePivotMaps(Server $server, string $type, array $parents, BelongsToMany $relation, JsonApiRequestInterface $request): array
+    {
+        $serializer = $server->serializerFor($type);
+        $maps = [];
+        foreach ($this->inverseMembers($server, $type, $parents, $relation, $request) as $index => $members) {
+            $maps[$serializer->getId($parents[$index])] = self::pivotMapOf($relation, $members);
+        }
+
+        return $maps;
+    }
+
+    /**
+     * Each parent's members of an inverse relation, in the owners' storage order, each with
+     * its owner and link row.
+     *
+     * @param list<object> $parents
+     *
+     * @return list<list<IdentifiedMember>>
+     */
+    private function inverseMembers(Server $server, string $type, array $parents, BelongsToMany $relation, JsonApiRequestInterface $request): array
+    {
+        $keys = [];
+        foreach ($parents as $index => $parent) {
+            $key = $this->inverseKey($server, $type, $parent, $relation->inverseLinkRows()?->storesAlternateKeys() ?? false);
+            if ($key !== null) {
+                $keys[$index] = $key;
+            }
+        }
+
+        $found = $this->inverseScan($server, $relation, $request)->members($relation, \array_values($keys));
+        $positions = \array_flip(\array_keys($keys));
+
+        return \array_map(
+            static fn(int $index): array => isset($positions[$index]) ? $found[$positions[$index]] : [],
+            \array_keys($parents),
+        );
+    }
+
+    /**
+     * Core's scan of the owners the provider of `$relation`'s related type serves and its
+     * scope admits.
+     */
+    private function inverseScan(Server $server, BelongsToMany $relation, JsonApiRequestInterface $request): InMemoryInverseLinkRows
+    {
+        return new InMemoryInverseLinkRows(
+            $server,
+            function (string $ownerType) use ($server, $relation, $request): array {
+                $items = $this->providers->forType($ownerType)->fetchCollection($ownerType, new CollectionCriteria(new QueryParameters(fields: [], includes: [], sort: [], filter: [], pagination: []), request: $request))->items;
+
+                return $this->admitRows($server, $ownerType, $this->objects($items), $relation, $request);
+            },
+            $request,
+        );
+    }
+
+    /**
+     * The key an inverse relation's link rows hold for `$parent`: its alternate key when
+     * they store those, else its primary key, which its provider reads by its wire id when
+     * the type's `Id` shows another one.
+     */
+    private function inverseKey(Server $server, string $type, object $parent, bool $alternate): string|int|\Stringable|null
+    {
+        $serializer = $server->serializerFor($type);
+        $translator = $alternate ? null : $this->providers->storedKeyTranslatorFor($type);
+        if ($translator !== null) {
+            $wireId = $serializer->getId($parent);
+
+            return $translator->storedKeysOfWireIds($type, [$wireId])[$wireId] ?? null;
+        }
+
+        $key = ForeignKey::parentKey($serializer, $parent);
+
+        return $key === '' || (!\is_string($key) && !\is_int($key) && !$key instanceof \Stringable) ? null : $key;
+    }
+
+    /**
+     * The stored pivot values of `$members`, keyed by member wire id. A date is kept as it is
+     * stored, for the serializer to cast in the server's output zone.
+     *
+     * @param list<IdentifiedMember> $members
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    private static function pivotMapOf(BelongsToMany $relation, array $members): array
+    {
+        $map = [];
+        foreach ($members as $member) {
+            $values = [];
+            foreach ($relation->storedPivotFields() as $field) {
+                $value = Accessor::get($member->row, $field->column() ?? $field->name());
+                $values[$field->name()] = $value instanceof \DateTimeInterface ? $value : PivotFields::cast($value, $field);
+            }
+            $map[(string) $member->id] = $values;
+        }
+
+        return $map;
+    }
+
+    /**
      * Whether `$relation`'s members must be read through the related endpoint's
      * provider rather than batched by the parent type's provider.
      */
@@ -903,7 +1065,7 @@ final class RelatedReadRouter implements ResetInterface
     public function readsOffModel(string $type, RelationInterface $relation): bool
     {
         $relatedType = $relation->relatedTypes()[0] ?? null;
-        if ($relatedType === null || !$relation->isToMany() || \count($relation->relatedTypes()) !== 1
+        if ($relatedType === null || !$relation->isToMany() || \count($relation->relatedTypes()) !== 1 || self::isInverse($relation)
             || ForeignKey::nameOf($relation) !== null || !$this->providers->supportsType($relatedType)
             || $this->isPivot($relation) || $this->isScoped($relation)) {
             return false;
@@ -1055,7 +1217,7 @@ final class RelatedReadRouter implements ResetInterface
     public function batch(Server $server, string $type, array $parents, RelationInterface $relation, CollectionCriteria $criteria, JsonApiRequestInterface $request, bool $loadComputed = false): RelatedBatch
     {
         $batch = $this->load($server, $type, $parents, $relation, $criteria, $request, $loadComputed);
-        if ($batch->isSupported() && $this->isPivot($relation)) {
+        if ($batch->isSupported() && ($this->isPivot($relation) || self::isInverse($relation))) {
             $this->rememberPivotMaps($server, $type, $parents, $relation, $batch);
         }
 
@@ -1094,6 +1256,21 @@ final class RelatedReadRouter implements ResetInterface
     {
         if ($this->readsByForeignKey($relation)) {
             return $this->foreignKeyBatch($server, $type, $parents, $relation, $criteria, $request);
+        }
+
+        // The owners' provider holds the link rows, whatever serves the parents.
+        if (self::isInverse($relation)) {
+            if (!$this->scansInverse($relation)) {
+                return $this->providers->forType($relation->relatedTypes()[0])->fetchRelatedCollectionBatch($type, $parents, $relation, $criteria, $request);
+            }
+
+            $serializer = $server->serializerFor($type);
+            $results = [];
+            foreach ($this->inversePages($server, $type, $parents, $relation, $criteria, $request) as $index => $page) {
+                $results[$serializer->getId($parents[$index])] = $page;
+            }
+
+            return new RelatedBatch($results);
         }
 
         if ($this->isComputed($relation)) {
@@ -1439,6 +1616,20 @@ final class RelatedReadRouter implements ResetInterface
             return $provider->countByForeignKey($relatedType, $relation, $foreignKey, $keyed, $criteria, $request) + \array_fill_keys(\array_map('strval', \array_keys($keyed->keys)), 0);
         }
 
+        if (self::isInverse($relation)) {
+            if (!$this->scansInverse($relation)) {
+                return $this->providers->forType($relation->relatedTypes()[0])->countRelated($type, $parents, $relation, $criteria, $request);
+            }
+
+            $serializer = $server->serializerFor($type);
+            $counts = [];
+            foreach ($this->inversePages($server, $type, $parents, $relation, $criteria, $request) as $index => $page) {
+                $counts[$serializer->getId($parents[$index])] = \is_array($page->items) ? \count($page->items) : \iterator_count($page->items);
+            }
+
+            return $counts;
+        }
+
         // A queried relation's closure counts its members.
         if (self::identifiesMembers($relation) && $relation->isQueried()) {
             $serializer = $server->serializerFor($type);
@@ -1727,11 +1918,12 @@ final class RelatedReadRouter implements ResetInterface
     }
 
     /**
-     * The rows a relation declared with a foreign key holds for one parent, read through
-     * the related type's provider under its scope, as a closure for {@see FilterPaths::of()}
-     * an in-memory filter walks such a relation with, since the parent model holds none.
-     * The closure answers `null` for any other relation. Null when `$resources` is not a
-     * server.
+     * The rows a relation declared with a foreign key, or an inverse relation, holds for one
+     * parent, read through the related type's provider under its scope, as a closure for
+     * {@see FilterPaths::of()} an in-memory filter walks such a relation with, since the
+     * parent model holds none. The closure answers `null` for any other relation. Null when
+     * `$resources` is not a server. An inverse whose owners are scanned
+     * ({@see scansInverse()}) is scanned once per closure, so make one per criteria.
      *
      * @return (\Closure(RelationInterface, string, object, JsonApiRequestInterface): (list<object>|null))|null
      */
@@ -1741,7 +1933,14 @@ final class RelatedReadRouter implements ResetInterface
             return null;
         }
 
-        return function (RelationInterface $relation, string $parentType, object $row, JsonApiRequestInterface $request) use ($resources): ?array {
+        /** @var array<string, \Closure(mixed, string, ?RelationInterface): (list<mixed>|null)> $scans */
+        $scans = [];
+
+        return function (RelationInterface $relation, string $parentType, object $row, JsonApiRequestInterface $request) use ($resources, &$scans): ?array {
+            if (self::isInverse($relation) && $resources->hasSerializerFor($parentType)) {
+                return $this->inverseRowsFor($resources, $relation, $parentType, $row, $request, $scans);
+            }
+
             if (!$this->readsByForeignKey($relation) || !$resources->hasSerializerFor($parentType)) {
                 return null;
             }
@@ -1755,6 +1954,31 @@ final class RelatedReadRouter implements ResetInterface
 
             return $rows;
         };
+    }
+
+    /**
+     * The owners an in-memory filter reaches from `$row` through an inverse relation:
+     * scanned by core's reader, or queried by the owner type's provider when it queries link
+     * rows.
+     *
+     * @param array<string, \Closure(mixed, string, ?RelationInterface): (list<mixed>|null)> $scans the readers made so far, by relation and the type it is declared on
+     *
+     * @return list<object>
+     */
+    private function inverseRowsFor(Server $server, BelongsToMany $relation, string $type, object $row, JsonApiRequestInterface $request, array &$scans): array
+    {
+        if (!$this->scansInverse($relation)) {
+            $criteria = new CollectionCriteria(new QueryParameters(fields: [], includes: [], sort: [], filter: [], pagination: []), request: $request);
+
+            return $this->objects($this->load($server, $type, [$row], $relation, $criteria, $request, false)->for($server->serializerFor($type)->getId($row))->items);
+        }
+
+        $reader = $scans[$type . "\0" . $relation->name()] ??= $this->inverseScan($server, $relation, $request)->relationReader(
+            $type,
+            fn(string $memberType, mixed $member, InverseLinkRows $rows): string|int|\Stringable|null => \is_object($member) ? $this->inverseKey($server, $memberType, $member, $rows->storesAlternateKeys()) : null,
+        );
+
+        return $this->objects($reader($row, $relation->name(), $relation) ?? []);
     }
 
     /**
@@ -2050,6 +2274,11 @@ final class RelatedReadRouter implements ResetInterface
     public function isLoadedOnModel(Server $server, object $entity, RelationInterface $relation): bool
     {
         $loadState = $server->relationshipLoadState();
+
+        // No model holds the owners of another type's link rows.
+        if (self::isInverse($relation)) {
+            return false;
+        }
 
         // The model never holds a relation read through a foreign key, so it renders lazily
         // wherever a load state reports what storage loaded.

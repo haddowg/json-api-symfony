@@ -41,6 +41,7 @@ use haddowg\JsonApi\Resource\Sort\SortInterface;
 use haddowg\JsonApi\Resource\Sort\SortMatcher;
 use haddowg\JsonApi\Serializer\RelationFilterDefaultsValidator;
 use haddowg\JsonApi\Serializer\RelationForeignKeyValidator;
+use haddowg\JsonApi\Serializer\RelationInverseValidator;
 use haddowg\JsonApi\Serializer\RelationOrderValidator;
 use haddowg\JsonApiBundle\Action\ActionDescriptor;
 use haddowg\JsonApiBundle\Action\ActionRegistry;
@@ -50,6 +51,7 @@ use haddowg\JsonApiBundle\DataPersister\TransactionalDataPersisterInterface;
 use haddowg\JsonApiBundle\DataProvider\DataProviderRegistry;
 use haddowg\JsonApiBundle\DataProvider\Doctrine\AppliesToQueryBuilder;
 use haddowg\JsonApiBundle\DataProvider\Doctrine\DoctrineDataProvider;
+use haddowg\JsonApiBundle\DataProvider\Doctrine\DoctrineFilterHandler;
 use haddowg\JsonApiBundle\DataProvider\Doctrine\Filter\WhereHasMatching;
 use haddowg\JsonApiBundle\DataProvider\Doctrine\OrdersQueryBuilder;
 use haddowg\JsonApiBundle\DataProvider\KeysCursorSortsInterface;
@@ -57,6 +59,7 @@ use haddowg\JsonApiBundle\DataProvider\PivotAwareProviderInterface;
 use haddowg\JsonApiBundle\DataProvider\PivotFields;
 use haddowg\JsonApiBundle\DataProvider\PivotRowRelationRouter;
 use haddowg\JsonApiBundle\DataProvider\ReadsByForeignKeyInterface;
+use haddowg\JsonApiBundle\DataProvider\RelatedReadRouter;
 use haddowg\JsonApiBundle\DataProvider\RelationCriteriaFactory;
 use haddowg\JsonApiBundle\Hook\NamesParentsToValidateInterface;
 use haddowg\JsonApiBundle\Hook\ValidatesBeforeCommitInterface;
@@ -196,6 +199,7 @@ final class ServableResourceWarmer implements CacheWarmerInterface
      *                         serializer, or a related endpoint points at a type the
      *                         server does not register
      * @throws UnenforceableSecurityException when a relation declares a security expression the app cannot evaluate
+     * @throws \LogicException                 when an inverse relation can't be backed by the relation it names, or shows what that one withholds
      * @throws \LogicException                 when a to-many's default read order names a sort it does not accept
      * @throws \LogicException                 when a relation drops the default of a filter its related type doesn't default, or can't drop
      * @throws \LogicException                 when a relation's foreign key holds no parent id, or its related type's provider can't read through one
@@ -204,12 +208,20 @@ final class ServableResourceWarmer implements CacheWarmerInterface
     public function warmUp(string $cacheDir, ?string $buildDir = null): array
     {
         foreach ($this->serverNames as $serverName) {
+            // Every type's inverse relations come before the checks below, since another type's
+            // filter may cross one.
             foreach ($this->descriptors->forServer($serverName) as $type => $descriptor) {
+                if ($type !== '') {
+                    $this->guardServability($type, $descriptor['operations']);
+                    $this->guardInverseRelations($serverName, $type);
+                }
+            }
+
+            foreach (\array_keys($this->descriptors->forServer($serverName)) as $type) {
                 if ($type === '') {
                     continue;
                 }
 
-                $this->guardServability($type, $descriptor['operations']);
                 $this->guardExactlyOneId($serverName, $type);
                 $this->guardPolymorphicDiscrimination($serverName, $type);
                 $this->guardRelationSecurity($serverName, $type);
@@ -423,6 +435,20 @@ final class ServableResourceWarmer implements CacheWarmerInterface
                 \count($idFields),
             ));
         }
+    }
+
+    /**
+     * Checks each relation declared with `inverseOf()` through core's
+     * {@see RelationInverseValidator}, hidden ones included, for a type with a resource and
+     * one whose relations a provider declares, and that its owner type's provider can say
+     * how it reads link rows. It runs before any check that reads an inverse as bound.
+     */
+    private function guardInverseRelations(string $serverName, string $type): void
+    {
+        $server = $this->servers->get($serverName);
+        $relations = $this->typeMetadata->allRelationsFor($server, $type);
+        (new RelationInverseValidator($server))->validateRelations($type, $relations);
+        PivotStorageGuard::checkRelations($this->providers, $type, \array_filter($relations, RelatedReadRouter::isInverse(...)));
     }
 
     /**
@@ -796,6 +822,7 @@ final class ServableResourceWarmer implements CacheWarmerInterface
 
         $paths = ThroughPathResolver::forResolver($server, new PivotRowRelationRouter($this->providers));
         try {
+            self::guardMatchingAcrossInverse($resource->allFilters(), $resource->allFields());
             $paths->resolveAll($resource->allFilters(), $resource->allFields(), null, $type);
             foreach ($resource->allFields() as $relation) {
                 if (!$relation instanceof RelationInterface || \count($relation->relatedTypes()) !== 1) {
@@ -805,6 +832,7 @@ final class ServableResourceWarmer implements CacheWarmerInterface
                 $related = $this->typeMetadata->resourceFor($server, $relation->relatedTypes()[0]);
                 if ($related !== null) {
                     self::guardPivotRowFilters($relation, $related);
+                    self::guardMatchingAcrossInverse($relation->allFilters(), $related->allFields());
                     $paths->resolveAll($relation->allFilters(), $related->allFields(), new RelationHop($relation, $type, $relation->column() ?? $relation->name()), $related::$type);
                 }
             }
@@ -826,6 +854,31 @@ final class ServableResourceWarmer implements CacheWarmerInterface
             }
         } catch (\LogicException $e) {
             throw new \LogicException(\sprintf('The JSON:API resource for type "%s" on server "%s" declares a sort that cannot run: %s', $type, $serverName, $e->getMessage()), 0, $e);
+        }
+    }
+
+    /**
+     * Refuses a {@see WhereHasMatching} over an inverse relation among `$fields`.
+     *
+     * @param iterable<FilterInterface> $filters
+     * @param iterable<FieldInterface>  $fields
+     *
+     * @throws \LogicException
+     */
+    private static function guardMatchingAcrossInverse(iterable $filters, iterable $fields): void
+    {
+        foreach ($filters as $filter) {
+            if ($filter instanceof WhereGroup) {
+                self::guardMatchingAcrossInverse($filter->children, $fields);
+            }
+            if (!$filter instanceof WhereHasMatching) {
+                continue;
+            }
+            foreach ($fields as $field) {
+                if ($field instanceof BelongsToMany && $field->isInverse() && $field->name() === $filter->relationship) {
+                    throw DoctrineFilterHandler::matchingAcrossInverse($filter, $field);
+                }
+            }
         }
     }
 

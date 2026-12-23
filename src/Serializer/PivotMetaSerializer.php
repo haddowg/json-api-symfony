@@ -48,7 +48,7 @@ use haddowg\JsonApiBundle\DataProvider\PivotFields;
  * self-link toggle and counts.
  *
  * Given the relation, it renders the fields core's
- * {@see BelongsToMany::readablePivotFieldsFor()} returns for the request and the member
+ * {@see BelongsToMany::readablePivotFieldsBetween()} returns for the request, the parent and the member
  * (neither hidden nor write-only, predicates included, the same rule a top-level
  * attribute follows). Each renders `null` when the row holds no value for it, which is
  * what the response pivot schema's `required` promises. The map itself keeps write-only
@@ -212,7 +212,7 @@ final class PivotMetaSerializer implements
 
         $values = $this->relation->hookedPivotValues($this->parent, $object, [], $request, $this->outputTimezone);
         $pivot = [];
-        foreach ($this->relation->readablePivotFieldsFor($request, $object) as $field) {
+        foreach ($this->relation->readablePivotFieldsBetween($request, $this->parent, $object) as $field) {
             if (isset($computed[$field->name()])) {
                 $pivot[$field->name()] = $values[$field->name()] ?? null;
             }
@@ -249,7 +249,7 @@ final class PivotMetaSerializer implements
         }
 
         $readable = [];
-        foreach ($this->relation->readablePivotFieldsFor($request, $member) as $field) {
+        foreach ($this->parent !== null ? $this->relation->readablePivotFieldsBetween($request, $this->parent, $member) : $this->relation->readablePivotFieldsFor($request, $member) as $field) {
             $value = $pivot[$field->name()] ?? null;
             // A provider that leaves a stored date as it is, the in-memory one, gets it cast in
             // the server's output zone here, as the Doctrine provider casts its own.

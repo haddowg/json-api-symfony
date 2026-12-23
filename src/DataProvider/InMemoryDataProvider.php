@@ -357,11 +357,7 @@ final class InMemoryDataProvider implements DataProviderInterface, PivotAwarePro
     ): RelatedBatch {
         $results = [];
         foreach ($this->rowsByForeignKey($foreignKey, $parents) as $wireId => $rows) {
-            $results[$wireId] = match (true) {
-                $criteria->window instanceof CursorWindow => $this->runCursor($criteria, $rows),
-                $criteria->window instanceof OffsetWindow => $this->applyAndWindow($this->withPkTiebreak($criteria), $rows, $criteria->wantsCount),
-                default => $this->applyAndWindow($criteria, $rows, $criteria->wantsCount),
-            };
+            $results[$wireId] = $this->queryRows($rows, $criteria);
         }
 
         return new RelatedBatch($results);
@@ -422,6 +418,25 @@ final class InMemoryDataProvider implements DataProviderInterface, PivotAwarePro
         }
 
         return $grouped;
+    }
+
+    /**
+     * `$rows`, already-loaded rows of this type another read found, run through `$criteria`
+     * as {@see fetchByForeignKey()} runs each parent's.
+     *
+     * @internal
+     *
+     * @param list<object> $rows
+     *
+     * @return CollectionResult<object>
+     */
+    public function queryRows(array $rows, CollectionCriteria $criteria): CollectionResult
+    {
+        return match (true) {
+            $criteria->window instanceof CursorWindow => $this->runCursor($criteria, $rows),
+            $criteria->window instanceof OffsetWindow => $this->applyAndWindow($this->withPkTiebreak($criteria), $rows, $criteria->wantsCount),
+            default => $this->applyAndWindow($criteria, $rows, $criteria->wantsCount),
+        };
     }
 
     /**
@@ -623,6 +638,10 @@ final class InMemoryDataProvider implements DataProviderInterface, PivotAwarePro
         foreach ($relations as $relation) {
             // Its target is identified by a stored pair, not held on the model.
             if ($relation instanceof StoresIdentifiersInterface && $relation->storesIdentifiers()) {
+                continue;
+            }
+            // Its members are found through another type's link rows.
+            if ($relation instanceof BelongsToMany && $relation->isInverse()) {
                 continue;
             }
 

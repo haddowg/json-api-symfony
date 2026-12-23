@@ -213,6 +213,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
                 : null,
             $this->admitStoredKeys(...),
             $this,
+            fn(string $type): array => [$this->keys->field($type), $this->idEncoders->encoderFor($type)],
         );
         $this->sortHandler = new DoctrineSortHandler($sortArms, $this->appliedExtensionsFor(...));
         $this->linkRows = new DoctrineLinkRows($this->entityManager, $this->filterHandler, $this->sortHandler);
@@ -963,6 +964,13 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             }
         }
 
+        // An inverse relation reads another type's link rows by the parents' stored type and
+        // key, so its parents need not be entities.
+        $ownerType = $relation->relatedTypes()[0] ?? $parentType;
+        if ($relation instanceof BelongsToMany && $relation->isInverse() && $this->supportsPivot($ownerType, $relation)) {
+            return $this->fetchPivotBatch($parentType, $parents, $ownerType, $relation, $criteria, $request);
+        }
+
         // Parents another provider serves need not be entities at all.
         try {
             $this->entityManager->getClassMetadata($parents[0]::class);
@@ -1572,6 +1580,11 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             return $this->countByForeignKey($relation->relatedTypes()[0] ?? $type, $relation, $foreignKey, $keyed, $criteria, $request);
         }
 
+        $ownerType = $relation->relatedTypes()[0] ?? $type;
+        if ($relation instanceof BelongsToMany && $relation->isInverse() && $this->supportsPivot($ownerType, $relation)) {
+            return $this->countInverse($type, $parents, $relation, $ownerType, $criteria, $request);
+        }
+
         $parentClass = $this->entityClassFor($type);
         $parentMetadata = $this->entityManager->getClassMetadata($parentClass);
         $parentIdField = $parentMetadata->getSingleIdentifierFieldName();
@@ -1654,6 +1667,52 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             }
             $count = $row['related_count'] ?? 0;
             $counts[$wireId] = \is_numeric($count) ? (int) $count : 0;
+        }
+
+        return $counts;
+    }
+
+    /**
+     * The distinct owners an inverse relation lists for each of `$parents`, in one grouped
+     * query over the link rows joined to the owners, so a row whose owner no longer exists
+     * counts nothing. With filters only the one row each owner is listed with counts, since
+     * a pivot filter reads that row.
+     *
+     * @param list<object> $parents
+     *
+     * @return array<string, int>
+     */
+    private function countInverse(string $type, array $parents, BelongsToMany $relation, string $ownerType, CollectionCriteria $criteria, JsonApiRequestInterface $request): array
+    {
+        $ownerClass = $this->entityClassFor($ownerType);
+        $association = $this->pivotAssociation($relation, $parents[0], $ownerClass);
+        $pivotParents = $this->pivotParents($association, $parents);
+
+        $builder = $this->entityManager->createQueryBuilder()
+            ->select(\sprintf('%s AS parent_id', $pivotParents->discriminator('pivot')))
+            ->addSelect(\sprintf('COUNT(DISTINCT pivot.%s) AS related_count', $association->farProperty))
+            ->from($association->entityClass, 'pivot')
+            ->innerJoin($ownerClass, 'related', 'WITH', DoctrineIdentifiers::joins('pivot.' . $association->farProperty, $this->entityManager->getClassMetadata($ownerClass), 'related'))
+            ->groupBy('parent_id');
+        $pivotParents->scope($builder, 'pivot');
+        if (FilterDefaults::apply($criteria->queryParameters->filter, $criteria->filters) !== []) {
+            $this->onePivotRowPerMember($builder, $association, $pivotParents);
+            $builder = $this->applier->apply($criteria, $builder, $this->filterHandler, $this->sortHandler, 'related');
+        }
+        $builder = $this->constrainToExtendedRelated($builder, \sprintf('IDENTITY(pivot.%s)', $association->farProperty), $ownerType, $request);
+
+        /** @var list<array<string, mixed>> $rows */
+        $rows = $builder->getQuery()->getResult();
+
+        $wireIds = $pivotParents->wireIds($type);
+        $counts = \array_fill_keys($wireIds, 0);
+        foreach ($rows as $row) {
+            $position = $pivotParents->positionOf($row['parent_id'] ?? null);
+            $wireId = $position === null ? null : $wireIds[$position] ?? null;
+            if ($wireId !== null) {
+                $count = $row['related_count'] ?? 0;
+                $counts[$wireId] = \is_numeric($count) ? (int) $count : 0;
+            }
         }
 
         return $counts;
@@ -2269,8 +2328,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $relatedClass = $this->entityClassFor($relatedType);
         $relatedMetadata = $this->entityManager->getClassMetadata($relatedClass);
         $association = $this->pivotAssociation($relation, $parents[0], $relatedClass);
-        $parentMetadata = $this->entityManager->getClassMetadata($parents[0]::class);
-        [$parentKeys, $parent] = $this->pivotParentScope($parentMetadata, $parents, 'pivot.' . $association->parentProperty);
+        $pivotParents = $this->pivotParents($association, $parents);
 
         // Select the parent FK and the far FK as SCALARS (not the far entity object):
         // a "mixed" object result would DEDUP the far entity across rows under Doctrine's
@@ -2282,17 +2340,17 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $builder = $this->entityManager
             ->getRepository($association->entityClass)
             ->createQueryBuilder('pivot')
-            ->select(\sprintf('%s AS jsonapi_parent_id', $parent))
+            ->select(\sprintf('%s AS jsonapi_parent_id', $pivotParents->discriminator('pivot')))
             // The far member's own key, not the pivot's copy of it, which a
             // case-insensitive column may keep in another case.
             ->addSelect(\sprintf('%s AS jsonapi_far_id', DoctrineIdentifiers::path($relatedMetadata, 'far')))
-            ->innerJoin($relatedClass, 'far', 'WITH', DoctrineIdentifiers::joins('pivot.' . $association->farProperty, $relatedMetadata, 'far'))
-            ->andWhere(\sprintf('pivot.%s IN (:jsonapi_parents)', $association->parentProperty));
+            ->innerJoin($relatedClass, 'far', 'WITH', DoctrineIdentifiers::joins('pivot.' . $association->farProperty, $relatedMetadata, 'far'));
+        $pivotParents->scope($builder, 'pivot');
         // One row per distinct (parent, far member) — the per-parent twin of the
         // single-parent query's representative row (see {@see pivotQuery()}). Without an
         // id to pick it by, the rows are grouped, and DQL requires a GROUP BY to name a
         // result/identification variable, so each FK is grouped by its SELECT alias.
-        if (!$this->onePivotRowPerMember($builder, $association, \sprintf('IDENTITY(%1$s.%2$s) = IDENTITY(pivot.%2$s)', self::PIVOT_REPRESENTATIVE_ALIAS, $association->parentProperty))) {
+        if (!$this->onePivotRowPerMember($builder, $association, $pivotParents)) {
             $builder->groupBy('jsonapi_parent_id')->addGroupBy('jsonapi_far_id');
         }
 
@@ -2305,15 +2363,13 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             $builder->addSelect(\sprintf('pivot.%s AS pivot_%s', $field->column() ?? $field->name(), $field->name()));
         }
 
-        $this->ids->bindList($builder, 'jsonapi_parents', $parentMetadata, $parentKeys);
-
         /** @var list<array<int|string, mixed>> $rows */
         $rows = $builder->getQuery()->getResult();
 
         return $this->pivotMapByParent(
             $rows,
             $parentType,
-            $parents,
+            $pivotParents,
             $relatedType,
             $relation,
         );
@@ -2329,28 +2385,26 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      * declared pivot field is cast exactly as {@see pivotResult()} does.
      *
      * @param list<array<int|string, mixed>> $rows
-     * @param list<object>                   $parents
      *
      * @return array<string, array<string, array<string, mixed>>>
      */
     private function pivotMapByParent(
         array $rows,
         string $parentType,
-        array $parents,
+        PivotParents $parents,
         string $relatedType,
         RelationInterface $relation,
     ): array {
         $pivotFields = PivotFields::byName($relation);
         $relatedEncoder = $this->idEncoders->encoderFor($relatedType);
         $relatedMetadata = $this->entityManager->getClassMetadata($this->entityClassFor($relatedType));
-        $parentMetadata = $this->entityManager->getClassMetadata($parents[0]::class);
-        $parentWireIds = $this->parentWireIdsByKey($parents, $parentMetadata, $parentType);
+        $parentWireIds = $parents->wireIds($parentType);
 
         $farWireIdOf = $this->keys->reader($relatedType, $relatedMetadata, \array_map(static fn(array $row): mixed => $row['jsonapi_far_id'] ?? null, $rows));
         $map = [];
         foreach ($rows as $row) {
-            $parentKey = $this->comparableKey($parentMetadata, $row['jsonapi_parent_id'] ?? null);
-            $parentWireId = $parentKey === null ? null : $parentWireIds[$parentKey] ?? null;
+            $position = $parents->positionOf($row['jsonapi_parent_id'] ?? null);
+            $parentWireId = $position === null ? null : $parentWireIds[$position] ?? null;
             $farWireId = $farWireIdOf($row['jsonapi_far_id'] ?? null);
             if ($parentWireId === null || $farWireId === null) {
                 continue;
@@ -2431,7 +2485,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $idRows = $this->pivotBatchIdsQuery($relatedType, $parents, $relation, $criteria, $request)->getQuery()->getResult();
 
         $results = [];
-        foreach ($this->withFarEntities($this->pivotRowsByParent($idRows, $parentType, $parents), $relatedType, $request) as $wireId => $rows) {
+        foreach ($this->withFarEntities($this->pivotRowsByParent($idRows, $parentType, $parents, $relation, $relatedType), $relatedType, $request) as $wireId => $rows) {
             $results[$wireId] = $this->pivotResult($rows, $relatedType, $relation, null);
         }
 
@@ -2505,7 +2559,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
             return null;
         }
-        $byParent = $this->pivotRowsByParent($rows, $parentType, $parents);
+        $byParent = $this->pivotRowsByParent($rows, $parentType, $parents, $relation, $relatedType);
 
         if ($alternate !== null) {
             return $this->identifiedPivotPages($byParent, $window, $countable, $relatedType, $relation, $alternate);
@@ -2621,7 +2675,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
             return null;
         }
-        $byParent = $this->pivotRowsByParent($rows, $parentType, $parents);
+        $byParent = $this->pivotRowsByParent($rows, $parentType, $parents, $relation, $relatedType);
         $pages = $this->withFarEntities(\array_map(static fn(array $rows): array => \array_slice($rows, 0, $window->limit), $byParent), $relatedType, $request);
 
         $results = [];
@@ -2658,15 +2712,11 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         CollectionCriteria $criteria,
         JsonApiRequestInterface $request,
     ): RelatedBatch {
-        $parentMetadata = $this->entityManager->getClassMetadata($parents[0]::class);
-        $encoder = $this->idEncoders->encoderFor($parentType);
+        $association = $this->pivotAssociation($relation, $parents[0], $this->entityClassFor($relatedType));
 
         $results = [];
-        foreach ($parents as $parent) {
-            $wireId = $this->parentWireId($parentType, $parent, $parentMetadata);
-            if ($wireId !== null) {
-                $results[$wireId] = $this->fetchRelatedPivotCollection($relatedType, $parent, $relation, $criteria, $request);
-            }
+        foreach ($this->pivotParents($association, $parents)->wireIds($parentType) as $position => $wireId) {
+            $results[$wireId] = $this->fetchRelatedPivotCollection($relatedType, $parents[$position], $relation, $criteria, $request);
         }
 
         return new RelatedBatch($results);
@@ -2764,12 +2814,10 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $relatedClass = $this->entityClassFor($relatedType);
         $association = $this->pivotAssociation($relation, $parents[0], $relatedClass);
         $relatedMetadata = $this->entityManager->getClassMetadata($relatedClass);
-        $parentMetadata = $this->entityManager->getClassMetadata($parents[0]::class);
-
-        [$parentKeys, $parent] = $this->pivotParentScope($parentMetadata, $parents, 'pivot.' . $association->parentProperty);
+        $pivotParents = $this->pivotParents($association, $parents);
 
         $builder = $this->entityManager->createQueryBuilder()
-            ->select(\sprintf('%s AS %s', $parent, BatchScope::PARENT_DISCRIMINATOR_ALIAS))
+            ->select(\sprintf('%s AS %s', $pivotParents->discriminator('pivot'), BatchScope::PARENT_DISCRIMINATOR_ALIAS))
             ->addSelect(\sprintf('%s AS %s', DoctrineIdentifiers::path($relatedMetadata, self::ROOT_ALIAS), BatchScope::RELATED_DISCRIMINATOR_ALIAS))
             ->from($relatedClass, self::ROOT_ALIAS)
             ->innerJoin(
@@ -2777,14 +2825,13 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
                 'pivot',
                 'WITH',
                 DoctrineIdentifiers::joins('pivot.' . $association->farProperty, $relatedMetadata, self::ROOT_ALIAS),
-            )
-            ->andWhere(\sprintf('pivot.%s IN (:jsonapi_parents)', $association->parentProperty));
+            );
+        $pivotParents->scope($builder, 'pivot');
         IdsFirstQuery::ownJoin($builder, 'pivot');
-        if (!$this->onePivotRowPerMember($builder, $association, \sprintf('IDENTITY(%1$s.%2$s) = IDENTITY(pivot.%2$s)', self::PIVOT_REPRESENTATIVE_ALIAS, $association->parentProperty))) {
+        if (!$this->onePivotRowPerMember($builder, $association, $pivotParents)) {
             $builder->groupBy(BatchScope::PARENT_DISCRIMINATOR_ALIAS)
                 ->addGroupBy(\sprintf('%s.%s', self::ROOT_ALIAS, $relatedMetadata->getSingleIdentifierFieldName()));
         }
-        $this->ids->bindList($builder, 'jsonapi_parents', $parentMetadata, $parentKeys);
 
         foreach (PivotFields::storedFor($relation) as $field) {
             if ($field->isHidden()) {
@@ -2867,15 +2914,15 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
      *
      * @return array<string, list<array<int|string, mixed>>>
      */
-    private function pivotRowsByParent(array $rows, string $parentType, array $parents): array
+    private function pivotRowsByParent(array $rows, string $parentType, array $parents, RelationInterface $relation, string $relatedType): array
     {
-        $parentMetadata = $this->entityManager->getClassMetadata($parents[0]::class);
-        $wireIds = $this->parentWireIdsByKey($parents, $parentMetadata, $parentType);
+        $pivotParents = $this->pivotParents($this->pivotAssociation($relation, $parents[0], $this->entityClassFor($relatedType)), $parents);
+        $wireIds = $pivotParents->wireIds($parentType);
 
         $grouped = \array_fill_keys(\array_values($wireIds), []);
         foreach ($rows as $row) {
-            $key = $this->comparableKey($parentMetadata, $row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null);
-            $wireId = $key === null ? null : $wireIds[$key] ?? null;
+            $position = $pivotParents->positionOf($row[BatchScope::PARENT_DISCRIMINATOR_ALIAS] ?? null);
+            $wireId = $position === null ? null : $wireIds[$position] ?? null;
             if ($wireId !== null) {
                 $grouped[$wireId][] = $row;
             }
@@ -2884,61 +2931,8 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         return $grouped;
     }
 
-    /**
-     * Each parent's wire id, keyed by its {@see comparableKey()}, so a pivot row's parent
-     * column finds its parent whatever form the column keeps the key in.
-     *
-     * @param list<object>                                $parents
-     * @param \Doctrine\ORM\Mapping\ClassMetadata<object> $parentMetadata
-     *
-     * @return array<string, string>
-     */
-    private function parentWireIdsByKey(array $parents, \Doctrine\ORM\Mapping\ClassMetadata $parentMetadata, string $parentType): array
-    {
-        $wireIds = [];
-        foreach ($parents as $parent) {
-            $value = $this->ids->valueOf($parentMetadata, $parent);
-            $key = $this->comparableKey($parentMetadata, $value);
-            $wireId = $this->keys->wireIdOf($parentType, $parentMetadata, $parent);
-            if ($key !== null && $wireId !== null) {
-                $wireIds[$key] = $wireId;
-            }
-        }
 
-        return $wireIds;
-    }
 
-    /**
-     * The key of an id of `$metadata` in any form, with a uuid-like key in lower case, as
-     * a case-insensitive column compares it. Null when the value is no such id.
-     *
-     * @param \Doctrine\ORM\Mapping\ClassMetadata<object> $metadata
-     */
-    private function comparableKey(\Doctrine\ORM\Mapping\ClassMetadata $metadata, mixed $value): ?string
-    {
-        $key = $this->ids->key($metadata, $value);
-
-        return $key === null ? null : StoredIdForms::comparable($key);
-    }
-
-    /**
-     * The keys to bind for `$parents` on the pivot's parent column at `$path`, each in
-     * every case a text column may keep a uuid-like key in, and the DQL a query reads that
-     * column by as each row's parent: lower-cased where those forms differ only in case,
-     * so one parent whose rows keep its key in both cases is one partition and one group.
-     *
-     * @param \Doctrine\ORM\Mapping\ClassMetadata<object> $parentMetadata
-     * @param list<object>                                $parents
-     *
-     * @return array{list<mixed>, string}
-     */
-    private function pivotParentScope(\Doctrine\ORM\Mapping\ClassMetadata $parentMetadata, array $parents, string $path): array
-    {
-        [$keys, $differ] = DoctrineIdentifiers::caseForms(\array_map(fn(object $parent): mixed => $this->ids->valueOf($parentMetadata, $parent), $parents));
-        $column = \sprintf('IDENTITY(%s)', $path);
-
-        return [$keys, $differ && $this->ids->storesAsText($this->ids->type($parentMetadata)) ? \sprintf('LOWER(%s)', $column) : $column];
-    }
 
     /**
      * The EXISTING pivot meta for the parent's pivot relation — the validation
@@ -3002,15 +2996,14 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
                 'pivot',
                 'WITH',
                 DoctrineIdentifiers::joins('pivot.' . $association->farProperty, $relatedMetadata, self::ROOT_ALIAS),
-            )
-            ->andWhere(\sprintf('pivot.%s IN (:jsonapi_parent)', $association->parentProperty));
+            );
+        $pivotParent = $this->pivotParents($association, [$parent], single: true);
+        $pivotParent->scope($builder, 'pivot');
         IdsFirstQuery::ownJoin($builder, 'pivot');
         // One row per distinct far member — see the docblock (duplicate membership).
-        if (!$this->onePivotRowPerMember($builder, $association, \sprintf('%s.%s IN (:jsonapi_parent)', self::PIVOT_REPRESENTATIVE_ALIAS, $association->parentProperty))) {
+        if (!$this->onePivotRowPerMember($builder, $association, $pivotParent)) {
             $builder->groupBy(\sprintf('%s.%s', self::ROOT_ALIAS, $idField));
         }
-        $parentMetadata = $this->entityManager->getClassMetadata($parent::class);
-        $this->ids->bindList($builder, 'jsonapi_parent', $parentMetadata, DoctrineIdentifiers::caseForms([$this->ids->valueOf($parentMetadata, $parent)])[0]);
 
         foreach (PivotFields::storedFor($relation) as $field) {
             // A hidden pivot field (core hidden()) is never rendered in the pivot
@@ -3029,33 +3022,41 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
     /**
      * Keeps one association row per parent and far member on a pivot query, `pivot` its
-     * association alias: the row with the least id among the rows `$sameParent` (DQL over
-     * {@see PIVOT_REPRESENTATIVE_ALIAS}) pairs with the same far member. Every pivot
+     * association alias: the row with the least id among those of the same parent and far
+     * member. Every pivot
      * column then reads that one row, so a strict engine needs no aggregate and a filter,
      * sort or keyset on a pivot column reads the row the page renders. An association
      * keyed by its parent and far member holds one row per pair already. False when the
-     * association has no single id to pick the row by, so the caller groups instead.
+     * association has no single id to pick the row by, so the caller groups instead. An
+     * inverse relation's rows keyed by several fields are picked by those fields in turn.
      */
-    private function onePivotRowPerMember(QueryBuilder $builder, PivotAssociation $association, string $sameParent): bool
+    private function onePivotRowPerMember(QueryBuilder $builder, PivotAssociation $association, PivotParents $parents): bool
     {
         $metadata = $this->entityManager->getClassMetadata($association->entityClass);
         $fields = $metadata->getIdentifierFieldNames();
         $pair = [$association->parentProperty, $association->farProperty];
-        if (\count($fields) === 2 && \array_diff($fields, $pair) === []) {
+        if ($association->inverse === null && \count($fields) === 2 && \array_diff($fields, $pair) === []) {
             return true;
         }
-        if ($metadata->isIdentifierComposite) {
+        if ($association->inverse === null && $metadata->isIdentifierComposite) {
             return false;
         }
 
+        // The owner is the same on both rows, so only the other fields can tell them apart.
+        $lower = '';
+        foreach (\array_reverse(\array_values($metadata->isIdentifierComposite ? \array_diff($fields, [$association->farProperty]) : $fields)) as $field) {
+            $own = DoctrineIdentifiers::fieldPath($metadata, self::PIVOT_REPRESENTATIVE_ALIAS, $field);
+            $other = DoctrineIdentifiers::fieldPath($metadata, 'pivot', $field);
+            $lower = $lower === '' ? \sprintf('%s < %s', $own, $other) : \sprintf('(%1$s < %2$s OR (%1$s = %2$s AND %3$s))', $own, $other, $lower);
+        }
+
         $builder->andWhere(\sprintf(
-            'NOT EXISTS (SELECT 1 FROM %1$s %2$s WHERE %3$s AND IDENTITY(%2$s.%4$s) = IDENTITY(pivot.%4$s) AND %5$s < %6$s)',
+            'NOT EXISTS (SELECT 1 FROM %1$s %2$s WHERE %3$s AND IDENTITY(%2$s.%4$s) = IDENTITY(pivot.%4$s) AND %5$s)',
             $association->entityClass,
             self::PIVOT_REPRESENTATIVE_ALIAS,
-            $sameParent,
+            $parents->sameParent(self::PIVOT_REPRESENTATIVE_ALIAS, 'pivot'),
             $association->farProperty,
-            DoctrineIdentifiers::path($metadata, self::PIVOT_REPRESENTATIVE_ALIAS),
-            DoctrineIdentifiers::path($metadata, 'pivot'),
+            $lower,
         ));
 
         return true;
@@ -3155,6 +3156,16 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         \assert($this->pivotAssociations !== null);
 
         return $this->pivotAssociations->resolve($relation, $parent, $relatedClass);
+    }
+
+    /**
+     * How the association's rows name `$parents`. With `$single` one parent is read alone.
+     *
+     * @param list<object> $parents
+     */
+    private function pivotParents(PivotAssociation $association, array $parents, bool $single = false): PivotParents
+    {
+        return PivotParents::of($this->entityManager, $this->ids, $this->keys, $this->idEncoders, $association, $parents, $single);
     }
 
     /**

@@ -114,6 +114,8 @@ use haddowg\JsonApiBundle\DataProvider\FetchesByIdsInterface;
 use haddowg\JsonApiBundle\DataProvider\FilterPaths;
 use haddowg\JsonApiBundle\DataProvider\InMemoryDataProvider;
 use haddowg\JsonApiBundle\DataProvider\PivotAwareProviderInterface;
+use haddowg\JsonApiBundle\DataProvider\PivotCollectionResult;
+use haddowg\JsonApiBundle\DataProvider\PivotCursorCollectionResult;
 use haddowg\JsonApiBundle\DataProvider\PivotFields;
 use haddowg\JsonApiBundle\DataProvider\Polymorphism;
 use haddowg\JsonApiBundle\DataProvider\RelatedIncludeBatcher;
@@ -1012,6 +1014,9 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             // provider) a pivot key stays unrecognised (400).
             $pivot = $relatedProvider instanceof PivotAwareProviderInterface
                 && $relatedProvider->supportsPivot($relatedType, $relation);
+            // An inverse relation whose owners are scanned in memory carries its pivot values
+            // with its page too, but takes no pivot filter or sort.
+            $scanned = $this->readRouter?->scansInverse($relation) === true;
 
             // The related-collection endpoint resolves `?filter`/`?sort` against the
             // related resource's vocabulary *merged* with the relation's own scoped
@@ -1045,10 +1050,8 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             // same 400 (docs/data-layer.md).
             $this->validateFilterValues($operation->queryParameters()->filter, $criteria->filters, $criteria->request, $criteria->paths);
 
-            if ($pivot) {
-                \assert($relatedProvider instanceof PivotAwareProviderInterface);
-                $pivotResult = $relatedProvider
-                    ->fetchRelatedPivotCollection($relatedType, $parent, $relation, $criteria, $request);
+            if ($pivot || $scanned) {
+                $pivotResult = $this->pivotPage($server, $type, $parent, $relation, $relatedType, $relatedProvider, $criteria, $request);
 
                 $items = \is_array($pivotResult->items) ? \array_values($pivotResult->items) : \iterator_to_array($pivotResult->items, false);
                 $this->windowRelatedItems($server, $relatedType, $items, $request);
@@ -1525,7 +1528,10 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         // rebinds this one relationship's linkage to a PivotMetaSerializer over the
         // WINDOWED pivot map — the two compose because PivotSubstitutingResolver delegates
         // the linkage/pagination seams to the Server.
-        if ($relatedProvider instanceof PivotAwareProviderInterface && $relatedProvider->supportsPivot($relatedType, $relation)) {
+        // An inverse relation whose owners are scanned in memory renders the same way, with no
+        // pivot filter or sort.
+        $scanned = $relatedProvider !== null && $this->readRouter?->scansInverse($relation) === true;
+        if ($relatedProvider !== null && ($scanned || ($relatedProvider instanceof PivotAwareProviderInterface && $relatedProvider->supportsPivot($relatedType, $relation)))) {
             $request = $this->jsonApiRequest($operation->context());
             $relatedResource = $this->types->resourceFor($server, $relatedType);
             $paginator = $this->relationCriteria->paginatorFor($relation, $relatedResource, $server);
@@ -1550,7 +1556,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
                 $relatedResource,
                 $relation,
                 $window,
-                includePivotFields: true,
+                includePivotFields: !$scanned,
                 wantsCount: $relWantsCount,
                 request: $request,
                 resources: $server,
@@ -1558,8 +1564,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             );
             $this->validateFilterValues($operation->queryParameters()->filter, $criteria->filters, $criteria->request, $criteria->paths);
 
-            $pivotResult = $relatedProvider
-                ->fetchRelatedPivotCollection($relatedType, $parent, $relation, $criteria, $request);
+            $pivotResult = $this->pivotPage($server, $type, $parent, $relation, $relatedType, $relatedProvider, $criteria, $request);
             $items = \is_array($pivotResult->items) ? \array_values($pivotResult->items) : \iterator_to_array($pivotResult->items, false);
 
             // Linkage-only response (IdentifierResponse) — a relationship endpoint carries no
@@ -1713,6 +1718,26 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         }
 
         return IdentifierResponse::forRelationship($parent, $server->serializerFor($type), $relationshipName);
+    }
+
+    /**
+     * `$parent`'s page of a pivot relation with its pivot values: the related type's
+     * provider's pivot query, or for an inverse relation whose provider runs none, the scan
+     * of its owners.
+     *
+     * @param \haddowg\JsonApiBundle\DataProvider\DataProviderInterface<object> $relatedProvider
+     *
+     * @return PivotCollectionResult<object>|PivotCursorCollectionResult<object>
+     */
+    private function pivotPage(Server $server, string $type, object $parent, RelationInterface $relation, string $relatedType, \haddowg\JsonApiBundle\DataProvider\DataProviderInterface $relatedProvider, CollectionCriteria $criteria, JsonApiRequestInterface $request): PivotCollectionResult|PivotCursorCollectionResult
+    {
+        if ($this->readRouter?->scansInverse($relation) === true) {
+            return $this->readRouter->inversePages($server, $type, [$parent], $relation, $criteria, $request)[0];
+        }
+
+        \assert($relatedProvider instanceof PivotAwareProviderInterface);
+
+        return $relatedProvider->fetchRelatedPivotCollection($relatedType, $parent, $relation, $criteria, $request);
     }
 
     /**
@@ -2507,7 +2532,9 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             // Without pivot storage there is no map: the computed fields render off each parent.
             $maps[$relation->name()] = $stored
                 ? new PivotMapBatch(
-                    static fn(array $parents): array => $relatedProvider->fetchRelatedPivotMapBatch($type, $relatedType, $parents, $relation),
+                    fn(array $parents): array => $this->readRouter?->scansInverse($relation) === true
+                        ? $this->readRouter->inversePivotMaps($server, $type, $parents, $relation, $request)
+                        : $relatedProvider->fetchRelatedPivotMapBatch($type, $relatedType, $parents, $relation),
                     $items,
                     $relatedProvider::class,
                     $this->idEncoders?->encoderFor($type),
@@ -4248,7 +4275,8 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
 
                 continue;
             }
-            if (!$relation instanceof BelongsToMany || $relation->pivotFields() === []) {
+            // An inverse relation is never written, so its pivot is never merged.
+            if (!$relation instanceof BelongsToMany || $relation->isInverse() || $relation->pivotFields() === []) {
                 continue;
             }
 

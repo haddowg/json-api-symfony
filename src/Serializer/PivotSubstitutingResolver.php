@@ -6,6 +6,7 @@ namespace haddowg\JsonApiBundle\Serializer;
 
 use haddowg\JsonApi\Exception\NoResourceRegistered;
 use haddowg\JsonApi\Resource\AbstractResource;
+use haddowg\JsonApi\Resource\BindsInverseRelationsInterface;
 use haddowg\JsonApi\Resource\DeclaresFetchOneTypesInterface;
 use haddowg\JsonApi\Resource\DeclaresRelatedOnlyTypesInterface;
 use haddowg\JsonApi\Resource\DeclaresSingletonTypesInterface;
@@ -46,8 +47,9 @@ use haddowg\JsonApi\Serializer\SerializerInterface;
  * authorizer, read-only attribute rejection, related-only types and singleton types through, so the linkage it
  * builds renders in the server's zone, is withheld from a caller the relation's read
  * expression refuses, and a resource it resolves keeps its server's write rules and links.
+ * It binds an inverse relation as the inner resolver does.
  */
-final class PivotSubstitutingResolver implements SerializerResolverInterface, ProvidesResourcesInterface, ProvidesOutputTimezoneInterface, ProvidesRelationAuthorizerInterface, ProvidesStorageCastInterface, RejectsReadOnlyAttributesInterface, RejectsReadOnlyRelationshipsInterface, DeclaresRelatedOnlyTypesInterface, DeclaresFetchOneTypesInterface, DeclaresSingletonTypesInterface
+final class PivotSubstitutingResolver implements SerializerResolverInterface, ProvidesResourcesInterface, ProvidesOutputTimezoneInterface, ProvidesRelationAuthorizerInterface, ProvidesStorageCastInterface, RejectsReadOnlyAttributesInterface, RejectsReadOnlyRelationshipsInterface, DeclaresRelatedOnlyTypesInterface, DeclaresFetchOneTypesInterface, DeclaresSingletonTypesInterface, BindsInverseRelationsInterface
 {
     /**
      * @param array<string, SerializerInterface> $substitutes the serializers of further types to substitute, keyed by type
@@ -146,6 +148,16 @@ final class PivotSubstitutingResolver implements SerializerResolverInterface, Pr
     public function isSingleton(string $type): bool
     {
         return $this->inner instanceof DeclaresSingletonTypesInterface && $this->inner->isSingleton($type);
+    }
+
+    public function standaloneRelations(string $type): array
+    {
+        return $this->inner instanceof BindsInverseRelationsInterface ? $this->inner->standaloneRelations($type) : [];
+    }
+
+    public function bindRelations(string $type, iterable $relations): array
+    {
+        return $this->inner instanceof BindsInverseRelationsInterface ? $this->inner->bindRelations($type, $relations) : \array_values(\is_array($relations) ? $relations : \iterator_to_array($relations, false));
     }
 
     public function resolveSingletonId(string $type, SingletonContext $context): ?string

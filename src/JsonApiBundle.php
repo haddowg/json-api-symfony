@@ -1552,6 +1552,7 @@ final class JsonApiBundle extends AbstractBundle
                     // Doctrine application that maps an entity, else null.
                     '$storageCast' => service(DoctrineDecimalStorageCast::class)->nullOnInvalid(),
                     '$relatedReads' => service(\haddowg\JsonApiBundle\DataProvider\RelatedReadRouter::class),
+                    '$relations' => service(\haddowg\JsonApiBundle\Server\RelationsRegistry::class),
                     // The per-request count seam holder: a stable
                     // service threaded into the memoized Server once, whose batched
                     // backing the handler swaps per read so the render emits

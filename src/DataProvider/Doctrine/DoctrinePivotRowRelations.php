@@ -96,7 +96,14 @@ final class DoctrinePivotRowRelations implements PivotRowRelations
 
         $parentClass = $this->entityClassByType[$parentType] ?? null;
         $farClass = $this->entityClassByType[$relation->relatedTypes()[0] ?? ''] ?? null;
-        if ($this->pivotAssociations === null || $parentClass === null || $farClass === null) {
+        if ($this->pivotAssociations === null || $farClass === null) {
+            return null;
+        }
+        // An inverse relation's rows name their parent by type and key, so it need not be an entity.
+        if ($relation->isInverse()) {
+            return $this->pivotAssociations->discoverInverse($relation, $farClass);
+        }
+        if ($parentClass === null) {
             return null;
         }
 

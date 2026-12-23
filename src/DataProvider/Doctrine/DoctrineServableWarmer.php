@@ -40,6 +40,7 @@ use haddowg\JsonApi\Resource\Sort\SortDirective;
 use haddowg\JsonApi\Resource\Sort\SortInterface;
 use haddowg\JsonApi\Resource\Through\PivotRowRelations;
 use haddowg\JsonApi\Resource\Through\ReachesThrough;
+use haddowg\JsonApi\Serializer\RelationInverseValidator;
 use haddowg\JsonApiBundle\Action\ActionRegistry;
 use haddowg\JsonApiBundle\DataProvider\DataProviderRegistry;
 use haddowg\JsonApiBundle\DataProvider\Doctrine\Filter\WhereHasMatching;
@@ -103,7 +104,8 @@ use Symfony\Component\HttpKernel\CacheWarmer\CacheWarmerInterface;
  *    ever set by a create, and a `relatedOnly` type that no relation and no action response
  *    reaches, such as one only an action takes as input, is never rendered at all. A
  *    `belongsToMany` with stored pivot fields reads its association entity through the
- *    parent's mapping, so it can't be declared on such a type at all. A to-one is read off
+ *    parent's mapping, so it can't be declared on such a type at all. An inverse relation
+ *    (`inverseOf()`) reads link rows by the parent's type and key, so it can. A to-one is read off
  *    the model and narrowed by the related scope, so it passes.
  */
 final class DoctrineServableWarmer implements CacheWarmerInterface
@@ -154,6 +156,13 @@ final class DoctrineServableWarmer implements CacheWarmerInterface
     {
         foreach ($this->serverNames as $serverName) {
             $server = $this->servers->get($serverName);
+
+            // Every type's inverse relations first, since another type's filter may cross one.
+            foreach (\array_keys($this->descriptors->forServer($serverName)) as $type) {
+                if ($type !== '') {
+                    $this->guardInverseRows($serverName, $type);
+                }
+            }
 
             foreach (\array_keys($this->descriptors->forServer($serverName)) as $type) {
                 if ($type !== '') {
@@ -220,6 +229,76 @@ final class DoctrineServableWarmer implements CacheWarmerInterface
     }
 
     /**
+     * Asserts the link rows of each inverse relation of `$type`, hidden ones included, map
+     * as a query needs them: an entity with the owner as a `ManyToOne`, and the type, the id
+     * and every stored pivot field as fields. The parent's key must be one value, so a
+     * parent entity can't have a composite identifier. Core's {@see RelationInverseValidator}
+     * runs first, so an inverse nothing backs is named as one here, whichever warmer runs
+     * first, rather than by the first filter that crosses it.
+     */
+    private function guardInverseRows(string $serverName, string $type): void
+    {
+        $server = $this->servers->get($serverName);
+        $relations = $this->typeMetadata->allRelationsFor($server, $type);
+        (new RelationInverseValidator($server))->validateRelations($type, $relations);
+        foreach ($relations as $relation) {
+            if (!RelatedReadRouter::isInverse($relation) || !$this->queriesInverse($relation)) {
+                continue;
+            }
+
+            $this->pivotAssociations->discoverInverse($relation, $this->entityClassByType[$relation->relatedTypes()[0]]);
+            $member = $this->entityClassByType[$type] ?? null;
+            if ($member !== null && $this->entityManager->getClassMetadata($member)->isIdentifierComposite) {
+                throw new \LogicException(\sprintf(
+                    'Relation "%s" on resource type "%s" is an inverse, whose link rows hold one key for each "%s", but %s has a composite identifier.',
+                    $relation->name(),
+                    $type,
+                    $type,
+                    $member,
+                ));
+            }
+        }
+    }
+
+    /**
+     * Whether the Doctrine provider serves the owners an inverse relation lists, so it
+     * queries their link rows.
+     */
+    private function queriesInverse(RelationInterface $relation): bool
+    {
+        $ownerType = $relation->relatedTypes()[0] ?? '';
+
+        return isset($this->entityClassByType[$ownerType])
+            && ($this->providers === null || ($this->providers->supportsType($ownerType) && $this->providers->forType($ownerType) instanceof DoctrineDataProvider));
+    }
+
+    /**
+     * Refuses a filter's hop over an inverse relation whose link rows SQL can't join to
+     * `$current`, the entity the hop starts from.
+     *
+     * @param ClassMetadata<object>             $current
+     * @param \Closure(string): \LogicException $refuse
+     */
+    private function guardInverseHop(string $serverName, BelongsToMany $relation, ClassMetadata $current, \Closure $refuse): void
+    {
+        $ownerType = $relation->relatedTypes()[0];
+        if (!isset($this->entityClassByType[$ownerType])) {
+            throw $refuse(\sprintf('the relation "%s" lists "%s", which no Doctrine entity maps.', $relation->name(), $ownerType));
+        }
+
+        $association = $this->pivotAssociations->discoverInverse($relation, $this->entityClassByType[$ownerType]);
+        $rows = $association->inverse;
+        \assert($rows !== null);
+        $alternateKey = $rows->storesAlternateKeys() ? DoctrineAlternateKeys::alternateField($current, $this->idEncoders?->idFieldOf($rows->memberType, $serverName)) : null;
+        if (!(new InverseRowJoin($this->entityManager))->comparable($association, $current, $alternateKey)) {
+            throw $refuse(\sprintf('the id field "%s" of %s, which the relation "%s" reads, has a type SQL can\'t compare with the key of %s.', $rows->idField(), $association->entityClass, $relation->name(), $current->getName()));
+        }
+        if ($this->scopesOutsideDoctrine($ownerType, $relation)) {
+            throw $refuse(\sprintf('the type "%s" is scoped by a provider other than Doctrine, whose scope a Doctrine query cannot apply to the rows it reaches.', $ownerType));
+        }
+    }
+
+    /**
      * Asserts each relation of `$type` into an entity-mapped type has a way to its rows: a
      * foreign key the related entity maps, or, on a type no entity maps, a to-many read off
      * the parent model that no query extension scopes, or an `extractUsing()` closure.
@@ -251,7 +330,7 @@ final class DoctrineServableWarmer implements CacheWarmerInterface
                 continue;
             }
 
-            if ($parentClass !== null || !$relation instanceof HasMany) {
+            if ($parentClass !== null || !$relation instanceof HasMany || RelatedReadRouter::isInverse($relation)) {
                 continue;
             }
 
@@ -455,7 +534,7 @@ final class DoctrineServableWarmer implements CacheWarmerInterface
         $server = $this->servers->get($serverName);
         $pivotRows = $this->providers !== null ? new PivotRowRelationRouter($this->providers) : null;
         $paths = FilterPaths::of($server, $resource, pivotRows: $pivotRows);
-        $this->guardThroughOf($type, null, [...$resource->allFilters(), ...$resource->allSorts(), ...\array_map(static fn(SortDirective $d): SortInterface => $d->sort, $resource->defaultSort())], $metadata, $paths);
+        $this->guardThroughOf($serverName, $type, null, [...$resource->allFilters(), ...$resource->allSorts(), ...\array_map(static fn(SortDirective $d): SortInterface => $d->sort, $resource->defaultSort())], $metadata, $paths);
 
         foreach ($resource->allFields() as $relation) {
             if (!$relation instanceof RelationInterface || \count($relation->relatedTypes()) !== 1) {
@@ -468,7 +547,7 @@ final class DoctrineServableWarmer implements CacheWarmerInterface
             }
 
             $declared = [...$relation->allFilters(), ...$relation->sorts(), ...\array_map(static fn(SortDirective $d): SortInterface => $d->sort, $relation instanceof DefaultSortedRelationInterface ? $relation->defaultSort() : [])];
-            $this->guardThroughOf($type, $relation, $declared, $this->entityManager->getClassMetadata($this->entityClassByType[$relatedType]), FilterPaths::of($server, $related, $type, relation: $relation, pivotRows: $pivotRows));
+            $this->guardThroughOf($serverName, $type, $relation, $declared, $this->entityManager->getClassMetadata($this->entityClassByType[$relatedType]), FilterPaths::of($server, $related, $type, relation: $relation, pivotRows: $pivotRows));
             if ($pivotRows !== null && $relation instanceof PivotRelationInterface) {
                 $this->guardDeprecatedPivotPaths($type, $relation, $relation->allFilters(), $pivotRows);
             }
@@ -525,13 +604,25 @@ final class DoctrineServableWarmer implements CacheWarmerInterface
      * @param list<FilterInterface|SortInterface> $declared
      * @param ClassMetadata<object>               $metadata the entity the filters and sorts run against
      */
-    private function guardThroughOf(string $type, ?RelationInterface $owner, array $declared, ClassMetadata $metadata, ?FilterPaths $paths): void
+    private function guardThroughOf(string $serverName, string $type, ?RelationInterface $owner, array $declared, ClassMetadata $metadata, ?FilterPaths $paths): void
     {
         foreach ($declared as $item) {
             if ($item instanceof WhereGroup) {
-                $this->guardThroughOf($type, $owner, $item->children, $metadata, $paths);
+                $this->guardThroughOf($serverName, $type, $owner, $item->children, $metadata, $paths);
 
                 continue;
+            }
+            if ($item instanceof WhereHas || $item instanceof WhereDoesntHave) {
+                $crossed = $paths?->relationAt($item->relationship);
+                if ($crossed !== null && $item->throughRelations() === null && RelatedReadRouter::isInverse($crossed)) {
+                    $this->guardInverseHop($serverName, $crossed, $metadata, static fn(string $why): \LogicException => new \LogicException(\sprintf(
+                        'The JSON:API resource for type "%s" declares the filter "%s"%s, which the Doctrine provider cannot run: %s',
+                        $type,
+                        $item->key(),
+                        $owner !== null ? \sprintf(' of relation "%s"', $owner->name()) : '',
+                        $why,
+                    )));
+                }
             }
             // An id filter keyed by a relation reaches through it once resolved.
             if (!$item instanceof ReachesThrough || $paths === null || ($item->throughRelations() === null && !$item instanceof WhereIdIn && !$item instanceof WhereIdNotIn)) {
@@ -564,6 +655,12 @@ final class DoctrineServableWarmer implements CacheWarmerInterface
 
                     continue;
                 }
+                if (RelatedReadRouter::isInverse($hop->relation)) {
+                    $this->guardInverseHop($serverName, $hop->relation, $current, $refuse);
+                    $current = $this->entityManager->getClassMetadata($this->entityClassByType[$hop->relatedType()]);
+
+                    continue;
+                }
                 $relatedType = $hop->relatedType();
                 if (!isset($this->entityClassByType[$relatedType])) {
                     throw $refuse(\sprintf('the relation "%s" reaches the type "%s", which no Doctrine entity maps.', $hop->relation->name(), $relatedType));
@@ -588,6 +685,11 @@ final class DoctrineServableWarmer implements CacheWarmerInterface
             }
 
             $leafRelation = $path->leafRelation();
+            if ($leafRelation !== null && RelatedReadRouter::isInverse($leafRelation)) {
+                $this->guardInverseHop($serverName, $leafRelation, $current, $refuse);
+
+                continue;
+            }
             $leafColumn = $leafRelation !== null ? ($leafRelation->column() ?? $leafRelation->name()) : $path->leafColumn();
             if ($leafRelation === null && $path->leafId() !== null) {
                 $leafColumn = DoctrineIdentifiers::idField($current, $leafColumn);
@@ -615,8 +717,12 @@ final class DoctrineServableWarmer implements CacheWarmerInterface
         $relation = $hop->relation;
         $relatedType = $hop->relatedType();
         // Only a stored pivot field's rows are walked by a path yet.
-        if (!$relation instanceof BelongsToMany || $relation->storedPivotFields() === [] || !isset($this->entityClassByType[$relatedType])) {
+        if (!$relation instanceof BelongsToMany || ($relation->storedPivotFields() === [] && !$relation->isInverse()) || !isset($this->entityClassByType[$relatedType])) {
             throw $refuse(\sprintf('the Doctrine provider reads the pivot rows of a BelongsToMany with stored pivot fields over an association entity, and "%s" is not one.', $relation->name()));
+        }
+        // An inverse relation's rows name their parent by type and key, so it need not be an entity.
+        if ($relation->isInverse()) {
+            return $this->entityManager->getClassMetadata($this->pivotAssociations->discoverInverse($relation, $this->entityClassByType[$relatedType])->entityClass);
         }
         $parentClass = $from?->getName() ?? $this->entityClassByType[$hop->parentType] ?? null;
         if ($parentClass === null) {

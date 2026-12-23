@@ -218,6 +218,7 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
      * @param (\Closure(string): ?class-string)|null                            $entityClassFor the entity class serving a type, whose query extensions scope the targets a WhereMorph of that type matches
      * @param (\Closure(RelationInterface, string, list<string>): ?list<mixed>)|null $storedKeys the keys a morph relation stores for the decoded ids a WhereMorph selects of a type whose Id reads an alternate key, or null when it stores those ids
      * @param (\Closure(RelationInterface, string, \Closure(): list<mixed>, ?\haddowg\JsonApi\Request\JsonApiRequestInterface): ?list<mixed>)|null $admitStored the stored keys among those given whose targets of a type with an alternate key its scope admits, or null when the type has none
+     * @param (\Closure(string): array{?string, ?IdEncoderInterface})|null     $keyOf        the field holding a type's alternate key, or null when it has none, and its id encoder, which join an inverse relation's link rows to a row of that type
      */
     public function __construct(
         iterable $arms = [],
@@ -228,6 +229,7 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
         private readonly ?\Closure $storedKeys = null,
         private readonly ?\Closure $admitStored = null,
         private readonly ?object $provider = null,
+        private readonly ?\Closure $keyOf = null,
     ) {
         $this->arms = \is_array($arms) ? \array_values($arms) : \iterator_to_array($arms, false);
         $this->dates = new NaiveDateTimeStorage();
@@ -961,6 +963,10 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
     {
         $criteria = $filter->criteria;
         $build = $filter->build;
+        $relation = $this->paths?->relationAt($filter->relationship);
+        if ($relation instanceof BelongsToMany && $relation->isInverse()) {
+            throw self::matchingAcrossInverse($filter, $relation);
+        }
 
         $exists = $query->expr()->exists(
             $this->existsSubquery(
@@ -990,6 +996,21 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
         );
 
         return $query->andWhere($exists);
+    }
+
+    /**
+     * The refusal of a {@see WhereHasMatching} over an inverse relation, whose members are
+     * reached through another type's link rows.
+     */
+    public static function matchingAcrossInverse(WhereHasMatching $filter, BelongsToMany $relation): \LogicException
+    {
+        return new \LogicException(\sprintf(
+            'Filter "%s" is a WhereHasMatching over "%s", the inverse of the relation "%s", which it can\'t cross. Use WhereHas, or a filter with ->through(\'%s\').',
+            $filter->key(),
+            $relation->name(),
+            $relation->inverseOf(),
+            $relation->name(),
+        ));
     }
 
     /**
@@ -1076,6 +1097,11 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
         if ($foreignKey !== null) {
             // A relation read through a foreign key reaches the rows whose key names the owner.
             $subQuery->andWhere($this->correlateForeignKey($query, $foreignKey[0], $relations[0] ?? null, $relatedMetadata, $relatedAlias, $ownerMetadata, $alias));
+        } elseif ($pivot?->inverse !== null) {
+            // An inverse's members own the link rows that name the owner.
+            $rowAlias = $stem . '_row';
+            $subQuery->innerJoin($pivot->entityClass, $rowAlias, 'WITH', DoctrineIdentifiers::joins($rowAlias . '.' . $pivot->farProperty, $relatedMetadata, $relatedAlias))
+                ->andWhere($this->joinsParent($query, $pivot, $rowAlias, $ownerMetadata, $alias));
         } elseif ($pivot !== null) {
             // A pivot's members are the far ids of the owner's association rows.
             $rowAlias = $stem . '_row';
@@ -1193,7 +1219,7 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
         if ($pivot !== null) {
             $rowAlias = $nextAlias . '_row';
             $subQuery
-                ->innerJoin($pivot->entityClass, $rowAlias, 'WITH', DoctrineIdentifiers::joins($rowAlias . '.' . $pivot->parentProperty, $metadata, $alias))
+                ->innerJoin($pivot->entityClass, $rowAlias, 'WITH', $this->joinsParent($bindOn ?? $subQuery, $pivot, $rowAlias, $metadata, $alias))
                 ->innerJoin(\sprintf('%s.%s', $rowAlias, $pivot->farProperty), $nextAlias);
 
             return [$nextAlias, $entityManager->getClassMetadata($entityManager->getClassMetadata($pivot->entityClass)->getAssociationTargetClass($pivot->farProperty))];
@@ -1203,6 +1229,33 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
         $subQuery->innerJoin(\sprintf('%s.%s', $alias, $association), $nextAlias);
 
         return [$nextAlias, $entityManager->getClassMetadata($metadata->getAssociationTargetClass($association))];
+    }
+
+    /**
+     * The condition joining a pivot's association rows under `$rowAlias` to the row under
+     * `$alias` whose relation it is: its `ManyToOne`, or on an inverse relation the stored
+     * type and key, their parameters bound on `$bindOn`, which executes the `EXISTS`.
+     *
+     * @param ClassMetadata<object> $metadata the entity `$alias` names
+     */
+    private function joinsParent(QueryBuilder $bindOn, PivotAssociation $pivot, string $rowAlias, ClassMetadata $metadata, string $alias): string
+    {
+        if ($pivot->inverse === null) {
+            return DoctrineIdentifiers::joins($rowAlias . '.' . $pivot->parentProperty, $metadata, $alias);
+        }
+
+        [$alternateKey, $encoder] = $this->keyOf !== null ? ($this->keyOf)($pivot->inverse->memberType) : [null, null];
+
+        return (new InverseRowJoin($bindOn->getEntityManager()))->condition(
+            $bindOn,
+            $pivot,
+            $rowAlias,
+            $metadata,
+            $alias,
+            $pivot->inverse->storesAlternateKeys() ? $alternateKey : null,
+            $encoder,
+            'jsonapi_inverse_hop_' . ++$this->subqueries,
+        );
     }
 
     /**
@@ -1343,7 +1396,8 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
 
         /** @var class-string $class */
         $class = $metadata->getName();
-        if (!$metadata->hasAssociation($segment)) {
+        // The entity's own association of an inverse relation's name is another relation.
+        if ($relation->isInverse() || !$metadata->hasAssociation($segment)) {
             return ($this->pivotAssociation)($relation, $class);
         }
         if (!$metadata->isCollectionValuedAssociation($segment)) {
