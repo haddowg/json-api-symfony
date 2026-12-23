@@ -5,4 +5,4 @@ The Doctrine load-state predicate reported a relation as loaded whenever its nam
 ## Consequences
 
 - An application that relied on the linkage rendering unasked declares the relation `withData()`.
-- A relation the predicate still cannot reason about keeps counting as loaded: an `extractUsing()` to-many with no association entity, and any value on a model that isn't a managed entity. An identified `MorphTo` or `MorphToMany` always renders its stored pairs, which is core's rule.
+- A relation the predicate still cannot reason about keeps counting as loaded: any value on a model that isn't a managed entity. An `extractUsing()` relation counted as loaded too until [ADR 0131](0131-a-computed-relation-is-lazy-until-something-asks-for-it.md). An identified `MorphTo` or `MorphToMany` always renders its stored pairs, which is core's rule.

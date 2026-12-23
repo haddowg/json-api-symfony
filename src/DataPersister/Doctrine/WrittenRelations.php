@@ -5,16 +5,17 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\DataPersister\Doctrine;
 
 /**
- * The pivot relations a request wrote, by the parent entity that holds them.
+ * The relations a request wrote whose value the parent entity doesn't hold under their
+ * own name, by that parent.
  *
- * A relation read through an association entity's rows is never held under its own name
- * on the parent, so nothing shows a write just set its members. A plain to-many's
- * collection does show it, and the write's response renders that linkage. This keeps the
- * same answer for a pivot relation.
+ * A relation read through an association entity's rows, or computed by `extractUsing()`,
+ * leaves nothing on the parent to show a write just set it. A plain to-many's collection
+ * does show it, and the write's response renders that linkage. This keeps the same answer
+ * for the others.
  *
  * @internal
  */
-final class WrittenPivotRelations
+final class WrittenRelations
 {
     /**
      * @var \WeakMap<object, array<string, true>>

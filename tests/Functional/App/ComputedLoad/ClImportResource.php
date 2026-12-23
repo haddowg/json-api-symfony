@@ -75,6 +75,7 @@ final class ClImportResource extends AbstractResource
                 })
                 ->identifierMeta($name)
                 ->countable()
+                ->withData()
                 ->readOnly(),
             HasMany::make('pagedReviewers', 'cl-users')
                 ->extractUsing(function (mixed $import): array {
@@ -85,6 +86,7 @@ final class ClImportResource extends AbstractResource
                         : [];
                 })
                 ->paginate(PagePaginator::make()->withDefaultPerPage(1))
+                ->withData()
                 ->readOnly(),
             BelongsTo::make('team', 'cl-teams')
                 ->extractUsing(function (mixed $import): ?object {

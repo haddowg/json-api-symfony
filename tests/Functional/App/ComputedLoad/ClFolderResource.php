@@ -8,6 +8,7 @@ use haddowg\JsonApi\Pagination\PagePaginator;
 use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\BelongsTo;
 use haddowg\JsonApi\Resource\Field\HasMany;
+use haddowg\JsonApi\Resource\Field\HasOne;
 use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\Str;
 use haddowg\JsonApiBundle\Attribute\AsJsonApiResource;
@@ -34,6 +35,33 @@ final class ClFolderResource extends AbstractResource
 
                     return $folder instanceof ClFolder ? $folder->imports : [];
                 })
+                ->withData()
+                ->readOnly(),
+            // Computed and lazy: its closure runs only when a document asks for the value.
+            HasMany::make('recent', 'cl-imports')
+                ->extractUsing(static function (mixed $folder): mixed {
+                    ClCalls::count('recent');
+
+                    return $folder instanceof ClFolder ? $folder->imports : [];
+                })
+                ->withoutRelationshipEndpoint()
+                ->readOnly(),
+            HasOne::make('keeper', 'cl-users')
+                ->extractUsing(function (mixed $folder): ?object {
+                    ClCalls::count('keeper');
+
+                    return $folder instanceof ClFolder ? $this->lookup->user($folder->ownerId) : null;
+                })
+                ->readOnly(),
+            // No endpoint, so no link: its data is all there is to render.
+            HasMany::make('unlinked', 'cl-imports')
+                ->extractUsing(static function (mixed $folder): mixed {
+                    ClCalls::count('unlinked');
+
+                    return $folder instanceof ClFolder ? $folder->imports : [];
+                })
+                ->withoutRelatedEndpoint()
+                ->withoutRelationshipEndpoint()
                 ->readOnly(),
             // A plain lazy association: its linkage renders once the collection is loaded.
             HasMany::make('imports', 'cl-imports')

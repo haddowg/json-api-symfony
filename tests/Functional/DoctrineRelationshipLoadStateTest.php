@@ -10,6 +10,7 @@ use Doctrine\ORM\Tools\SchemaTool;
 use haddowg\JsonApi\Resource\Field\BelongsTo;
 use haddowg\JsonApi\Resource\Field\HasMany;
 use haddowg\JsonApi\Resource\Field\HasOne;
+use haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenRelations;
 use haddowg\JsonApiBundle\Serializer\Doctrine\DoctrineRelationshipLoadState;
 use haddowg\JsonApiBundle\Tests\Functional\App\ArticleFixtures;
 use haddowg\JsonApiBundle\Tests\Functional\App\Doctrine\ArticleEntity;
@@ -194,5 +195,27 @@ final class DoctrineRelationshipLoadStateTest extends JsonApiFunctionalTestCase
         // A model the entity manager does not manage: the predicate must not touch
         // it — it reports loaded.
         self::assertTrue($predicate->isRelationshipLoaded(new \stdClass(), $relation));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-relationships')]
+    public function aComputedRelationIsLoadedOnlyOnceTheRequestWroteIt(): void
+    {
+        $written = new WrittenRelations();
+        $predicate = new DoctrineRelationshipLoadState($this->entityManager, $written);
+        $article = $this->entityManager->find(ArticleEntity::class, '1');
+        self::assertInstanceOf(ArticleEntity::class, $article);
+
+        $extract = static fn(): never => self::fail('The predicate must not run the closure.');
+        foreach ([HasMany::make('related', 'articles'), HasOne::make('reviewer', 'authors')] as $builder) {
+            $relation = $builder->extractUsing($extract)->build();
+            self::assertFalse($predicate->isRelationshipLoaded($article, $relation));
+
+            $written->mark($article, $relation->name());
+            self::assertTrue($predicate->isRelationshipLoaded($article, $relation));
+
+            // A model the entity manager doesn't manage is never judged.
+            self::assertTrue($predicate->isRelationshipLoaded(new \stdClass(), $relation));
+        }
     }
 }

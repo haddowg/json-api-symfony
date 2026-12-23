@@ -7,9 +7,10 @@ namespace haddowg\JsonApiBundle\Serializer\Doctrine;
 use Doctrine\Common\Collections\AbstractLazyCollection;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\Mapping\MappingException as PersistenceMappingException;
+use haddowg\JsonApi\Resource\Field\HookedRelationInterface;
 use haddowg\JsonApi\Resource\Field\RelationInterface;
 use haddowg\JsonApi\Serializer\RelationshipLoadStateInterface;
-use haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenPivotRelations;
+use haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenRelations;
 use haddowg\JsonApiBundle\DataProvider\Doctrine\PivotAssociationResolver;
 
 /**
@@ -41,9 +42,10 @@ use haddowg\JsonApiBundle\DataProvider\Doctrine\PivotAssociationResolver;
  * backing property name); a relation whose column does not name a Doctrine
  * association on the entity — or a non-entity model the entity manager does not
  * manage — is treated as loaded, so the predicate never changes behaviour for a
- * relation it cannot reason about. A `belongsToMany` read through an association
- * entity's rows is the exception: nothing holds its members but the pivot query, so it
- * is loaded only when the request wrote it ({@see WrittenPivotRelations}).
+ * relation it cannot reason about. Two kinds are the exception, since the entity holds
+ * neither's value: a `belongsToMany` read through an association entity's rows, and a
+ * relation computed by an `extractUsing()` closure. Each is loaded only when the request
+ * wrote it ({@see WrittenRelations}).
  *
  * Wired (through core's {@see \haddowg\JsonApi\Server\Server::withRelationshipLoadState()})
  * only on a Doctrine kernel; absent otherwise, in which case core treats every
@@ -53,7 +55,7 @@ final class DoctrineRelationshipLoadState implements RelationshipLoadStateInterf
 {
     public function __construct(
         private readonly EntityManagerInterface $entityManager,
-        private readonly ?WrittenPivotRelations $writtenPivotRelations = null,
+        private readonly ?WrittenRelations $writtenRelations = null,
     ) {}
 
     public function isRelationshipLoaded(mixed $model, RelationInterface $relation): bool
@@ -73,12 +75,7 @@ final class DoctrineRelationshipLoadState implements RelationshipLoadStateInterf
 
         $association = $relation->column();
         if ($association === null || !$metadata->isCollectionValuedAssociation($association)) {
-            // The entity holds nothing under this name. The members of a relation read
-            // through an association entity's rows only ever come from a query, so it is
-            // loaded only when this request wrote it, as a plain to-many's collection is.
-            // Any other value is the model's own and emits as it always has.
-            return !PivotAssociationResolver::readsRows($relation)
-                || $this->writtenPivotRelations?->has($model, $relation->name()) === true;
+            return $this->isUnheldLoaded($model, $relation);
         }
 
         // getReflectionProperty() spans the whole supported doctrine/orm
@@ -121,8 +118,11 @@ final class DoctrineRelationshipLoadState implements RelationshipLoadStateInterf
 
         $metadata = $this->metadataFor($model);
         $association = $relation->column();
-        if ($metadata === null || $association === null || !$metadata->hasAssociation($association) || !$metadata->isSingleValuedAssociation($association)) {
+        if ($metadata === null) {
             return true;
+        }
+        if ($association === null || !$metadata->hasAssociation($association) || !$metadata->isSingleValuedAssociation($association)) {
+            return $this->isUnheldLoaded($model, $relation);
         }
 
         $reflection = $metadata->getReflectionProperty($association);
@@ -136,6 +136,23 @@ final class DoctrineRelationshipLoadState implements RelationshipLoadStateInterf
         }
 
         return !$this->entityManager->getUnitOfWork()->isUninitializedObject($target);
+    }
+
+    /**
+     * Whether a relation whose name is no association on the entity counts as loaded. The
+     * members of one read through an association entity's rows only come from a query, and
+     * a computed one's value from running its closure, so each is loaded only when this
+     * request wrote it, as a plain to-many's collection is. Any other value is the model's
+     * own and emits as it always has.
+     */
+    private function isUnheldLoaded(object $model, RelationInterface $relation): bool
+    {
+        $computed = $relation instanceof HookedRelationInterface && $relation->extractsValue();
+        if (!$computed && !PivotAssociationResolver::readsRows($relation)) {
+            return true;
+        }
+
+        return $this->writtenRelations?->has($model, $relation->name()) === true;
     }
 
     /**

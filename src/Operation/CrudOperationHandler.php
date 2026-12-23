@@ -92,6 +92,7 @@ use haddowg\JsonApiBundle\DataPersister\BuildsPivotRowsInterface;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterInterface;
 use haddowg\JsonApiBundle\DataPersister\DataPersisterRegistry;
 use haddowg\JsonApiBundle\DataPersister\DefersRelationshipWritesInterface;
+use haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenRelations;
 use haddowg\JsonApiBundle\DataPersister\LinkRowPivots;
 use haddowg\JsonApiBundle\DataPersister\MovedMember;
 use haddowg\JsonApiBundle\DataPersister\PositionTargets;
@@ -320,6 +321,8 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
         private readonly WireTypeValidator $wireTypes = new WireTypeValidator(),
         // Collects the entities each write checks before it commits.
         private readonly ?BeforeCommitValidation $beforeCommit = null,
+        // Notes each relation a fillUsing() hook wrote, so the response renders its linkage.
+        private readonly ?WrittenRelations $writtenRelations = null,
     ) {}
 
     public function handle(\haddowg\JsonApi\Operation\JsonApiOperationInterface $operation): DataResponse|RelatedResponse|IdentifierResponse|MetaResponse|NoContentResponse|AcceptedResponse|SeeOtherResponse|AtomicResultsResponse|ErrorResponse|RawResponse
@@ -3550,6 +3553,7 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
             ? $relation->applyToMany($entity, $linkage, $mode)
             : $relation->hydrateRelationship($entity, $linkage);
         $entity = \is_object($filled) ? $filled : $entity;
+        $this->writtenRelations?->mark($entity, $relation->name());
 
         if ($linkRows !== null && $linkage instanceof ToManyRelationship) {
             LinkRowPivots::write($linkRows, $entity, $linkage, $mode, $before, $server, $request, $persister instanceof StoresDateTimesInterface ? $persister : null, $persister instanceof StoresDecimalsInterface ? $persister : null);

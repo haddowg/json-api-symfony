@@ -101,4 +101,17 @@ final class DoctrineFillUsingTest extends FillUsingConformanceTestCase
 
         return $entityManager;
     }
+
+    #[Test]
+    public function aReadAfterAWriteLeavesTheLazyRelationToItsLinks(): void
+    {
+        $this->handle('/fill-files/1', 'PATCH', ['data' => ['type' => 'fill-files', 'id' => '1', 'relationships' => ['followers' => ['data' => [['type' => 'fill-members', 'id' => '1']]]]]]);
+
+        $data = $this->decode($this->handle('/fill-files/1'))['data'] ?? null;
+        self::assertIsArray($data);
+        $relationships = $data['relationships'] ?? null;
+        self::assertIsArray($relationships);
+        self::assertIsArray($relationships['followers'] ?? null);
+        self::assertArrayNotHasKey('data', $relationships['followers']);
+    }
 }
