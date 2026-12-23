@@ -124,7 +124,7 @@ class PlaylistResource extends AbstractResource implements ResourceLifecycleHook
             // Derived from title by the custom hydrator, so read-only on the wire. The
             // entity column is a non-null string, so a read always carries a value.
             Slug::make('slug')->readOnly()->guaranteed(),
-            Boolean::make('public')->example(true)->guaranteed()->build(),
+            Boolean::make('public')->example(true)->default(false)->guaranteed()->build(),
             Uuid::make('externalId')->example('5f1d7c2e-8a4b-4e6f-9c3d-2b1a0e9f8d7c')->nullable(),
 
             // Default relation reader: `owner` reads the ManyToOne and `tracks` the

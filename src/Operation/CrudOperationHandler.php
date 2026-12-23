@@ -2783,6 +2783,10 @@ final class CrudOperationHandler implements \haddowg\JsonApi\Operation\Operation
 
         ReadOnlyAttributeGuard::check($server, $this->types->resourceFor($server, $type), $body, creating: true);
         ReadOnlyRelationshipGuard::check($server, $this->types->resourceFor($server, $type), $body, creating: true);
+        // The hydrator reads the body and the hooks the request, so both carry the defaults.
+        $resource = $this->types->resourceFor($server, $type);
+        $body = $resource?->withCreateDefaults($body) ?? $body;
+        $request = $resource?->withCreateDefaults($request) ?? $request;
         $this->validate($server, $type, $body, creating: true);
 
         // The typed meta goes on both requests, for the hydrator and the hooks.
