@@ -5,5 +5,5 @@ A to-many or `HasOne` declared with `extractUsing()` counted as loaded, on the r
 ## Consequences
 
 - An application that relied on the linkage rendering unasked declares the relation `withData()`. The generated document already leaves `data` optional on a relation without it.
-- A computed relation with no links to render still renders its data, which is core's rule. One declared over a Doctrine association still follows that association's state.
+- A computed relation with no links to render still renders its data, which is core's rule. One declared over a Doctrine association still follows that association's state, except in the response to a write its hook made, which renders the linkage.
 - A model Doctrine doesn't manage, and the in-memory provider, still count every relation as loaded.

@@ -9,6 +9,8 @@ use Doctrine\ORM\Tools\SchemaTool;
 use haddowg\JsonApi\Resource\Field\HasMany;
 use haddowg\JsonApiBundle\DataPersister\Doctrine\DoctrineDataPersister;
 use haddowg\JsonApiBundle\Tests\Functional\App\FillUsing\FillFile;
+use haddowg\JsonApiBundle\Tests\Functional\App\FillUsing\FillShelf;
+use haddowg\JsonApiBundle\Tests\Functional\App\FillUsing\FillSlot;
 use haddowg\JsonApiBundle\Tests\Functional\App\FillUsing\FillUsingDoctrineTestKernel;
 use haddowg\JsonApiBundle\Tests\Functional\App\FillUsing\FillUsingFixtures;
 use PHPUnit\Framework\Attributes\Test;
@@ -113,5 +115,29 @@ final class DoctrineFillUsingTest extends FillUsingConformanceTestCase
         self::assertIsArray($relationships);
         self::assertIsArray($relationships['followers'] ?? null);
         self::assertArrayNotHasKey('data', $relationships['followers']);
+    }
+
+    #[Test]
+    public function aWritesResponseRendersALazyAssociationItsHookWrote(): void
+    {
+        $shelf = new FillShelf();
+        foreach ([$shelf, new FillSlot('a', $shelf), new FillSlot('b')] as $row) {
+            $this->entityManager()->persist($row);
+        }
+        $this->entityManager()->flush();
+        $this->entityManager()->clear();
+
+        $updated = $this->handle('/fill-shelves/1', 'PATCH', ['data' => ['type' => 'fill-shelves', 'id' => '1', 'relationships' => ['addedSlots' => ['data' => [['type' => 'fill-slots', 'id' => 'b']]]]]]);
+        self::assertSame(200, $updated->getStatusCode(), (string) $updated->getContent());
+        self::assertEqualsCanonicalizing(
+            [['type' => 'fill-slots', 'id' => 'a'], ['type' => 'fill-slots', 'id' => 'b']],
+            $this->member($this->decode($updated), 'data', 'relationships', 'addedSlots', 'data'),
+        );
+
+        // A later read asks for nothing, so it renders links only.
+        $this->entityManager()->clear();
+        $read = $this->member($this->decode($this->handle('/fill-shelves/1')), 'data', 'relationships', 'addedSlots');
+        self::assertIsArray($read);
+        self::assertArrayNotHasKey('data', $read);
     }
 }

@@ -400,7 +400,7 @@ abstract class FillUsingConformanceTestCase extends JsonApiFunctionalTestCase
     /**
      * @param array<mixed> $document
      */
-    private function member(array $document, int|string ...$keys): mixed
+    protected function member(array $document, int|string ...$keys): mixed
     {
         $value = $document;
         foreach ($keys as $key) {

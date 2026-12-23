@@ -1523,7 +1523,8 @@ around the write still applies. The linkage is
 [checked against the related types' providers](#written-linkage-is-checked-against-the-related-types-provider)
 before the hook runs, so an id no row holds or the caller can't see is a `404`. The mutability and update
 gates run before and after the hook, and the persister then saves the parent, so a
-refusal after the hook rolls the write back.
+refusal after the hook rolls the write back. The response to a create, an update or an action
+renders the linkage of each relation a hook wrote, lazy ones included.
 
 ### Request-aware mutation guards
 

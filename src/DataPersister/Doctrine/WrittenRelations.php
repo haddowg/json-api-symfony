@@ -5,13 +5,14 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\DataPersister\Doctrine;
 
 /**
- * The relations a request wrote whose value the parent entity doesn't hold under their
- * own name, by that parent.
+ * The relations a request wrote that the parent entity may not show as loaded, by that
+ * parent.
  *
  * A relation read through an association entity's rows, or computed by `extractUsing()`,
- * leaves nothing on the parent to show a write just set it. A plain to-many's collection
- * does show it, and the write's response renders that linkage. This keeps the same answer
- * for the others.
+ * leaves nothing on the parent to show a write just set it, and a `fillUsing()` hook may
+ * add to a collection without initialising it. The members a plain to-many's write sets do
+ * show, and the write's response renders that linkage. This keeps the same answer for the
+ * others.
  *
  * @internal
  */
