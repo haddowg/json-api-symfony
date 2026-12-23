@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.34.2](https://github.com/haddowg/json-api-symfony/compare/v2.34.1...v2.34.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* leave a computed relation's data out until something asks for it ([#525](https://github.com/haddowg/json-api-symfony/issues/525)) ([4d2fc59](https://github.com/haddowg/json-api-symfony/commit/4d2fc59cac195d032638f736734d706e41ad25c4))
+
 ## [2.34.1](https://github.com/haddowg/json-api-symfony/compare/v2.34.0...v2.34.1) (2026-12-22)
 
 
