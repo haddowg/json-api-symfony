@@ -2096,8 +2096,8 @@ HasMany::make('similar', 'albums')
 ```
 
 A write that goes through the relation's `fillUsing()` hook counts as loading it, so that
-write's response renders the linkage. A computed relation declared over a Doctrine
-association, by its name or `storedAs()`, follows that association's state instead. A
+write's response renders the linkage. On a read, a computed relation declared over a
+Doctrine association, by its name or `storedAs()`, follows that association's state instead. A
 computed relation with no links to render, declared `withoutLinks()` or exposing neither
 endpoint, always renders its `data`, since a relationship object can't be empty. When the
 parent isn't an entity Doctrine manages, a computed relation counts as loaded.
