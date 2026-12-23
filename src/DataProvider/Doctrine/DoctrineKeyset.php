@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\DataProvider\Doctrine;
 
 use Doctrine\DBAL\Types\DateIntervalType;
+use Doctrine\DBAL\Types\TimeImmutableType;
 use Doctrine\DBAL\Types\TimeType;
 use Doctrine\DBAL\Types\Type;
 use Doctrine\ORM\EntityManagerInterface;
@@ -476,7 +477,10 @@ final class DoctrineKeyset
             return $value;
         }
 
-        return Type::hasType($type) && Type::getType($type) instanceof TimeType
+        // DBAL 3's immutable type extends the mutable one.
+        $dbalType = Type::hasType($type) ? Type::getType($type) : null;
+
+        return $dbalType instanceof TimeType && !$dbalType instanceof TimeImmutableType
             ? \DateTime::createFromImmutable($parsed)
             : $this->dates->asColumnClass($parsed, $type);
     }
