@@ -477,12 +477,14 @@ final class DoctrineKeyset
             return $value;
         }
 
-        // DBAL 3's immutable type extends the mutable one.
         $dbalType = Type::hasType($type) ? Type::getType($type) : null;
 
-        return $dbalType instanceof TimeType && !$dbalType instanceof TimeImmutableType
-            ? \DateTime::createFromImmutable($parsed)
-            : $this->dates->asColumnClass($parsed, $type);
+        // Immutable first: on DBAL 3 that type extends the mutable one.
+        return match (true) {
+            $dbalType instanceof TimeImmutableType => $parsed,
+            $dbalType instanceof TimeType => \DateTime::createFromImmutable($parsed),
+            default => $this->dates->asColumnClass($parsed, $type),
+        };
     }
 
     /**
