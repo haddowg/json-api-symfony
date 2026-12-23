@@ -2067,7 +2067,7 @@ a non-entity model the `EntityManager` does not manage) is treated as loaded, so
 the predicate never changes behaviour for a relation it cannot reason about. In
 non-Doctrine apps the seam is absent and core treats every relation as loaded.
 
-A `belongsToMany` read through an association entity is the exception. Its members
+A `belongsToMany` read through an association entity is an exception. Its members
 only ever come from the pivot query, so the entity holds nothing under the relation's
 name and the relation is not loaded. It renders links only, and runs no pivot query,
 until it is included or declared `withData()`:
@@ -2084,17 +2084,29 @@ write renders the linkage it set, as it does for a plain to-many. When the relat
 named after the parent's `OneToMany` to the association entity, an initialised
 collection counts as loaded too.
 
-Two kinds of relation still render their linkage with no include and no `withData()`,
-because their value is not something storage loads later:
+A computed to-many or `HasOne`, one declared with `extractUsing()`, is lazy in the same
+way. Its value comes from running the closure, so it renders links only, and the closure
+never runs, until the relation is included or declared `withData()`:
 
-- A computed to-many, one declared with `extractUsing()` and no association entity.
-  The closure's result is the relation's value, so it renders wherever its parent does.
-  The closure runs once per parent in the request (see
-  [computed relations](#computed-relations-load-their-targets-together)).
-- An identified polymorphic relation, a `MorphTo` or `MorphToMany` declared with
-  `identifiedBy()` or `identifiedByRows()`. The stored type and id pair is its value, so
-  the linkage renders from the pair without loading a target. `identifiedByRows()` reads
-  the link rows of the whole page of parents in one query.
+```php
+HasMany::make('similar', 'albums')
+    ->extractUsing(fn (Album $album): array => $this->recommender->similarTo($album))
+    ->readOnly()
+    ->withData(), // run the closure and render the linkage on every read
+```
+
+A write that goes through the relation's `fillUsing()` hook counts as loading it, so that
+write's response renders the linkage. A computed relation declared over a Doctrine
+association, by its name or `storedAs()`, follows that association's state instead. A
+computed relation with no links to render, declared `withoutLinks()` or exposing neither
+endpoint, always renders its `data`, since a relationship object can't be empty. When the
+parent isn't an entity Doctrine manages, a computed relation counts as loaded.
+
+An identified polymorphic relation, a `MorphTo` or `MorphToMany` declared with
+`identifiedBy()` or `identifiedByRows()`, still renders its linkage with no include and no
+`withData()`. The stored type and id pair is its value, so the linkage renders from the
+pair without loading a target. `identifiedByRows()` reads the link rows of the whole page
+of parents in one query.
 
 A sparse fieldset that leaves the relation out skips its read.
 

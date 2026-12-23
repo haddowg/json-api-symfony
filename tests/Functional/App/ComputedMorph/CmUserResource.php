@@ -30,6 +30,7 @@ final class CmUserResource extends AbstractResource implements InstantiatesEntit
             Str::make('name'),
             MorphToMany::make('companies', ['cm-agencies', 'cm-advertisers', 'cm-publishers'])
                 ->countable()
+                ->withData()
                 ->extractUsing(fn(mixed $user): array => $user instanceof CmUser ? $this->resolve($user) : [])
                 ->fillUsing(static function (mixed $user, mixed $linkage, array $data): mixed {
                     \assert($user instanceof CmUser && $linkage instanceof ToManyRelationship);

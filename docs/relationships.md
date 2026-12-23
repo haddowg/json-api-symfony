@@ -712,8 +712,7 @@ The window only fires for a relationship whose linkage **`data` actually renders
 this document, decided per parent exactly as the include walk decides it: a relation
 that is `?include`d at the primary level (default-includes honoured), one that renders
 data unconditionally (`withData()`), or a lazy one whose value is already loaded, such as
-a Doctrine collection something initialised, any in-memory model, or a computed
-(`extractUsing()`) relation. A **lazy, links-only, not-included** to-many (the default:
+a Doctrine collection something initialised or any in-memory model. A **lazy, links-only, not-included** to-many (the default:
 it renders convention links without forcing a fetch, see
 [Load-state-aware linkage](#load-state-aware-linkage)) is **not windowed**: addressing it
 with a `relatedQuery` sort/filter does **not** apply the criteria and does **not** force a

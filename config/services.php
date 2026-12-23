@@ -178,6 +178,8 @@ return static function (ContainerConfigurator $container): void {
         ->arg('$validator', \Symfony\Component\DependencyInjection\Loader\Configurator\service(ResourceValidator::class)->nullOnInvalid())
         ->arg('$dispatcher', \Symfony\Component\DependencyInjection\Loader\Configurator\service('event_dispatcher')->nullOnInvalid())
         ->arg('$filterValues', \Symfony\Component\DependencyInjection\Loader\Configurator\service(FilterValueValidator::class)->nullOnInvalid())
+        // Doctrine only: notes the relations an input's fillUsing() hooks wrote.
+        ->arg('$writtenRelations', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenRelations::class)->nullOnInvalid())
         ->arg('$txContext', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\WriteTransactionContext::class))
         ->arg('$afterCommit', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\AfterCommit::class))
         ->arg('$beforeCommit', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\BeforeCommitValidation::class))
@@ -284,7 +286,9 @@ return static function (ContainerConfigurator $container): void {
         // Runs the callbacks registered during a write once it commits.
         ->arg('$afterCommit', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\AfterCommit::class))
         // Checks the entities each write collected before it commits.
-        ->arg('$beforeCommit', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\BeforeCommitValidation::class));
+        ->arg('$beforeCommit', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\BeforeCommitValidation::class))
+        // Doctrine only: the load-state predicate reads which relations a hook wrote.
+        ->arg('$writtenRelations', \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenRelations::class)->nullOnInvalid());
 
     // The per-request write-transaction context + post-commit-hook queue the Atomic
     // Operations executor drives (the next slice). It is DORMANT on the single-op
@@ -553,13 +557,13 @@ return static function (ContainerConfigurator $container): void {
                 // Resolves a belongsToMany pivot relation's association entity for the
                 // writable-pivot association-entity diff (upsert / reorder / remove).
                 '$pivotAssociations' => \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataProvider\Doctrine\PivotAssociationResolver::class),
-                '$writtenPivotRelations' => \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenPivotRelations::class),
+                '$writtenRelations' => \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenRelations::class),
             ])
             ->tag(JsonApiBundle::DATA_PERSISTER_TAG, ['priority' => -128]);
 
-        // The pivot relations the request wrote, which the load-state predicate reads so
-        // a write's response renders the linkage it set. Reset between requests.
-        $services->set(\haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenPivotRelations::class)
+        // The pivot and computed relations the request wrote, which the load-state predicate
+        // reads so a write's response renders the linkage it set. Reset between requests.
+        $services->set(\haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenRelations::class)
             ->tag('kernel.reset', ['method' => 'reset']);
 
         // The storage-aware relationship load-state predicate, threaded into each
@@ -574,7 +578,7 @@ return static function (ContainerConfigurator $container): void {
         $services->set(\haddowg\JsonApiBundle\Serializer\Doctrine\DoctrineRelationshipLoadState::class)
             ->args([
                 '$entityManager' => \Symfony\Component\DependencyInjection\Loader\Configurator\service(\Doctrine\ORM\EntityManagerInterface::class),
-                '$writtenPivotRelations' => \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenPivotRelations::class),
+                '$writtenRelations' => \Symfony\Component\DependencyInjection\Loader\Configurator\service(\haddowg\JsonApiBundle\DataPersister\Doctrine\WrittenRelations::class),
             ]);
 
         // Core's storage cast for each server: a number written to a `decimal` column

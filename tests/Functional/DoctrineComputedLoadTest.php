@@ -6,6 +6,7 @@ namespace haddowg\JsonApiBundle\Tests\Functional;
 
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
+use haddowg\JsonApiBundle\Tests\Functional\App\ComputedLoad\ClCalls;
 use haddowg\JsonApiBundle\Tests\Functional\App\ComputedLoad\ClDoctrineTestKernel;
 use haddowg\JsonApiBundle\Tests\Functional\App\ComputedLoad\ClFixtures;
 use haddowg\JsonApiBundle\Tests\Functional\App\ComputedLoad\PreloadFolderImportsExtension;
@@ -186,6 +187,51 @@ final class DoctrineComputedLoadTest extends ComputedLoadConformanceTestCase
         $statements = $this->assertQueries('/cl-imports?include=secret&fields[cl-imports]=secret', ['cl_import' => 2, 'cl_user' => 1]);
 
         self::assertSame(5, \substr_count($statements[2], '?'));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-relationships')]
+    public function aLazyComputedRelationRendersLinksOnlyAndNeverRunsItsClosure(): void
+    {
+        $folder = $this->at($this->document('/cl-folders/1'), 'data', 'relationships');
+        $folders = $this->dataOf($this->document('/cl-folders'));
+        self::assertCount(3, $folders);
+
+        foreach ([$folder, ...\array_map(fn(mixed $resource): mixed => $this->at($resource, 'relationships'), $folders)] as $relationships) {
+            foreach (['recent', 'keeper'] as $relation) {
+                $relationship = $this->at($relationships, $relation);
+                self::assertIsArray($relationship);
+                self::assertArrayNotHasKey('data', $relationship, $relation);
+                self::assertArrayHasKey('links', $relationship, $relation);
+            }
+        }
+        self::assertSame(0, ClCalls::of('recent'));
+        self::assertSame(0, ClCalls::of('keeper'));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-relationships')]
+    public function anIncludeOrARelatedReadRunsALazyComputedRelation(): void
+    {
+        $included = $this->document('/cl-folders/1?include=recent,keeper');
+        self::assertSame(['1', '4'], $this->memberIds($this->at($included, 'data', 'relationships', 'recent', 'data')));
+        self::assertSame('cl-users', $this->at($included, 'data', 'relationships', 'keeper', 'data', 'type'));
+        self::assertSame(1, ClCalls::of('recent'));
+        self::assertSame(1, ClCalls::of('keeper'));
+
+        self::assertSame(['1', '4'], $this->memberIds($this->at($this->document('/cl-folders/1/recent'), 'data')));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-relationships')]
+    public function aComputedRelationWithNoLinksAlwaysRendersItsData(): void
+    {
+        $unlinked = $this->at($this->document('/cl-folders/1'), 'data', 'relationships', 'unlinked');
+
+        self::assertIsArray($unlinked);
+        self::assertArrayNotHasKey('links', $unlinked);
+        self::assertSame(['1', '4'], $this->memberIds($unlinked['data'] ?? null));
+        self::assertSame(1, ClCalls::of('unlinked'));
     }
 
     /**

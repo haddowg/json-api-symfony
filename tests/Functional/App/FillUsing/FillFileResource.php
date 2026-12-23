@@ -58,6 +58,22 @@ class FillFileResource extends AbstractResource
 
                     return $file;
                 }),
+            // The watchers again, lazy.
+            HasMany::make('followers', 'fill-members')
+                ->extractUsing(fn(mixed $file): array => $file instanceof FillFile
+                    ? \array_values(\array_filter(\array_map(fn(string $id): ?object => $this->providers->forType('fill-members')->fetchOne('fill-members', $id), $file->watcherIds)))
+                    : [])
+                ->fillUsing(static function (mixed $file, mixed $linkage, array $data): mixed {
+                    \assert($file instanceof FillFile && $linkage instanceof ToManyRelationship);
+                    $ids = \array_values(\array_filter(\array_map(static fn($identifier): ?string => $identifier->id, $linkage->resourceIdentifiers)));
+                    $file->watcherIds = match ($data['mode'] ?? Mode::Replace) {
+                        Mode::Add => \array_values(\array_unique([...$file->watcherIds, ...$ids])),
+                        Mode::Remove => \array_values(\array_diff($file->watcherIds, $ids)),
+                        default => $ids,
+                    };
+
+                    return $file;
+                }),
             BelongsTo::make('setting', 'fill-settings')
                 ->withoutRelatedEndpoint()
                 ->extractUsing(fn(mixed $file): ?object => $file instanceof FillFile && $file->settingId !== null

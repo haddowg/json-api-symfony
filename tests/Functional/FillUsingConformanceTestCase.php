@@ -346,6 +346,32 @@ abstract class FillUsingConformanceTestCase extends JsonApiFunctionalTestCase
         }
     }
 
+    #[Test]
+    public function aWritesResponseRendersALazyRelationItsHookWrote(): void
+    {
+        $body = static fn(array $members): array => ['type' => 'fill-files', 'attributes' => ['name' => 'lazy'], 'relationships' => ['followers' => ['data' => $members]]];
+        $created = $this->handle('/fill-files', 'POST', ['data' => $body([['type' => 'fill-members', 'id' => '3']])]);
+        self::assertSame(201, $created->getStatusCode(), (string) $created->getContent());
+        self::assertSame([['type' => 'fill-members', 'id' => '3']], $this->member($this->decode($created), 'data', 'relationships', 'followers', 'data'));
+
+        $updated = $this->handle('/fill-files/1', 'PATCH', ['data' => ['id' => '1', ...$body([['type' => 'fill-members', 'id' => '1']])]]);
+        self::assertSame(200, $updated->getStatusCode(), (string) $updated->getContent());
+        self::assertSame([['type' => 'fill-members', 'id' => '1']], $this->member($this->decode($updated), 'data', 'relationships', 'followers', 'data'));
+    }
+
+    #[Test]
+    public function anActionsResponseRendersALazyRelationItsInputWrote(): void
+    {
+        $response = $this->handle('/fill-files/-actions/draft', 'POST', ['data' => [
+            'type' => 'fill-files',
+            'attributes' => ['name' => 'draft'],
+            'relationships' => ['followers' => ['data' => [['type' => 'fill-members', 'id' => '3']]]],
+        ]]);
+
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        self::assertSame([['type' => 'fill-members', 'id' => '3']], $this->member($this->decode($response), 'data', 'relationships', 'followers', 'data'));
+    }
+
     private function assertNotFound(Response $response): void
     {
         self::assertSame(404, $response->getStatusCode(), (string) $response->getContent());
