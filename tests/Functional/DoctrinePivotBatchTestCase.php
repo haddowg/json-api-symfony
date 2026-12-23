@@ -10,6 +10,7 @@ use haddowg\JsonApi\Operation\QueryParameters;
 use haddowg\JsonApi\Pagination\OffsetWindow;
 use haddowg\JsonApi\Request\JsonApiRequest;
 use haddowg\JsonApi\Resource\Field\RelationInterface;
+use haddowg\JsonApi\Schema\Profile\CountableProfile;
 use haddowg\JsonApi\Schema\Profile\RelationshipQueriesProfile;
 use haddowg\JsonApiBundle\DataProvider\Doctrine\DoctrineDataProvider;
 use haddowg\JsonApiBundle\DataProvider\PivotCollectionResult;
@@ -97,6 +98,51 @@ abstract class DoctrinePivotBatchTestCase extends JsonApiFunctionalTestCase
 
             self::assertSame($expected, $this->positions($document, (string) $n, 'tracks'), "playlist {$n}");
         }
+    }
+
+    #[Test]
+    #[Group('spec:fetching-includes')]
+    public function aFilteredCountIsTheRelatedEndpointsTotal(): void
+    {
+        $accept = 'application/vnd.api+json;profile="' . RelationshipQueriesProfile::URI . ' ' . CountableProfile::URI . '"';
+        foreach (['[position]=1', '[position]=2', '[position]=3', '[position]=5', '[title]=ha', ''] as $filter) {
+            $narrow = $filter === '' ? '' : '&relatedQuery[tracks][filter]' . $filter;
+            foreach (['', '&include=tracks'] as $include) {
+                $counted = $this->totals('/playlists?page[size]=12&withCount=tracks' . $narrow . $include, $accept);
+                self::assertCount(12, $counted);
+                foreach ($counted as $id => $total) {
+                    $endpoint = $this->decode($this->handle(self::BASE_URI . '/playlists/' . $id . '/tracks?page[size]=50' . ($filter === '' ? '' : '&filter' . $filter)))['data'] ?? null;
+                    self::assertIsArray($endpoint);
+                    self::assertSame(\count($endpoint), $total, "playlist {$id} {$filter}{$include}");
+                }
+            }
+        }
+    }
+
+    /**
+     * Each playlist's `tracks` total, by its id.
+     *
+     * @return array<array-key, mixed>
+     */
+    private function totals(string $path, string $accept): array
+    {
+        $response = $this->handle(self::BASE_URI . $path, extraServer: ['HTTP_ACCEPT' => $accept]);
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+        $playlists = $this->decode($response)['data'] ?? null;
+        self::assertIsArray($playlists);
+        $totals = [];
+        foreach ($playlists as $playlist) {
+            self::assertIsArray($playlist);
+            self::assertIsString($playlist['id'] ?? null);
+            $relationships = $playlist['relationships'] ?? null;
+            self::assertIsArray($relationships);
+            $tracks = $relationships['tracks'] ?? null;
+            self::assertIsArray($tracks);
+            $meta = $tracks['meta'] ?? null;
+            $totals[$playlist['id']] = \is_array($meta) ? $meta['total'] ?? null : null;
+        }
+
+        return $totals;
     }
 
     /**
