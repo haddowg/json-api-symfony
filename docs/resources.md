@@ -509,6 +509,23 @@ that type), and `email` simply never renders. Pair the narrower view with an
 [server assignment](#server-assignment) (the public view on the default server, the
 full view admin-only) to keep the privileged surface separate.
 
+### Defaults on create
+
+`default()` declares what a create stores for an attribute the request leaves out. The
+example's playlists are private unless the client says otherwise:
+
+```php
+Boolean::make('public')->default(false),
+```
+
+The value is in the request before validation, so its constraints, your `Before*` hooks and
+the entity all see it. An atomic `add` and an action's document input take it too. It is
+`default` in the create schema only, and a `PATCH` never applies it. The persister builds a
+new entity without running its constructor, so this also covers a default that lives on a
+constructor parameter. Core's
+[fields](https://github.com/haddowg/json-api/blob/main/docs/fields.md#default-on-create-default)
+covers which fields take one.
+
 ### Sparse-by-default attributes
 
 Curation is all-or-nothing per type — a field is either declared (always eligible to

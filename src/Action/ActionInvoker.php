@@ -383,7 +383,7 @@ final readonly class ActionInvoker
             ? $handler->newInput($body)
             : $this->persisters->forType($inputType)->instantiate($inputType);
 
-        $this->validate($server, $inputType, $body);
+        $body = $this->validate($server, $inputType, $body);
 
         if ($handler instanceof ActionInputFactoryInterface) {
             [$instance, $body] = $this->fillUnguarded($server, $inputType, $instance, $body);
@@ -602,11 +602,14 @@ final readonly class ActionInvoker
      * declares none, so there is nothing to validate — exactly the CrudOperationHandler
      * idiom. A `PATCH` validates in the update context and anything else in the create
      * context, as the hydrator picks.
+     *
+     * Returns the document with the input type's create defaults filled in: the input is a
+     * fresh instance whatever the method, and its schema is the create one.
      */
-    private function validate(ResolvingServerInterface $server, string $inputType, JsonApiRequestInterface $body): void
+    private function validate(ResolvingServerInterface $server, string $inputType, JsonApiRequestInterface $body): JsonApiRequestInterface
     {
         if (!$server instanceof Server) {
-            return;
+            return $body;
         }
 
         $creating = $body->getMethod() !== 'PATCH';
@@ -614,17 +617,20 @@ final readonly class ActionInvoker
         ReadOnlyAttributeGuard::check($server, $resource, $body, creating: $creating);
         ReadOnlyRelationshipGuard::check($server, $resource, $body, creating: $creating);
         if ($resource === null) {
-            return;
+            return $body;
         }
+        $body = $resource->withCreateDefaults($body);
 
         if ($this->validator === null) {
             // Without symfony/validator only the constraint rules go unchecked.
             $this->wireTypes->validate($resource, $body, $creating);
 
-            return;
+            return $body;
         }
 
         $this->validator->validate($resource, $body, creating: $creating);
+
+        return $body;
     }
 
     /**
