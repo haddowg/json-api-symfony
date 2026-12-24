@@ -745,9 +745,9 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         $counter = $criteria->wantsCount ? clone $builder : null;
 
         $keyset = new DoctrineKeyset($metadata, self::ROOT_ALIAS, sorts: $this->sortHandler, ids: $this->ids);
-        $order = static function () use ($keyset, $builder, $boundary, $orderColumns): void {
+        $order = static function () use ($keyset, $builder, $boundary, $orderColumns, $backward): void {
             if ($boundary !== null) {
-                $keyset->applyAfter($builder, $boundary, $orderColumns);
+                $keyset->applyAfter($builder, $boundary, $orderColumns, $backward ? 'page[before]' : 'page[after]');
             }
             $keyset->orderBy($builder, $orderColumns);
             $keyset->selectCursorValues($builder, $orderColumns);
@@ -2137,7 +2137,7 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
 
         $keyset = new DoctrineKeyset($metadata, self::ROOT_ALIAS, $aliasOfColumn, ['pivot' => $pivotMetadata], $this->sortHandler, $this->ids);
         if ($boundary !== null) {
-            $keyset->applyAfter($builder, $boundary, $orderColumns);
+            $keyset->applyAfter($builder, $boundary, $orderColumns, $backward ? 'page[before]' : 'page[after]');
         }
         $keyset->orderBy($builder, $orderColumns);
         $keyset->selectCursorValues($builder, $orderColumns);
