@@ -23,6 +23,8 @@ class CyTrack
         #[ORM\ManyToOne(inversedBy: 'tracks')]
         public CySet $set,
         ?int $value,
+        #[ORM\ManyToOne(targetEntity: self::class)]
+        public ?self $twin = null,
     ) {
         $this->setValues($value);
     }

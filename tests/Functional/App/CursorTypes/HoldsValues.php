@@ -17,13 +17,19 @@ trait HoldsValues
     /**
      * Each property.
      */
-    public const array VALUES = ['rank', 'number', 'grade', 'price', 'moment', 'meta', 'tags', 'datePoint', 'dayPoint', 'timePoint', 'uuid', 'ulid'];
+    public const array VALUES = ['rank', 'number', 'candidate', 'secret', 'grade', 'price', 'moment', 'meta', 'tags', 'datePoint', 'dayPoint', 'timePoint', 'uuid', 'ulid'];
 
     #[ORM\Column(name: 'v_cy_rank', type: 'cy_rank', nullable: true)]
     public ?CyRank $rank = null;
 
     #[ORM\Column(name: 'v_cy_number', type: 'cy_number', nullable: true)]
     public ?CyNumber $number = null;
+
+    #[ORM\Column(name: 'v_cy_candidate', type: 'cy_candidate', nullable: true)]
+    public ?CyNumber $candidate = null;
+
+    #[ORM\Column(name: 'v_cy_secret', type: 'cy_secret', nullable: true)]
+    public ?string $secret = null;
 
     #[ORM\Column(name: 'v_cy_grade', type: 'cy_grade', nullable: true)]
     public ?CyGrade $grade = null;
@@ -65,6 +71,8 @@ trait HoldsValues
 
         $this->rank = new CyRank($value);
         $this->number = new CyNumber($value);
+        $this->candidate = new CyNumber($value);
+        $this->secret = 'secret ' . $value;
         $this->grade = [CyGrade::Low, CyGrade::Mid, CyGrade::High][$value % 3];
         $this->price = $value / 100;
         $this->moment = new \DateTimeImmutable('2026-03-01 09:00:00 +' . $value . ' seconds');

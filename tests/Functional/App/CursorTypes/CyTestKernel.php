@@ -109,6 +109,8 @@ final class CyTestKernel extends Kernel
             'dbal' => ['driver' => 'pdo_sqlite', 'memory' => true, 'types' => [
                 'cy_rank' => CyRankType::class,
                 'cy_number' => CyNumberType::class,
+                'cy_candidate' => CyCandidateType::class,
+                'cy_secret' => CySecretType::class,
                 'cy_grade' => CyGradeType::class,
                 'cy_price' => CyPriceType::class,
                 'cy_moment' => CyMomentType::class,

@@ -6,6 +6,9 @@ namespace haddowg\JsonApiBundle\DataProvider\Doctrine;
 
 use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
+use Doctrine\DBAL\Types\AsciiStringType;
+use Doctrine\DBAL\Types\BigIntType;
+use Doctrine\DBAL\Types\BooleanType;
 use Doctrine\DBAL\Types\DateImmutableType;
 use Doctrine\DBAL\Types\DateIntervalType;
 use Doctrine\DBAL\Types\DateTimeImmutableType;
@@ -13,6 +16,13 @@ use Doctrine\DBAL\Types\DateTimeType;
 use Doctrine\DBAL\Types\DateTimeTzImmutableType;
 use Doctrine\DBAL\Types\DateTimeTzType;
 use Doctrine\DBAL\Types\DateType;
+use Doctrine\DBAL\Types\DecimalType;
+use Doctrine\DBAL\Types\FloatType;
+use Doctrine\DBAL\Types\GuidType;
+use Doctrine\DBAL\Types\IntegerType;
+use Doctrine\DBAL\Types\SmallIntType;
+use Doctrine\DBAL\Types\StringType;
+use Doctrine\DBAL\Types\TextType;
 use Doctrine\DBAL\Types\TimeImmutableType;
 use Doctrine\DBAL\Types\TimeType;
 use Doctrine\DBAL\Types\Type;
@@ -78,6 +88,29 @@ use haddowg\JsonApi\Resource\Sort\UnsupportedSort;
  */
 final class DoctrineKeyset
 {
+    /**
+     * Starts a cursor value that is what the column holds, which no PHP value's text does.
+     */
+    private const string HELD = "\u{1}";
+
+    /**
+     * Doctrine's types whose PHP value is the scalar the column holds.
+     */
+    private const array PLAIN = [
+        AsciiStringType::class,
+        BigIntType::class,
+        BooleanType::class,
+        DecimalType::class,
+        FloatType::class,
+        GuidType::class,
+        IntegerType::class,
+        SmallIntType::class,
+        StringType::class,
+        TextType::class,
+        'Doctrine\\DBAL\\Types\\EnumType',
+        'Doctrine\\DBAL\\Types\\SmallFloatType',
+    ];
+
     private const string PATH = '/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/';
 
     private int $bindCount = 0;
@@ -101,8 +134,10 @@ final class DoctrineKeyset
 
     private ?EntityManagerInterface $entityManager = null;
 
-    /** The query parameter the boundary came in, for an error. */
-    private string $parameter = 'page[after]';
+    /**
+     * @var array<string, ParameterType|int> the binding type of each level whose boundary is what its column holds, by column
+     */
+    private array $bindsAs = [];
 
     private readonly NaiveDateTimeStorage $dates;
 
@@ -188,7 +223,7 @@ final class DoctrineKeyset
             $selected = $this->selectedValues()[$column->column] ?? null;
             if ($selected === null) {
                 $selected = 'jsonapi_cursor_' . \count($this->cursorValues);
-                $builder->addSelect(\sprintf('%s AS %s', $column->sort !== null ? $this->use($builder, $column) : $this->path($column->column), $selected));
+                $builder->addSelect(\sprintf('%s AS %s', $this->unconverted($builder, $column), $selected));
             }
             $this->cursorValues[$column->column] = $selected;
         }
@@ -248,14 +283,12 @@ final class DoctrineKeyset
     private function readAs(array|\ArrayAccess $row, string $column, string $alias): string|int|float|bool|null
     {
         $value = $row[$alias] ?? null;
+        $type = $this->typeOf($column);
+        if ($type !== null && $this->ids !== null && self::converts($type, $this->ids->platform())) {
+            return $this->held($type, $value, $this->ids->platform());
+        }
         if ($value === null) {
             return null;
-        }
-
-        $type = $this->typeOf($column);
-        $held = $type === null ? null : $this->heldValue($type, $value);
-        if ($held !== null) {
-            return $held;
         }
 
         if (isset($this->expressions[$column])) {
@@ -291,95 +324,100 @@ final class DoctrineKeyset
     }
 
     /**
-     * What the column holds for `$value`, a value its type `$type` reads as an object or an
-     * array, which has no one form a cursor could carry instead: its text, if it has any, may
-     * not be what the database orders by. `null` for any other value, a date or an interval,
-     * which have forms of their own, and for a type that holds raw bytes, such as a binary
-     * uuid, which a cursor can't carry.
+     * Whether a cursor carries what a column of the DBAL type `$name` holds rather than the PHP
+     * value the type gives, since the database orders by the first and the second may be
+     * something else: a text of its own, nothing a cursor can hold, or a value the column keeps
+     * encrypted. Doctrine's own scalar types give what the column holds. A date and an interval
+     * have a form of their own, and a uuid and any other type that holds raw bytes is carried
+     * as its text, which the type reads back.
      */
-    private function heldValue(string $name, mixed $value): string|int|float|bool|null
+    public static function converts(string $name, AbstractPlatform $platform): bool
     {
-        if ($this->ids === null || $value === null) {
-            return null;
-        }
-
-        $type = Type::getType($name);
-        $platform = $this->ids->platform();
-        try {
-            $php = \is_scalar($value) ? $type->convertToPHPValue($value, $platform) : $value;
-            if (!$this->isOpaque($php, $name) || self::holdsBytes($type, $platform)) {
-                return null;
-            }
-            $held = \is_scalar($value) ? $value : $type->convertToDatabaseValue($value, $platform);
-        } catch (\Throwable) {
-            return null;
-        }
-        $held = $held instanceof \Stringable ? (string) $held : $held;
-
-        return \is_scalar($held) && (!\is_string($held) || \mb_check_encoding($held, 'UTF-8')) ? $held : null;
-    }
-
-    /**
-     * Whether `$php`, a value of the DBAL type `$name`, is an object or an array with no form
-     * of its own in a cursor, as a date and an interval have.
-     */
-    private function isOpaque(mixed $php, string $name): bool
-    {
-        return match (true) {
-            $php instanceof \DateTimeInterface => !$this->isDateType($name),
-            $php instanceof \DateInterval => !self::isInterval($name),
-            default => \is_array($php) || \is_object($php),
-        };
-    }
-
-    private static function holdsBytes(Type $type, AbstractPlatform $platform): bool
-    {
-        return $type->getBindingType() === ParameterType::BINARY
-            || $type->getBindingType() === ParameterType::LARGE_OBJECT
-            || \preg_match('/binary|blob|bytea/i', $type->getSQLDeclaration(['length' => 255], $platform)) === 1;
-    }
-
-    /**
-     * Binds the boundary value `$value` for a type that reads its column as an object or an
-     * array, or returns false for any other type. The value is what the column holds
-     * ({@see heldValue()}), so it is read first rather than converted a second time. An
-     * earlier cursor may hold another form, which binds as whatever the type makes of it.
-     *
-     * @throws CursorStale when the type can't read the value at all
-     */
-    private function bindHeld(QueryBuilder $builder, string $placeholder, ?string $name, mixed $value): bool
-    {
-        if ($name === null || $this->ids === null) {
+        if (!Type::hasType($name) || self::isDate($name) || self::isInterval($name)) {
             return false;
         }
 
         $type = Type::getType($name);
-        $platform = $this->ids->platform();
+
+        return !\in_array($type::class, self::PLAIN, true)
+            && !\in_array($type->getBindingType(), [ParameterType::BINARY, ParameterType::LARGE_OBJECT], true)
+            && \preg_match('/binary|blob|bytea|^uuid|uniqueidentifier/i', $type->getSQLDeclaration(['length' => 255], $platform)) !== 1;
+    }
+
+    /**
+     * The DQL selecting the path `$path` as the column holds it, since Doctrine converts only a
+     * bare path with its field's type.
+     */
+    public static function raw(string $path): string
+    {
+        return \sprintf('(%s)', $path);
+    }
+
+    /**
+     * The DQL selecting a level's value for a cursor to mint from: what the column holds for a
+     * type that {@see converts()}.
+     */
+    private function unconverted(QueryBuilder $builder, KeysetColumn $column): string
+    {
+        $dql = $column->sort !== null ? $this->use($builder, $column) : $this->path($column->column);
+        $type = $this->typeOf($column->column);
+
+        return $type !== null && $this->ids !== null && self::isPath($dql) && self::converts($type, $this->ids->platform()) ? self::raw($dql) : $dql;
+    }
+
+    /**
+     * The cursor value of `$value`, what a column of a type that {@see converts()} holds: the
+     * PHP value when the two are the same, and otherwise the column's own behind
+     * {@see HELD}, which tells it from the PHP value an earlier cursor holds. A text that isn't
+     * UTF-8 can't be carried, so the PHP value stands for it.
+     */
+    private function held(string $name, mixed $value, AbstractPlatform $platform): string|int|float|bool|null
+    {
         try {
-            $php = $type->convertToPHPValue($value, $platform);
+            $php = $value === null ? null : Type::getType($name)->convertToPHPValue($value, $platform);
         } catch (\Throwable) {
-            // A date or an interval is carried in a form its type may not read.
-            if ($this->isDateType($name) || self::isInterval($name)) {
-                return false;
-            }
             $php = null;
         }
-        if ($php !== null && !$this->isOpaque($php, $name)) {
-            return false;
+        $form = CursorTokenMinter::coerce($php);
+        // A type named like a date's that gives one is bound by its name.
+        if ($php instanceof \DateTimeInterface && self::namesDate($name)) {
+            return $form;
+        }
+        if (($value !== null && !\is_scalar($value)) || (\is_string($value) && !\mb_check_encoding($value, 'UTF-8'))) {
+            return $form;
         }
 
-        if ($php === null) {
-            $value = DoctrineIdentifiers::databaseForm($type, $platform, $value);
-        } elseif (!\is_array($php)) {
-            // An object is written back, since an earlier cursor may hold its text.
-            $value = DoctrineIdentifiers::databaseForm($type, $platform, $php);
-        }
-        if (!\is_scalar($value)) {
-            throw new CursorStale($this->parameter);
-        }
-        $builder->setParameter($placeholder, $value, $type->getBindingType());
+        return $form !== null && $value !== null && (string) $form === (string) $value ? $form : self::HELD . \json_encode($value, \JSON_THROW_ON_ERROR);
+    }
 
-        return true;
+    /**
+     * What the column holds for the cursor value `$value` of a type that {@see converts()}. One
+     * without {@see HELD} is the PHP value, which the type writes back. An earlier cursor may
+     * hold a form the type can't write, or writes differently each time, as an encrypting type
+     * does, or null for a value with no form.
+     *
+     * @throws CursorStale when `$value` marks no place in the column's order
+     */
+    private function heldFrom(string $name, string|int|float|bool|null $value, AbstractPlatform $platform, string $parameter): string|int|float|bool|null
+    {
+        if (\is_string($value) && \str_starts_with($value, self::HELD)) {
+            $held = \json_decode(\substr($value, \strlen(self::HELD)), true);
+
+            return (\is_scalar($held) || $held === null) && \json_last_error() === \JSON_ERROR_NONE ? $held : throw new CursorStale($parameter);
+        }
+
+        try {
+            $type = Type::getType($name);
+            $held = $type->convertToDatabaseValue($value, $platform);
+            $again = $type->convertToDatabaseValue($value, $platform);
+            $php = CursorTokenMinter::coerce($type->convertToPHPValue($held, $platform));
+        } catch (\Throwable) {
+            throw new CursorStale($parameter);
+        }
+
+        return $value !== null && $php !== null && \is_scalar($held) && $held === $again && (string) $php === (string) $value
+            ? $held
+            : throw new CursorStale($parameter);
     }
 
     /**
@@ -397,7 +435,7 @@ final class DoctrineKeyset
         $value = 'jsonapi_keyset_' . \count($this->selects);
         $null = $value . '_null';
         $this->entityManager ??= $builder->getEntityManager();
-        $builder->addSelect(\sprintf('%s AS %s%s', $this->use($builder, $column), $this->expressions[$column->column]->valueFromQuery ? '' : 'HIDDEN ', $value));
+        $builder->addSelect(\sprintf('%s AS %s%s', $this->unconverted($builder, $column), $this->expressions[$column->column]->valueFromQuery ? '' : 'HIDDEN ', $value));
         $builder->addSelect(\sprintf('CASE WHEN %s THEN 0 ELSE 1 END AS HIDDEN %s', $this->isNotNull($builder, $column), $null));
 
         return $this->selects[$column->column] = [$value, $null];
@@ -444,7 +482,7 @@ final class DoctrineKeyset
      */
     public function applyAfter(QueryBuilder $builder, CursorBoundary $boundary, array $columns, string $parameter = 'page[after]'): void
     {
-        $this->parameter = $parameter;
+        $values = $this->heldBoundary($builder, $boundary, $columns, $parameter);
         $orParts = [];
 
         foreach ($columns as $level => $column) {
@@ -453,7 +491,7 @@ final class DoctrineKeyset
             // degenerate drops the whole level, and the prefix's bound parameters
             // would otherwise be orphaned (bound but referenced nowhere in the DQL,
             // which Doctrine rejects with "Too many parameters").
-            $after = $this->after($builder, $column, $boundary->values[$column->column] ?? null);
+            $after = $this->after($builder, $column, $values[$column->column] ?? null);
             if ($after === null) {
                 // asc + null boundary contributes 1=0: this level matches nothing
                 // by its own after-term. Skip it entirely (an empty andX over only
@@ -467,7 +505,7 @@ final class DoctrineKeyset
             // boundary (a null boundary value → IS NULL, never `= null`).
             for ($i = 0; $i < $level; $i++) {
                 $higher = $columns[$i];
-                $andParts[] = $this->equals($builder, $higher, $boundary->values[$higher->column] ?? null);
+                $andParts[] = $this->equals($builder, $higher, $values[$higher->column] ?? null);
             }
 
             $andParts[] = $after;
@@ -484,6 +522,48 @@ final class DoctrineKeyset
         }
 
         $builder->andWhere($builder->expr()->orX(...$orParts));
+    }
+
+    /**
+     * The boundary's values with each level's of a type that {@see converts()} replaced by what
+     * its column holds, which {@see bind()} then binds as it is.
+     *
+     * @param list<KeysetColumn> $columns
+     *
+     * @return array<string, scalar|null>
+     */
+    private function heldBoundary(QueryBuilder $builder, CursorBoundary $boundary, array $columns, string $parameter): array
+    {
+        $values = $boundary->values;
+        if ($this->ids === null) {
+            return $values;
+        }
+
+        $platform = $this->ids->platform();
+        foreach ($columns as $column) {
+            if ($column->sort !== null) {
+                $this->expression($builder, $column);
+            }
+            $type = $this->typeOf($column->column);
+            $value = $values[$column->column] ?? null;
+            if ($type === null || !self::converts($type, $platform) || self::isNamedDate($type, $value)) {
+                continue;
+            }
+            $values[$column->column] = $this->heldFrom($type, $value, $platform, $parameter);
+            $this->bindsAs[$column->column] = Type::getType($type)->getBindingType();
+        }
+
+        return $values;
+    }
+
+    /**
+     * Whether the cursor value `$value` is a date, or none, of a type named like a date's, which
+     * {@see bind()} reads as one.
+     */
+    private static function isNamedDate(string $type, mixed $value): bool
+    {
+        return self::namesDate($type)
+            && ($value === null || (\is_string($value) && !\str_starts_with($value, self::HELD) && DateTimeParser::tryParse($value) !== null));
     }
 
     /**
@@ -556,13 +636,15 @@ final class DoctrineKeyset
     private function bind(QueryBuilder $builder, KeysetColumn $column, mixed $value): string
     {
         $placeholder = 'jsonapi_cursor_' . $this->bindCount++;
+        if (isset($this->bindsAs[$column->column])) {
+            $builder->setParameter($placeholder, $value, $this->bindsAs[$column->column]);
+
+            return $placeholder;
+        }
 
         if ($column->sort !== null) {
             $this->expression($builder, $column);
             $type = $this->expressions[$column->column]->type ?? null;
-            if ($this->bindHeld($builder, $placeholder, $this->typeOf($column->column), $value)) {
-                return $placeholder;
-            }
             if ($type !== null) {
                 $value = $this->dates->toStorage($this->toPhpValue($value, $type), $type);
             }
@@ -574,9 +656,6 @@ final class DoctrineKeyset
                 return $placeholder;
             }
             $type = $metadata->hasField($column->column) ? $metadata->getTypeOfField($column->column) : null;
-            if ($this->bindHeld($builder, $placeholder, $this->typeOf($column->column), $value)) {
-                return $placeholder;
-            }
             if ($type !== null) {
                 $value = $this->toPhpValue($value, $type);
             }
@@ -629,20 +708,26 @@ final class DoctrineKeyset
      */
     private function isDateType(string $type): bool
     {
+        return self::isDate($type) || (!self::isInterval($type) && self::namesDate($type));
+    }
+
+    private static function namesDate(string $type): bool
+    {
+        return \str_contains(\strtolower($type), 'date') || \str_contains(\strtolower($type), 'time');
+    }
+
+    private static function isDate(string $type): bool
+    {
         $dbalType = Type::hasType($type) ? Type::getType($type) : null;
 
-        return !$dbalType instanceof DateIntervalType && (
-            \str_contains(\strtolower($type), 'date')
-            || \str_contains(\strtolower($type), 'time')
-            || $dbalType instanceof DateType
+        return $dbalType instanceof DateType
             || $dbalType instanceof DateImmutableType
             || $dbalType instanceof DateTimeType
             || $dbalType instanceof DateTimeImmutableType
             || $dbalType instanceof DateTimeTzType
             || $dbalType instanceof DateTimeTzImmutableType
             || $dbalType instanceof TimeType
-            || $dbalType instanceof TimeImmutableType
-        );
+            || $dbalType instanceof TimeImmutableType;
     }
 
     private static function isInterval(string $type): bool
@@ -657,7 +742,7 @@ final class DoctrineKeyset
      */
     public function selectAs(QueryBuilder $builder, KeysetColumn $column, string $alias): void
     {
-        $builder->addSelect(\sprintf('%s AS %s', $this->use($builder, $column), $alias));
+        $builder->addSelect(\sprintf('%s AS %s', $this->unconverted($builder, $column), $alias));
         if ($column->sort !== null) {
             $this->entityManager ??= $builder->getEntityManager();
             $this->selects[$column->column] = [$alias, ''];

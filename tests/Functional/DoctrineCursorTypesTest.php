@@ -13,6 +13,7 @@ use haddowg\JsonApiBundle\Tests\Functional\App\CursorTypes\CyTestKernel;
 use haddowg\JsonApiBundle\Tests\Functional\App\CursorTypes\CyTrack;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\Test;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Uid\Uuid;
 
 /**
@@ -39,8 +40,10 @@ final class DoctrineCursorTypesTest extends JsonApiFunctionalTestCase
         (new SchemaTool($entityManager))->createSchema($entityManager->getMetadataFactory()->getAllMetadata());
         $set = new CySet(1);
         $entityManager->persist($set);
+        $tracks = [];
         foreach (self::NUMBERS as $number => $value) {
-            $track = new CyTrack(Uuid::fromString(\sprintf(self::ID, $number)), $set, $value);
+            $track = new CyTrack(Uuid::fromString(\sprintf(self::ID, $number)), $set, $value, $tracks[$number - 1] ?? null);
+            $tracks[$number] = $track;
             $entityManager->persist($track);
             $entityManager->persist(new CyCue($set, $track, $value));
         }
@@ -93,12 +96,36 @@ final class DoctrineCursorTypesTest extends JsonApiFunctionalTestCase
     }
 
     #[Test]
-    public function aCursorCarriesWhatTheColumnHolds(): void
+    public function aCursorCarriesWhatTheColumnHoldsWhereThatDiffers(): void
     {
-        $expected = ['rank' => 2, 'number' => 2, 'grade' => 1, 'price' => 0.02, 'moment' => 1772355602, 'meta' => '{"rank":100}', 'tags' => 'tag,10'];
+        $expected = ['rank' => 2, 'number' => 2, 'candidate' => 2, 'grade' => 1, 'price' => 2, 'moment' => 1772355602, 'meta' => '{"rank":100}', 'tags' => 'tag,10'];
         foreach ($expected as $column => $held) {
-            self::assertSame($held, $this->cursor('/cy-tracks?page[size]=1&sort=' . $column)[$column] ?? null, $column);
+            self::assertSame("\u{1}" . \json_encode($held), $this->cursor('/cy-tracks?page[size]=1&sort=' . $column)[$column] ?? null, $column);
         }
+    }
+
+    #[Test]
+    public function aTextTheTypeWouldWriteOtherwiseStillWalks(): void
+    {
+        $entityManager = static::getContainer()->get('doctrine.orm.entity_manager');
+        self::assertInstanceOf(EntityManagerInterface::class, $entityManager);
+        $entityManager->getConnection()->executeStatement("UPDATE cy_track SET v_json = REPLACE(v_json, ':', ' : ')");
+
+        foreach (['', '-'] as $direction) {
+            [$expected] = $this->page('/cy-tracks?page[size]=50&sort=' . $direction . 'meta');
+            self::assertSame($expected, $this->walk('/cy-tracks?page[size]=1&sort=' . $direction . 'meta'));
+        }
+    }
+
+    #[Test]
+    public function aCursorNeverHoldsADecryptedValue(): void
+    {
+        $entityManager = static::getContainer()->get('doctrine.orm.entity_manager');
+        self::assertInstanceOf(EntityManagerInterface::class, $entityManager);
+        $stored = $entityManager->getConnection()->fetchFirstColumn('SELECT v_cy_secret FROM cy_track WHERE v_cy_secret IS NOT NULL ORDER BY v_cy_secret');
+
+        self::assertSame("\u{1}" . \json_encode($stored[0] ?? null), $this->cursor('/cy-tracks?page[size]=1&sort=secret')['secret'] ?? null);
+        self::assertStringNotContainsString('secret 1', (string) \json_encode($this->cursor('/cy-tracks?page[size]=2&sort=twinSecret')));
     }
 
     #[Test]
@@ -114,19 +141,61 @@ final class DoctrineCursorTypesTest extends JsonApiFunctionalTestCase
     }
 
     #[Test]
-    public function anEarlierCursorNeverFails(): void
+    public function anEarlierCursorPagesOnOrIsStale(): void
     {
-        // The forms a cursor held before it carried the column's own value, and nonsense.
-        $held = ['rank' => [null], 'number' => ['no. 10'], 'grade' => ['mid'], 'price' => [0.1], 'moment' => ['2026-03-01T09:00:10.000000+00:00'], 'meta' => [null], 'tags' => [null], 'uuid' => [\sprintf(self::ID, 10)], 'ulid' => ['01J2V9T0K8003003003003003C']];
-        foreach ($held as $column => $values) {
-            foreach ([...$values, null, 'nonsense', 7, true] as $value) {
-                foreach ([false, true] as $descending) {
-                    $token = \rtrim(\strtr(\base64_encode((string) \json_encode([$column => $value, 'id' => \sprintf(self::ID, 2), '_pointsToNextItems' => true, '_d' => [$column => $descending, 'id' => false]])), '+/', '-_'), '=');
-                    $response = $this->handle('/cy-tracks?sort=' . ($descending ? '-' : '') . $column . '&page[after]=' . $token);
+        // The value a cursor held before it carried the column's own, after track 2, and
+        // whether it still marks that place.
+        $held = [
+            'price' => [0.1, true],
+            'uuid' => [\sprintf(self::ID, 10), true],
+            'rank' => [null, false],
+            'number' => ['no. 10', false],
+            'grade' => ['mid', false],
+            'secret' => ['secret 10', false],
+            'moment' => ['2026-03-01T09:00:10.000000+00:00', false],
+            'meta' => [null, false],
+            'tags' => [null, false],
+        ];
+        foreach ($held as $column => [$value, $reads]) {
+            foreach (['', '-'] as $direction) {
+                [$all] = $this->page('/cy-tracks?page[size]=50&sort=' . $direction . $column);
+                $response = $this->after($direction . $column, $value);
+                self::assertSame($reads ? 200 : 400, $response->getStatusCode(), $direction . $column . ': ' . $response->getContent());
+                if ($reads) {
+                    self::assertSame(\array_slice($all, (int) \array_search('2', $all, true) + 1), $this->ids($this->decode($response)), $direction . $column);
+                } else {
+                    self::assertStringContainsString('CURSOR_STALE', (string) $response->getContent());
+                }
+            }
+        }
+    }
+
+    #[Test]
+    public function aNonsenseCursorNeverFails(): void
+    {
+        foreach (CyTrack::VALUES as $column) {
+            foreach ([null, 'nonsense', 7, true, "\u{1}", "\u{1}[1]", "\u{1}null", "\u{1}\"x\""] as $value) {
+                if (\in_array($column, ['uuid', 'ulid', 'datePoint', 'dayPoint', 'timePoint'], true) && $value !== null) {
+                    continue;
+                }
+                foreach (['', '-'] as $direction) {
+                    $response = $this->after($direction . $column, $value);
                     self::assertContains($response->getStatusCode(), [200, 400], $column . ' ' . \var_export($value, true) . ': ' . $response->getContent());
                 }
             }
         }
+    }
+
+    /**
+     * The page after track 2, whose value under `$sort` a cursor holds as `$value`.
+     */
+    private function after(string $sort, string|int|float|bool|null $value): Response
+    {
+        $column = \ltrim($sort, '-');
+        $descending = $sort !== $column;
+        $token = \rtrim(\strtr(\base64_encode((string) \json_encode([$column => $value, 'id' => \sprintf(self::ID, 2), '_pointsToNextItems' => true, '_d' => [$column => $descending, 'id' => $descending]])), '+/', '-_'), '=');
+
+        return $this->handle('/cy-tracks?page[size]=50&sort=' . $sort . '&page[after]=' . $token);
     }
 
     /**
@@ -137,6 +206,7 @@ final class DoctrineCursorTypesTest extends JsonApiFunctionalTestCase
         foreach (CyTrack::VALUES as $value) {
             foreach (['', '-'] as $direction) {
                 yield '/cy-tracks?sort=' . $direction . $value;
+                yield '/cy-tracks?sort=' . $direction . 'twin' . \ucfirst($value);
                 yield '/cy-sets/1/tracks?sort=' . $direction . $value;
                 yield '/cy-sets/1/cued?sort=' . $direction . 'cue' . \ucfirst($value);
             }
