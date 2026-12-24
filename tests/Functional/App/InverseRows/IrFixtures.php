@@ -25,6 +25,10 @@ final class IrFixtures
      */
     public static function graph(): array
     {
+        if (IrKernel::$variant === 'encoded') {
+            return self::encoded();
+        }
+
         $curators = [new IrCurator(1, 'Zadie'), new IrCurator(2, 'Ada')];
         $playlists = [new IrPlaylist(1, 'Alpha'), new IrPlaylist(2, 'Bravo'), new IrPlaylist(3, 'Covert', true), new IrPlaylist(4, 'Delta')];
         $albums = [new IrAlbum(1, 'Seen'), new IrAlbum(2, 'Unseen')];
@@ -86,11 +90,64 @@ final class IrFixtures
         ];
     }
 
+    /**
+     * Link rows storing wire ids, more than one statement can chain a condition for. Clips
+     * 101 to 2100 are in Alpha by wire id. The first six are:
+     *
+     * - clip 1 in Alpha by wire id and in Bravo by key, 5 and 6 in Delta by wire id and key;
+     * - 2 and 3 only in the hidden playlist, by wire id and by key, and 4 in none.
+     *
+     * Delta also holds ids that name no clip. Each playlist leads with a clip.
+     *
+     * @return array<string, list<object>>
+     */
+    private static function encoded(): array
+    {
+        $clips = [];
+        foreach ([...\range(1, 6), ...\range(101, 2100)] as $id) {
+            $clips[] = new IrClip($id, 'Clip ' . $id);
+        }
+        $playlists = [new IrPlaylist(1, 'Alpha', false, $clips[4]), new IrPlaylist(2, 'Bravo', false, $clips[1]), new IrPlaylist(3, 'Covert', true, $clips[5]), new IrPlaylist(4, 'Delta', false, $clips[0])];
+
+        $rows = [];
+        $item = static function (int $playlist, string $key) use (&$rows, $playlists): void {
+            $row = new IrPlaylistItem(\count($rows) + 100, $playlists[$playlist - 1], 'clip', $key, 1);
+            $playlists[$playlist - 1]->items->add($row);
+            $rows[] = $row;
+        };
+        foreach ([[1, 'clip-1'], [2, '1'], [3, 'clip-2'], [3, '3'], [4, 'clip-5'], [4, '6'], [4, 'nonsense'], [4, 'clip-'], [4, 'clip-999999'], [4, '888888']] as [$playlist, $key]) {
+            $item($playlist, $key);
+        }
+        foreach (\range(101, 2100) as $id) {
+            $item(1, 'clip-' . $id);
+        }
+
+        $entries = [];
+        // Kick by wire id, `ab` and solo by code, hat only where it is hidden.
+        foreach ([[1, 'loop', 'kcik'], [2, 'sample', 'ab'], [3, 'sample', 'tah'], [4, 'loop', 'solo']] as [$playlist, $kind, $code]) {
+            $entry = new IrCrateEntry($playlists[$playlist - 1], $kind, $code, 1);
+            $playlists[$playlist - 1]->samples->add($entry);
+            $entries[] = $entry;
+        }
+
+        return [
+            'curators' => [],
+            'clips' => $clips,
+            'playlists' => $playlists,
+            'albums' => [],
+            'tracks' => [new IrTrack(1, 'One')],
+            'episodes' => [],
+            'mixes' => [],
+            'samples' => [new IrSample(1, 'kick', 'Kick'), new IrSample(2, 'ab', 'Up'), new IrSample(3, 'hat', 'Hat'), new IrSample(4, 'solo', 'Solo')],
+            'rows' => [...$rows, ...$entries],
+        ];
+    }
+
     public static function idOf(object $item): string
     {
         return match (true) {
             $item instanceof IrClip => (new IrClipEncoder())->encode($item->id),
-            $item instanceof IrSample => $item->code,
+            $item instanceof IrSample => IrKernel::$variant === 'encoded' ? (new IrSampleEncoder())->encode($item->code) : $item->code,
             $item instanceof IrMix => $item->id->toRfc4122(),
             $item instanceof IrEpisode => $item->id,
             $item instanceof IrPlaylist, $item instanceof IrTrack, $item instanceof IrAlbum, $item instanceof IrCurator => (string) $item->id,

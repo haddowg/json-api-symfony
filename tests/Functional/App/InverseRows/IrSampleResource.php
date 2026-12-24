@@ -18,7 +18,7 @@ final class IrSampleResource extends AbstractResource
     public function fields(): array
     {
         return [
-            Id::make('code'),
+            IrKernel::$variant === 'encoded' ? Id::make('code')->encodeUsing(new IrSampleEncoder()) : Id::make('code'),
             Str::make('title'),
             IrKernel::inverse('playlists', 'samples')->countable()->withData(),
         ];

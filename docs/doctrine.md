@@ -1033,7 +1033,7 @@ so the same spec test passes on both providers.
 | `WhereMorph` over a `MorphTo` | `typeCol IN (:types)` and, when ids are sent, `idCol IN (:ids)` on the columns `identifiedByColumns()` names, each id bound as its storage key and its wire id; `idCol` is also kept to the ids the requested type's query extensions admit, when it has any |
 | `WhereMorph` over a `MorphToMany` | a correlated `EXISTS` over the `through()` entity `identifiedByRows()` names, its owner the outer row, its type and id compared and scoped as for a `MorphTo` |
 | `WhereHas` / `WhereDoesntHave` | correlated `EXISTS` / `NOT EXISTS` subquery |
-| `WhereHas` / `WhereDoesntHave` over an `inverseOf()` relation | the same subquery on the owner entity, its query extensions applied, inner-joined to the link rows whose stored type is the member's and whose id is its key |
+| `WhereHas` / `WhereDoesntHave` over an `inverseOf()` relation | the same subquery on the owner entity, its query extensions applied, inner-joined to the link rows whose stored type is the member's and whose id is its key, and for a type with an id encoder `OR id IN (:members)`, the members whose wire ids those rows hold |
 | any of the above with `->through()` | one correlated `EXISTS` joining each relation of the path, each reached entity kept to the rows its type's query extensions admit, with the filter's own translation applied to the last one |
 | `WhereThrough` (deprecated) | dotted-traversal correlated `EXISTS` (the related entity narrowed by the leaf comparison) |
 | `WhereThroughIn` (deprecated) | the same correlated `EXISTS` with `IN (:list)` at the leaf; an empty list is `1 = 0` |
@@ -2015,10 +2015,25 @@ composite identifier that is the first in the order of its identifier fields.
 
 A filter crossing the relation compares the stored id with the member's key column. When
 the two types differ, the key is read as text: an integer through `CONCAT`, a uuid through
-its canonical form. SQL can't encode an id, so for a member type with an id encoder the
-filter first runs one query for the stored ids that equal no member's key, and matches the
-ones that decode as wire ids. If a table holds mostly wire ids, every distinct one adds a
-comparison to the filter, so store the key in a table you filter through.
+its canonical form.
+
+SQL can't decode a wire id, so a member type with an id encoder takes one more query per
+inverse relation the filter crosses. It reads the distinct ids that match no member's key from
+the rows of the owners the filter admits, under their query extensions, and decodes them in
+PHP. The members they name join the filter as `OR clip.id IN (...)`. `WhereDoesntHave` negates
+the whole condition, so it is always the exact complement. An id that decodes to nothing is
+ignored, and one equal to a member's key counts as that key alone. A type with no encoder runs
+no extra query.
+
+That query returns nothing when the rows hold only keys, but the database still checks each of
+the type's rows. On SQLite, with an index on the type and id columns, a filter over a million
+such rows took 0.14 to 0.43 seconds. Where the member's key is a uuid and the id column text,
+the keys are read too and set aside in PHP.
+
+The list binds one value per member linked by a wire id. A database limits how many values
+one statement binds: 65,535 on MySQL and PostgreSQL, and 32,766 on SQLite by default. A filter
+whose owners link more members than that by wire id fails, so store the key in a table that
+large.
 
 ### Writing pivot fields (the association-entity diff)
 

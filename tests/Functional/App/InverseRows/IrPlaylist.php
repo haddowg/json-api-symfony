@@ -32,6 +32,8 @@ class IrPlaylist
         public string $name = '',
         #[ORM\Column]
         public bool $hidden = false,
+        #[ORM\ManyToOne]
+        public ?IrClip $leadClip = null,
     ) {
         $this->items = new ArrayCollection();
         $this->samples = new ArrayCollection();

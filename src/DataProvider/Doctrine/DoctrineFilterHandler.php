@@ -11,6 +11,7 @@ use Doctrine\DBAL\Types\GuidType;
 use Doctrine\DBAL\Types\IntegerType;
 use Doctrine\DBAL\Types\SmallIntType;
 use Doctrine\DBAL\Types\Type;
+use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Mapping\ClassMetadata;
 use Doctrine\ORM\Query\Expr\Andx;
 use Doctrine\ORM\QueryBuilder;
@@ -356,11 +357,9 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
      */
     private function whereHas(QueryBuilder $query, string $relationship, bool $negate, string $alias): QueryBuilder
     {
-        $exists = $query->expr()->exists(
-            $this->existsSubquery($query, [$relationship], null, $alias)->getDQL(),
-        );
+        $reaches = $this->reaches($query, [[$relationship, $this->relationsFrom($alias, [$relationship])[0] ?? null, false]], null, $alias);
 
-        return $query->andWhere($negate ? $query->expr()->not($exists) : $exists);
+        return $query->andWhere($negate ? \sprintf('NOT (%s)', $reaches) : $reaches);
     }
 
     /**
@@ -831,22 +830,143 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
         $leafValue = $filter->leafValue($value);
         $stem = 'jsonapi_through_' . ++$this->subqueries . '_';
 
-        if ($path->reachesPivot()) {
-            return $this->throughPivot($query, $filter, $path, $leafFilter, $leafValue, $alias, $stem);
+        $hops = \array_map(static fn(RelationHop $hop): array => [$hop->storage(), $hop->relation, $hop->pivot], $path->hops);
+        if ($path->startsWithPivot()) {
+            if ($alias !== 'pivot') {
+                throw new \LogicException(\sprintf('Filter "%s" reaches through "%s", which starts at the pivot row of the relation it runs under, but it runs on a query that joins no pivot row.', $filter->key(), $path->path));
+            }
+            $hops = \array_slice($hops, 1);
+            if ($hops === []) {
+                $this->applyThroughLeaf($query, $query, 'pivot', $leafFilter, $leafValue, $path, $stem);
+
+                return $query;
+            }
         }
 
-        $sub = $this->existsSubquery(
+        return $query->andWhere($this->reaches(
             $query,
-            $path->storageSegments(),
-            function (QueryBuilder $sub, string $leafAlias) use ($query, $leafFilter, $leafValue, $path, $stem): void {
-                $this->applyThroughLeaf($query, $sub, $leafAlias, $leafFilter, $leafValue, $path, $stem);
+            $hops,
+            function (QueryBuilder $bindOn, QueryBuilder $sub, string $leafAlias) use ($leafFilter, $leafValue, $path, $stem): void {
+                $this->applyThroughLeaf($bindOn, $sub, $leafAlias, $leafFilter, $leafValue, $path, $stem);
             },
             $alias,
-            true,
-            \array_map(static fn(RelationHop $hop): RelationInterface => $hop->relation, $path->hops),
-        );
+            \sprintf('Filter "%s" reaches through "%s"', $filter->key(), $path->path),
+        ));
+    }
 
-        return $query->andWhere($query->expr()->exists($sub->getDQL()));
+    /**
+     * The predicate matching the row under `$alias` when `$hops`, relations each walked from
+     * the row before it, reach a row `$leaf` admits: one correlated `EXISTS` over them
+     * ({@see walk()}). An inverse relation's rows may also store the member's wire id, which
+     * SQL can't join, so for each such hop the members {@see encodedMembers()} finds match by
+     * key as well: the row itself at the first hop, and otherwise a row the hops before it
+     * reach.
+     *
+     * @param non-empty-list<array{string, ?RelationInterface, bool}>    $hops    each hop's storage segment, its relation and whether it walks to the relation's pivot row
+     * @param (\Closure(QueryBuilder, QueryBuilder, string): void)|null $leaf    narrows the reached alias of the second query, binding on the first
+     * @param string                                                    $subject the filter and its path, for an error
+     * @param array<int, non-empty-list<mixed>>|null                    $members the encoded members of each hop, `null` to read them
+     */
+    private function reaches(QueryBuilder $query, array $hops, ?\Closure $leaf, string $alias, string $subject = '', ?array $members = null): string
+    {
+        $members ??= $this->encodedMembers($query->getEntityManager(), $hops, $leaf, $subject);
+        $alternatives = [(string) $query->expr()->exists($this->walk($query, $hops, $leaf, $alias, $subject)->getDQL())];
+        foreach ($members as $index => $keys) {
+            $relation = $hops[$index][1];
+            \assert($relation instanceof BelongsToMany);
+            $holds = function (QueryBuilder $on, string $memberAlias) use ($query, $relation, $keys): string {
+                $metadata = $this->metadataOfAlias($on, $memberAlias)
+                    ?? throw new \LogicException(\sprintf('The QueryBuilder has no entity at alias "%s" to filter on.', $memberAlias));
+
+                return (new InverseRowJoin($query->getEntityManager()))->holds($query, $metadata, $memberAlias, $this->memberKey($relation)[0], $keys, 'jsonapi_inverse_members_' . ++$this->subqueries);
+            };
+            $before = \array_slice($hops, 0, $index);
+            $alternatives[] = $before === [] ? $holds($query, $alias) : (string) $query->expr()->exists($this->walk(
+                $query,
+                $before,
+                static function (QueryBuilder $bindOn, QueryBuilder $sub, string $memberAlias) use ($holds): void {
+                    $sub->andWhere($holds($sub, $memberAlias));
+                },
+                $alias,
+                $subject,
+            )->getDQL());
+        }
+
+        return \count($alternatives) === 1 ? $alternatives[0] : \sprintf('(%s)', \implode(' OR ', $alternatives));
+    }
+
+    /**
+     * The keys of the members each inverse relation among `$hops` links by wire id to an
+     * owner that its type's scope, the hops after it and `$leaf` admit, by the hop's index.
+     * One query per inverse relation of a type with an id encoder, the last hop's first, since
+     * an earlier one's owners may reach a later one's members. No other hop runs any.
+     *
+     * @param list<array{string, ?RelationInterface, bool}>              $hops
+     * @param (\Closure(QueryBuilder, QueryBuilder, string): void)|null $leaf
+     *
+     * @return array<int, non-empty-list<mixed>>
+     */
+    private function encodedMembers(EntityManagerInterface $entityManager, array $hops, ?\Closure $leaf, string $subject): array
+    {
+        foreach ($hops as [, $relation]) {
+            if ($relation !== null && $this->paths?->refuses($relation) === true) {
+                return [];
+            }
+        }
+
+        $members = [];
+        foreach (\array_reverse($hops, true) as $index => [, $relation]) {
+            if (!$relation instanceof BelongsToMany || !$relation->isInverse()) {
+                continue;
+            }
+            [$alternateKey, $encoder, $class] = $this->memberKey($relation);
+            $association = $encoder === null || $class === null || $this->pivotAssociation === null ? null : ($this->pivotAssociation)($relation, $class);
+            if ($encoder === null || $class === null || $association?->inverse === null) {
+                continue;
+            }
+
+            $join = new InverseRowJoin($entityManager);
+            $stem = 'jsonapi_inverse_' . ++$this->subqueries;
+            $ownerAlias = $stem . '_owner';
+            $rows = $join->rows($association, $stem . '_row', $ownerAlias, $entityManager->getClassMetadata($class), $alternateKey);
+            $this->scopeHop($rows, $rows, $ownerAlias, $entityManager->getClassMetadata($entityManager->getClassMetadata($association->entityClass)->getAssociationTargetClass($association->farProperty)), $relation);
+
+            $after = \array_slice($hops, $index + 1);
+            if ($after !== []) {
+                $reached = [];
+                foreach ($members as $later => $keys) {
+                    $reached[$later - $index - 1] = $keys;
+                }
+                $rows->andWhere($this->reaches($rows, $after, $leaf, $ownerAlias, $subject, $reached));
+            } elseif ($leaf !== null) {
+                $leaf($rows, $rows, $ownerAlias);
+            }
+
+            $keys = $join->decodedKeys($rows, $association, $entityManager->getClassMetadata($class), $alternateKey, $encoder);
+            if ($keys !== []) {
+                $members[$index] = $keys;
+            }
+        }
+
+        return $members;
+    }
+
+    /**
+     * How the link rows of an inverse relation hold its members' keys: the member's
+     * alternate-key field when they hold that, the member type's id encoder, and the entity
+     * serving the type.
+     *
+     * @return array{?string, ?IdEncoderInterface, ?class-string}
+     */
+    private function memberKey(BelongsToMany $relation): array
+    {
+        $inverse = $relation->inverseLinkRows();
+        if ($inverse === null || $this->keyOf === null) {
+            return [null, null, null];
+        }
+        [$alternateKey, $encoder] = ($this->keyOf)($inverse->memberType);
+
+        return [$inverse->storesAlternateKeys() ? $alternateKey : null, $encoder, $this->entityClassFor !== null ? ($this->entityClassFor)($inverse->memberType) : null];
     }
 
     /**
@@ -867,8 +987,8 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
         try {
             $leafRelation = $path->leafRelation();
             if ($leafRelation !== null && ($leafFilter instanceof WhereHas || $leafFilter instanceof WhereDoesntHave)) {
-                $exists = $sub->expr()->exists($this->existsSubquery($sub, [$leafRelation->column() ?? $leafRelation->name()], null, $leafAlias, false, [$leafRelation])->getDQL());
-                $sub->andWhere($leafFilter instanceof WhereDoesntHave ? $sub->expr()->not($exists) : $exists);
+                $reaches = $this->reaches($sub, [[$leafRelation->column() ?? $leafRelation->name(), $leafRelation, false]], null, $leafAlias);
+                $sub->andWhere($leafFilter instanceof WhereDoesntHave ? \sprintf('NOT (%s)', $reaches) : $reaches);
             } else {
                 $this->applyOn($leafFilter, $sub, $leafValue, $leafAlias);
             }
@@ -888,28 +1008,29 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
     }
 
     /**
-     * A `->through()` filter whose path reaches a pivot row. A path starting with `pivot`
-     * reads the pivot row the relation's pivot query joined as `pivot`, so it runs only
-     * there, and a path that ends on it applies the leaf to that row directly. Anywhere
-     * else one correlated `EXISTS` roots on a copy of the row being filtered and joins
-     * each hop: a relation as {@see joinHop()} does, and a `pivot` hop the association
+     * The correlated subquery reaching `$hops` from the row under `$alias`, narrowed by
+     * `$leaf` at the last. With a pivot row among them it roots on a copy of that row and
+     * joins each hop: a relation as {@see joinHop()} does, and a `pivot` hop the association
      * entity's rows linking the current row to a member, with that member joined and
      * scoped by its type's query extensions, so a link to a hidden member never matches.
      * Every relation the pivot row holds is scoped the same way.
+     *
+     * @param non-empty-list<array{string, ?RelationInterface, bool}>    $hops
+     * @param (\Closure(QueryBuilder, QueryBuilder, string): void)|null $leaf
      */
-    private function throughPivot(QueryBuilder $query, FiltersThrough $filter, RelationPath $path, FilterInterface $leafFilter, mixed $leafValue, string $alias, string $stem): QueryBuilder
+    private function walk(QueryBuilder $query, array $hops, ?\Closure $leaf, string $alias, string $subject): QueryBuilder
     {
-        $hops = $path->hops;
-        if ($path->startsWithPivot()) {
-            if ($alias !== 'pivot') {
-                throw new \LogicException(\sprintf('Filter "%s" reaches through "%s", which starts at the pivot row of the relation it runs under, but it runs on a query that joins no pivot row.', $filter->key(), $path->path));
-            }
-            $hops = \array_slice($hops, 1);
-            if ($hops === []) {
-                $this->applyThroughLeaf($query, $query, 'pivot', $leafFilter, $leafValue, $path, $stem);
-
-                return $query;
-            }
+        if (!\in_array(true, \array_column($hops, 2), true)) {
+            return $this->existsSubquery(
+                $query,
+                \array_column($hops, 0),
+                $leaf === null ? null : static function (QueryBuilder $sub, string $leafAlias) use ($query, $leaf): void {
+                    $leaf($query, $sub, $leafAlias);
+                },
+                $alias,
+                true,
+                \array_column($hops, 1),
+            );
         }
 
         $entityManager = $query->getEntityManager();
@@ -923,20 +1044,19 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
             ->where(\sprintf('%s = %s', DoctrineIdentifiers::entity($ownerMetadata, $current), DoctrineIdentifiers::entity($ownerMetadata, $alias)));
         $currentMetadata = $ownerMetadata;
 
-        foreach ($hops as $index => $hop) {
-            if (!$hop->pivot) {
-                [$current, $currentMetadata] = $this->joinHop($sub, $current, $currentMetadata, $hop->storage(), $hop->relation, $query);
-                $this->scopeHop($query, $sub, $current, $currentMetadata, $hop->relation);
+        foreach ($hops as $index => [$segment, $relation, $toPivot]) {
+            if (!$toPivot) {
+                [$current, $currentMetadata] = $this->joinHop($sub, $current, $currentMetadata, $segment, $relation, $query);
+                $this->scopeHop($query, $sub, $current, $currentMetadata, $relation);
 
                 continue;
             }
 
-            $relation = $hop->relation;
             /** @var class-string $ownerClass */
             $ownerClass = $currentMetadata->getName();
             $association = $relation instanceof BelongsToMany && $this->pivotAssociation !== null ? ($this->pivotAssociation)($relation, $ownerClass) : null;
             if ($association === null) {
-                throw new \LogicException(\sprintf('Filter "%s" reaches through "%s", but the Doctrine provider reads no pivot rows of "%s" from %s.', $filter->key(), $path->path, $relation->name(), $ownerClass));
+                throw new \LogicException(\sprintf('%s, but the Doctrine provider reads no pivot rows of "%s" from %s.', $subject, $relation?->name() ?? $segment, $ownerClass));
             }
             $row = $walk . '_row' . $index;
             $member = $walk . '_member' . $index;
@@ -947,9 +1067,11 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
             [$current, $currentMetadata] = [$row, $rowMetadata];
         }
 
-        $this->applyThroughLeaf($query, $sub, $current, $leafFilter, $leafValue, $path, $stem);
+        if ($leaf !== null) {
+            $leaf($query, $sub, $current);
+        }
 
-        return $query->andWhere($query->expr()->exists($sub->getDQL()));
+        return $sub;
     }
 
     /**
@@ -1045,7 +1167,7 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
      *
      * @param list<string>                                                      $segments  the dotted path's segments (≥ 1)
      * @param \Closure(QueryBuilder, string, string, ClassMetadata<object>): void|null $applyLeaf
-     * @param list<RelationInterface>|null                                       $relations
+     * @param list<?RelationInterface>|null                                      $relations
      */
     private function existsSubquery(QueryBuilder $query, array $segments, ?\Closure $applyLeaf, string $alias, bool $leafIsRelation = false, ?array $relations = null): QueryBuilder
     {
@@ -1054,10 +1176,7 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
         $ownerEntity = $ownerMetadata->getName();
 
         $entityManager = $query->getEntityManager();
-        // A pivot row's own paths walk the relations its association entity holds, not the related type's.
-        $relations ??= $alias === 'pivot'
-            ? $this->paths?->pivotRelationsAlong('pivot.' . \implode('.', $segments)) ?? []
-            : $this->paths?->relationsAlong(\implode('.', $segments)) ?? [];
+        $relations ??= $this->relationsFrom($alias, $segments);
 
         // The first segment is the owning relationship; resolve its target as the
         // RELATED root and split off any remaining intermediate relationships and
@@ -1162,6 +1281,21 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
     }
 
     /**
+     * The declared relations the path `$segments` walks from the row under `$alias`. A pivot
+     * row's own paths walk the relations its association entity holds, not the related type's.
+     *
+     * @param list<string> $segments
+     *
+     * @return list<RelationInterface>
+     */
+    private function relationsFrom(string $alias, array $segments): array
+    {
+        return $alias === 'pivot'
+            ? $this->paths?->pivotRelationsAlong('pivot.' . \implode('.', $segments)) ?? []
+            : $this->paths?->relationsAlong(\implode('.', $segments)) ?? [];
+    }
+
+    /**
      * Keeps the rows `$alias` reaches through `$relation` to those its related type's
      * query extensions admit, as the related endpoint's read does, so a row the scope
      * hides never matches. A relation the caller may not read admits none. The extensions
@@ -1244,16 +1378,13 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
             return DoctrineIdentifiers::joins($rowAlias . '.' . $pivot->parentProperty, $metadata, $alias);
         }
 
-        [$alternateKey, $encoder] = $this->keyOf !== null ? ($this->keyOf)($pivot->inverse->memberType) : [null, null];
-
         return (new InverseRowJoin($bindOn->getEntityManager()))->condition(
             $bindOn,
             $pivot,
             $rowAlias,
             $metadata,
             $alias,
-            $pivot->inverse->storesAlternateKeys() ? $alternateKey : null,
-            $encoder,
+            $pivot->inverse->storesAlternateKeys() && $this->keyOf !== null ? ($this->keyOf)($pivot->inverse->memberType)[0] : null,
             'jsonapi_inverse_hop_' . ++$this->subqueries,
         );
     }

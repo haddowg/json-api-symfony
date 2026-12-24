@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace haddowg\JsonApiBundle\Tests\Functional\App\InverseRows;
 
 use haddowg\JsonApi\Resource\AbstractResource;
+use haddowg\JsonApi\Resource\Field\BelongsTo;
 use haddowg\JsonApi\Resource\Field\DateTime;
 use haddowg\JsonApi\Resource\Field\HasMany;
 use haddowg\JsonApi\Resource\Field\Id;
@@ -13,6 +14,7 @@ use haddowg\JsonApi\Resource\Field\MorphToMany;
 use haddowg\JsonApi\Resource\Field\PivotEdge;
 use haddowg\JsonApi\Resource\Field\Str;
 use haddowg\JsonApi\Resource\Filter\Where;
+use haddowg\JsonApi\Resource\Filter\WhereDoesntHave;
 
 /**
  * Playlists, whose `items` link rows name a track by either of two stored types, and whose
@@ -60,12 +62,19 @@ final class IrPlaylistResource extends AbstractResource
                 ->fillUsing(static fn(mixed $playlist): mixed => $playlist)
                 ->storesAlternateKeys()
                 ->fields(Integer::make('gain')),
+            ...IrKernel::$variant === 'encoded' ? [BelongsTo::make('leadClip', 'clips')] : [],
         ];
     }
 
     public function filters(): array
     {
-        return [Where::make('name')];
+        return [
+            Where::make('name'),
+            ...IrKernel::$variant === 'encoded' ? [
+                Where::make('leadPlaylist', 'name')->through('leadClip.playlists'),
+                WhereDoesntHave::make('leadUnlisted', 'playlists')->through('leadClip'),
+            ] : [],
+        ];
     }
 
     private static function name(mixed $end): string
