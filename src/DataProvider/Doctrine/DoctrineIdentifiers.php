@@ -45,6 +45,11 @@ final class DoctrineIdentifiers
 {
     public function __construct(private readonly EntityManagerInterface $entityManager) {}
 
+    public function platform(): AbstractPlatform
+    {
+        return $this->entityManager->getConnection()->getDatabasePlatform();
+    }
+
     /**
      * The database form of `$value`, or null when the type cannot convert it.
      *
