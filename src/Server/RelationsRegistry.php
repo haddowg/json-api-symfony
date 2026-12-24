@@ -25,6 +25,14 @@ use Psr\Container\ContainerInterface;
  */
 final class RelationsRegistry
 {
+    /**
+     * Each provider's relations, read once, so a relation is the same object wherever it
+     * is looked up, as a resource's own are.
+     *
+     * @var array<string, list<RelationInterface>>
+     */
+    private array $relations = [];
+
     public function __construct(private readonly ContainerInterface $providers) {}
 
     /**
@@ -50,9 +58,12 @@ final class RelationsRegistry
             return null;
         }
 
-        $provider = $this->providers->get($key);
-        \assert($provider instanceof RelationsProviderInterface);
+        if (!isset($this->relations[$key])) {
+            $provider = $this->providers->get($key);
+            \assert($provider instanceof RelationsProviderInterface);
+            $this->relations[$key] = $provider->relations();
+        }
 
-        return $provider->relations();
+        return $this->relations[$key];
     }
 }

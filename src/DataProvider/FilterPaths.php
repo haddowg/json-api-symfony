@@ -43,7 +43,7 @@ final readonly class FilterPaths
      * @param list<RelationInterface>                                                             $refused    the relations through which the filter being applied matches no row
      * @param RelationHop|null                                                                    $under      the relation the filters run under, on a relation's reads
      * @param (\Closure(RelationInterface, string, list<mixed>, JsonApiRequestInterface): list<mixed>)|null $morphAdmission the storage keys of a type a polymorphic relation stores that its provider admits, see {@see admitMorphTargets()}
-     * @param (\Closure(RelationInterface, string, object, JsonApiRequestInterface): (list<object>|null))|null $foreignKeyRead the rows a relation read through a foreign key holds for one parent, see {@see relationReader()}
+     * @param (\Closure(RelationInterface, string, object, JsonApiRequestInterface): (list<object>|null))|null $foreignKeyRead the rows a relation read through a foreign key, or an inverse relation, holds for one parent, see {@see relationReader()}
      */
     public function __construct(
         private ThroughPathResolver $resolver,
@@ -300,8 +300,8 @@ final readonly class FilterPaths
 
     /**
      * The relation reader the reference in-memory filter handler walks hops with: for a
-     * hop over a relation read through a foreign key, the rows its related type's provider
-     * reads for the row, as the Doctrine provider's filters reach them; `null` for any
+     * hop over a relation read through a foreign key, or an inverse relation, the rows its
+     * related type's provider reads for the row, as the Doctrine provider's filters reach them; `null` for any
      * other hop, so the handler reads the model's value.
      *
      * @return \Closure(mixed, string, ?RelationInterface): (list<object>|null)

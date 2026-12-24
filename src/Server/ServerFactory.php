@@ -174,6 +174,8 @@ final class ServerFactory
         private readonly ?StorageCastInterface $storageCast = null,
         private readonly bool $rejectReadOnlyRelationships = false,
         private readonly array $typesWithoutFetchOne = [],
+        // The relations of the types with no resource, which an inverse relation may name.
+        private readonly ?RelationsRegistry $relations = null,
     ) {}
 
     /**
@@ -268,6 +270,8 @@ final class ServerFactory
             // Doctrine reads it as.
             ->withStorageCast($this->storageCast)
             ->withScopeEnforcement($this->scopeEnforcer())
+            // Lets a relation declared with inverseOf() name one a relations provider declares.
+            ->withStandaloneRelations($this->relations === null ? null : fn(string $type): ?array => $this->relations->relationsFor($type, $this->serverName))
             ->withContainer($this->resources);
 
         // Register the JSON:API profiles this server recognizes, data-driven from

@@ -100,6 +100,10 @@ _Avoid_: join table (when it has columns)
 How a relation declared with a foreign key (core's term) is read: always by the related type's provider, through `ReadsByForeignKeyInterface`, as the rows whose foreign key holds one of a page of parents' keys, whatever provider serves the parents. The parent model never holds the relation, and a write of it sets or clears the foreign key on the related rows through the related type's persister (`WritesForeignKeysInterface`).
 _Avoid_: inverse read, reverse lookup
 
+**Inverse relation**:
+A read-only `belongsToMany` declared with `inverseOf()` (core's term) that lists the owners whose link rows point at the parent. The owner type's provider reads it, over the rows the forward relation declares.
+_Avoid_: reverse relation, back-reference
+
 **Stored-key translation**:
 How a stored `[type, id]` pair holding the primary key of a type whose `Id` reads an alternate key (core's term) becomes its wire id before it renders, loads or meets linkage, and back before a `WhereMorph` filter or a write stores it, through `TranslatesStoredKeysInterface`. A relation declaring `storesAlternateKeys()` skips it.
 

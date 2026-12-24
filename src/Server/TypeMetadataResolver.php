@@ -8,6 +8,7 @@ use haddowg\JsonApi\Exception\NoResourceRegistered;
 use haddowg\JsonApi\Request\JsonApiRequestInterface;
 use haddowg\JsonApi\Resource\AbstractResource;
 use haddowg\JsonApi\Resource\Field\AbstractRelationValue;
+use haddowg\JsonApi\Resource\Field\FieldInterface;
 use haddowg\JsonApi\Resource\Field\RelationInterface;
 use haddowg\JsonApi\Server\Server;
 
@@ -61,7 +62,7 @@ final class TypeMetadataResolver
             return $relation;
         }
 
-        foreach ($this->relations->relationsFor($type, ServerName::of($server)) ?? [] as $candidate) {
+        foreach ($this->standaloneRelations($server, $type) as $candidate) {
             if ($candidate->name() === $name) {
                 return $candidate;
             }
@@ -87,7 +88,7 @@ final class TypeMetadataResolver
             return $relation;
         }
 
-        foreach ($this->relations->relationsFor($type, ServerName::of($server)) ?? [] as $candidate) {
+        foreach ($this->standaloneRelations($server, $type) as $candidate) {
             $uriFieldName = $candidate instanceof AbstractRelationValue ? $candidate->uriFieldName() : $candidate->name();
             if ($uriFieldName === $segment) {
                 return $candidate;
@@ -116,7 +117,7 @@ final class TypeMetadataResolver
             return $relation;
         }
 
-        foreach ($this->relations->relationsFor($type, ServerName::of($server)) ?? [] as $candidate) {
+        foreach ($this->standaloneRelations($server, $type) as $candidate) {
             if ($candidate->name() === $name) {
                 return $candidate;
             }
@@ -151,7 +152,33 @@ final class TypeMetadataResolver
             return $relations;
         }
 
-        return $this->relations->relationsFor($type, ServerName::of($server)) ?? [];
+        return $this->standaloneRelations($server, $type);
+    }
+
+    /**
+     * Every declared relation on `$type`, hidden ones included, for a check that has to see
+     * what a filter can reach.
+     *
+     * @return list<RelationInterface>
+     */
+    public function allRelationsFor(Server $server, string $type): array
+    {
+        $resource = $this->resourceFor($server, $type);
+
+        return $resource === null
+            ? $this->standaloneRelations($server, $type)
+            : \array_values(\array_filter($resource->allFields(), static fn(FieldInterface $field): bool => $field instanceof RelationInterface));
+    }
+
+    /**
+     * The relations a provider declares for a type with no resource, each inverse bound to
+     * its forward relation on `$server`.
+     *
+     * @return list<RelationInterface>
+     */
+    private function standaloneRelations(Server $server, string $type): array
+    {
+        return $server->bindRelations($type, $this->relations->relationsFor($type, ServerName::of($server)) ?? []);
     }
 
     /**

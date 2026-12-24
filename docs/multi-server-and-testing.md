@@ -118,6 +118,11 @@ standalone serializer, hydrator and `#[AsJsonApiRelations]` relations. A server 
 class declares none of these gets the defaults, never the other server's values. A
 standalone serializer that renders its own relations should ask the
 `RelationsRegistry` for its server's, with `relationsFor($type, ServerName::of($resolver))`.
+If they include an [`inverseOf()`](relationships.md#listing-the-owners-of-link-rows-with-inverseof)
+relation, it should pass the list through the resolver's `bindRelations($type, $relations)`
+(core's `BindsInverseRelationsInterface`), which ties the relation to the one it reverses on
+that server. One resource class served by two servers needs nothing: each server binds its
+own copy, so the same `inverseOf('items')` reads each server's `items`.
 
 A type assigned to a server that isn't declared in `json_api.servers` is a
 build-time `LogicException` naming the offending type and listing the declared

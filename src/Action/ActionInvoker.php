@@ -293,7 +293,7 @@ final readonly class ActionInvoker
         $requested = $operation->queryParameters()->filter;
         FilterMatcher::directives($requested, $filters, $request);
 
-        $paths = FilterPaths::of($server, $resource, admission: $this->readRouter?->admissionFor($server), pivotRows: $this->readRouter?->pivotRows(), morphAdmission: $this->readRouter?->morphAdmissionFor($server), morphScopes: $this->readRouter !== null ? $this->readRouter->morphScopes(...) : null);
+        $paths = FilterPaths::of($server, $resource, admission: $this->readRouter?->admissionFor($server), pivotRows: $this->readRouter?->pivotRows(), morphAdmission: $this->readRouter?->morphAdmissionFor($server), foreignKeyRead: $this->readRouter?->foreignKeyReaderFor($server), morphScopes: $this->readRouter !== null ? $this->readRouter->morphScopes(...) : null);
         $this->filterValues?->validate($requested, $filters, $request, $paths);
 
         $criteria = new CollectionCriteria(

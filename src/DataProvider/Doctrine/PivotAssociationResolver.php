@@ -38,6 +38,10 @@ use haddowg\JsonApi\Resource\Field\RelationInterface;
  * mapped by. Any other ambiguity throws, naming the candidates and the `through()` that
  * settles it, rather than pick one.
  *
+ * An inverse relation (`BelongsToMany::inverseOf()`) names nothing here: its rows, owner
+ * association and type and id fields come from its forward relation, and only their mapping
+ * is checked.
+ *
  * Resolution is cached per relation name, column, `through()` class and side names,
  * parent class and far class, so a repeated related fetch does not re-scan metadata.
  */
@@ -48,7 +52,15 @@ final class PivotAssociationResolver
      */
     private array $cache = [];
 
-    public function __construct(private readonly EntityManagerInterface $entityManager) {}
+    /**
+     * @var \WeakMap<BelongsToMany, array<class-string, PivotAssociation>>
+     */
+    private \WeakMap $inverses;
+
+    public function __construct(private readonly EntityManagerInterface $entityManager)
+    {
+        $this->inverses = new \WeakMap();
+    }
 
     /**
      * Whether `$relation` is a pivot-backed relation — a {@see BelongsToMany}
@@ -81,6 +93,9 @@ final class PivotAssociationResolver
     public function resolve(RelationInterface $relation, object $parent, string $farClass): PivotAssociation
     {
         \assert($relation instanceof BelongsToMany);
+        if ($relation->isInverse()) {
+            return $this->discoverInverse($relation, $farClass);
+        }
 
         $parentClass = $this->entityManager->getClassMetadata($parent::class)->getName();
 
@@ -103,9 +118,78 @@ final class PivotAssociationResolver
      */
     public function discover(BelongsToMany $relation, string $parentClass, string $farClass): PivotAssociation
     {
+        if ($relation->isInverse()) {
+            return $this->discoverInverse($relation, $farClass);
+        }
+
         $cacheKey = \implode("\0", [$relation->name(), $relation->column() ?? '', $relation->pivotThrough() ?? '', $relation->pivotParentSide() ?? '', $relation->pivotRelatedSide() ?? '', $parentClass, $farClass]);
 
         return $this->cache[$cacheKey] ??= $this->detect($relation, $parentClass, $farClass);
+    }
+
+    /**
+     * The link-row entity an inverse relation reads, joined to the owner by the forward
+     * relation's owner association. The parent side is a type and a key, so the parent need
+     * not be an entity.
+     *
+     * @param class-string $farClass the owner entity class
+     *
+     * @throws \LogicException when the relation is not bound, or the entity maps the rows' fields in a way no query can read
+     */
+    public function discoverInverse(BelongsToMany $relation, string $farClass): PivotAssociation
+    {
+        $found = $this->inverses[$relation] ?? [];
+        if (!isset($found[$farClass])) {
+            $found[$farClass] = $this->inverse($relation, $farClass);
+            $this->inverses[$relation] = $found;
+        }
+
+        return $found[$farClass];
+    }
+
+    /**
+     * @param class-string $farClass
+     */
+    private function inverse(BelongsToMany $relation, string $farClass): PivotAssociation
+    {
+        $rows = $relation->inverseLinkRows();
+        \assert($rows !== null);
+        $through = $rows->through();
+        $refuse = static fn(string $why): \LogicException => new \LogicException(\sprintf(
+            'Relation "%s" on resource type "%s" is the inverse of "%s" on type "%s", whose link rows the Doctrine provider can\'t query: %s',
+            $relation->name(),
+            $rows->memberType,
+            $rows->forward->name(),
+            $rows->ownerType,
+            $why,
+        ));
+
+        if (!\class_exists($through) || $this->entityManager->getMetadataFactory()->isTransient($through)) {
+            throw $refuse(\sprintf('"%s", which it names with through(), is not a Doctrine entity.', $through));
+        }
+
+        $metadata = $this->entityManager->getClassMetadata($through);
+        $owner = $rows->ownerField();
+        if (!$metadata->hasAssociation($owner) || !$metadata->isSingleValuedAssociation($owner) || $metadata->isAssociationInverseSide($owner)) {
+            throw $refuse(\sprintf('the owner field "%s" is not a ManyToOne of %s. Map it as one to %s, so a row joins its owner.', $owner, $metadata->getName(), $farClass));
+        }
+        $target = $metadata->getAssociationTargetClass($owner);
+        if (!\is_a($farClass, $target, true) && !\is_a($target, $farClass, true)) {
+            throw $refuse(\sprintf('the owner field "%s" of %s is an association to %s, not to %s.', $owner, $metadata->getName(), $target, $farClass));
+        }
+        foreach (['type' => $rows->typeField(), 'id' => $rows->idField()] as $role => $field) {
+            if (!$metadata->hasField($field)) {
+                throw $refuse(\sprintf('the %s field "%s" is not a mapped field of %s.', $role, $field, $metadata->getName()));
+            }
+        }
+        foreach ($relation->storedPivotFields() as $field) {
+            $column = $field->column() ?? $field->name();
+            if (!$metadata->hasField($column)) {
+                throw $refuse(\sprintf('the pivot field "%s" is stored in "%s", which is not a mapped field of %s.', $field->name(), $column, $metadata->getName()));
+            }
+        }
+
+        return new PivotAssociation($metadata->getName(), $rows->idField(), $owner, $rows);
     }
 
     /**

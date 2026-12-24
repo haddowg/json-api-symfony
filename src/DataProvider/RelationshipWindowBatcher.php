@@ -505,7 +505,12 @@ final class RelationshipWindowBatcher
             $type,
             $relatedType,
             // Relations through one foreign key read the same rows, whatever their names.
-            ForeignKey::nameOf($relation) !== null ? "\0fk\0" . ForeignKey::nameOf($relation) : ($relation->column() ?? $relation->name()),
+            // An inverse relation reads another type's link rows, whatever is stored under its name.
+            match (true) {
+                ForeignKey::nameOf($relation) !== null => "\0fk\0" . ForeignKey::nameOf($relation),
+                RelatedReadRouter::isInverse($relation) => "\0inverse\0" . $relation->name(),
+                default => $relation->column() ?? $relation->name(),
+            },
             $this->router->isPivot($relation),
             $criteria->window,
             $criteria->wantsCount,

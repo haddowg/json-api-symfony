@@ -908,8 +908,11 @@ public function filters(): array
 }
 ```
 
-Two boundaries set it apart from `WhereThrough`:
+Three boundaries set it apart from `WhereThrough`:
 
+- **Not across an inverse.** The warm-up refuses one over a relation declared with
+  [`inverseOf()`](#listing-the-owners-of-link-rows-with-inverseof). Use `WhereHas`, or a
+  value filter with `->through()`.
 - **Doctrine-only.** It lives in the Doctrine namespace and is recognised only by the
   Doctrine handler. A type served by another provider, such as the in-memory one, that
   declares it answers a request using it with a `500` `UnsupportedFilter`, never a
@@ -2289,6 +2292,51 @@ filters, sorts and pages them, on every provider; the container warm-up logs a n
 such a relation once it declares pivot fields, filters, sorts, an order, a count or a
 paginator. Its `fillUsing()` decides which rows exist, and the bundle then writes each
 member's `meta.pivot` onto the row the closure returns for it.
+
+#### Listing the owners of link rows with `inverseOf()`
+
+`inverseOf()` reads the rows of an `identifiedByRows()` relation from the other end: the
+playlists that hold a track, where `items` lists what a playlist holds.
+
+```php
+// PlaylistResource
+MorphToMany::make('items', ['tracks', 'episodes'])
+    ->through(PlaylistItem::class)
+    ->identifiedByRows(owner: 'playlist', type: 'itemType', id: 'itemId')
+    ->fields(Integer::make('position'), DateTime::make('addedAt')->readOnly())
+    ->positionedBy('position'),
+
+// TrackResource
+BelongsToMany::make('playlists', 'playlists')->inverseOf('items'),
+```
+
+`GET /tracks/7/playlists` and `GET /tracks/7/relationships/playlists` list those playlists.
+The relation can be included, counted, paged by offset or cursor, queried with
+`relatedQuery` and crossed by `WhereHas`, `WhereDoesntHave` and `->through()`. Each member
+carries the `meta.pivot` that `/playlists/{id}/items` shows for the same row. Core's
+[relations guide](https://github.com/haddowg/json-api/blob/main/docs/relations.md#listing-the-owners-of-link-rows-with-inverseof)
+lists what the relation takes from `items`, which rows count, and what the build refuses.
+In this bundle:
+
+- **Scope.** The playlists type's query extensions, or its scoped provider, narrow the
+  members before the page is cut and the total counted. A playlist the caller can't see is
+  missing from linkage, includes, counts and filter matches alike.
+- **Permission.** The track's gates and the playlists type's list gate apply, as for any
+  to-many. A `security(read:)` on the inverse replaces the list gate and is checked against
+  the track. If `items` has a read permission, the warm-up fails until the inverse declares
+  its own.
+- **Writes.** It is read-only. The relationship endpoint and an atomic operation answer
+  `403`, and a create or update that sends it is handled as for any
+  [read-only relation](#a-read-only-relation-in-a-whole-resource-write).
+- **Loading.** The parent never holds the members, so the relation is lazy: it renders links
+  only until it is included or declared `withData()`.
+- **Providers.** The provider of the owner type, `playlists` here, reads the rows. It must
+  implement `PivotAwareProviderInterface` or be the bundle's in-memory one. The in-memory
+  provider scans the owners' rows and answers a pivot filter or sort with a `400`, and the
+  warm-up refuses an inverse it serves whose `defaultSort()` names a pivot field.
+
+[doctrine.md](doctrine.md#the-owners-of-link-rows-inverseof) has the queries, and what the
+row entity must map.
 
 #### Members a closure queries with `queriedBy()`
 
