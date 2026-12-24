@@ -11,6 +11,7 @@ use haddowg\JsonApi\Resource\Field\Integer;
 use haddowg\JsonApi\Resource\Filter\FilterInterface;
 use haddowg\JsonApi\Resource\Filter\Where;
 use haddowg\JsonApi\Schema\Profile\CountableProfile;
+use haddowg\JsonApi\Schema\Profile\RelationshipQueriesProfile;
 use haddowg\JsonApiBundle\DataProvider\RelationCriteriaFactory;
 use haddowg\JsonApiBundle\Tests\Functional\App\Doctrine\DoctrineJsonApiTestKernel;
 use PHPUnit\Framework\Attributes\Group;
@@ -82,6 +83,37 @@ final class DoctrinePivotRelatedCollectionTest extends JsonApiFunctionalTestCase
         // count path) reports the DISTINCT far-member count (2), agreeing with the
         // deduped rendered linkage — one consistent `total` semantic.
         self::assertSame(2, $this->relationshipTotal($document, 'tracks'));
+    }
+
+    #[Test]
+    #[Group('spec:fetching-relationships')]
+    public function aFilteredCountReadsTheRowTheEndpointListsAMemberWith(): void
+    {
+        // Playlist 3 lists Intro with its row at position 1; its other row is at 3.
+        $filters = [
+            '[position]=3' => 0,
+            '[position]=1' => 1,
+            '[position]=2' => 1,
+            '[title]=Intro' => 1,
+            '[title]=o' => 2,
+            '[position]=3&relatedQuery[tracks][filter][title]=o' => 0,
+        ];
+        foreach ($filters as $filter => $total) {
+            $related = \str_replace('relatedQuery[tracks][filter]', 'filter', 'filter' . $filter);
+            $endpoint = $this->countsFetchDocument('/playlists/3/tracks?withCount=_self_&' . $related);
+            self::assertCount($total, $this->ids($endpoint), $filter);
+            self::assertIsArray($endpoint['meta'] ?? null);
+            self::assertSame($total, $endpoint['meta']['total'] ?? null, $filter);
+
+            $query = 'withCount=tracks&relatedQuery[tracks][filter]' . $filter;
+            foreach (['', '&include=tracks'] as $include) {
+                self::assertSame($total, $this->relationshipTotal($this->queriesFetchDocument('/playlists/3?' . $query . $include), 'tracks'), $filter . $include);
+
+                $playlists = $this->queriesFetchDocument('/playlists?' . $query . $include)['data'] ?? null;
+                self::assertIsArray($playlists);
+                self::assertSame($total, $this->relationshipTotal(['data' => $playlists[2] ?? null], 'tracks'), 'list ' . $filter . $include);
+            }
+        }
     }
 
     #[Test]
@@ -538,6 +570,20 @@ final class DoctrinePivotRelatedCollectionTest extends JsonApiFunctionalTestCase
     {
         $response = $this->handle(self::BASE_URI . $path, extraServer: [
             'HTTP_ACCEPT' => 'application/vnd.api+json;profile="' . CountableProfile::URI . '"',
+        ]);
+
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+
+        return $this->decode($response);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function queriesFetchDocument(string $path): array
+    {
+        $response = $this->handle(self::BASE_URI . $path, extraServer: [
+            'HTTP_ACCEPT' => 'application/vnd.api+json;profile="' . CountableProfile::URI . ' ' . RelationshipQueriesProfile::URI . '"',
         ]);
 
         self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());

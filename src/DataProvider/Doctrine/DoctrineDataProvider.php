@@ -1900,6 +1900,9 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
         }
 
         $builder->innerJoin(\sprintf('pivot.%s', $association->farProperty), 'related');
+        // A filter reads the one row the endpoint lists the member with. Where no single
+        // id picks that row, the endpoint matches any of them, as DISTINCT does here.
+        $this->onePivotRowPerMember($builder, $association, \sprintf('IDENTITY(%1$s.%2$s) = IDENTITY(pivot.%2$s)', self::PIVOT_REPRESENTATIVE_ALIAS, $association->parentProperty));
 
         return $this->applier->apply($criteria, $builder, $this->filterHandler, $this->sortHandler, 'related');
     }
