@@ -147,7 +147,7 @@ final class IrFixtures
     {
         return match (true) {
             $item instanceof IrClip => (new IrClipEncoder())->encode($item->id),
-            $item instanceof IrSample => IrKernel::$variant === 'encoded' ? (new IrSampleEncoder())->encode($item->code) : (string) $item->code,
+            $item instanceof IrSample => IrKernel::$variant === 'encoded' ? (new IrSampleEncoder())->encode($item->code) : $item->code ?? '',
             $item instanceof IrMix => $item->id->toRfc4122(),
             $item instanceof IrEpisode => $item->id,
             $item instanceof IrPlaylist, $item instanceof IrTrack, $item instanceof IrAlbum, $item instanceof IrCurator => (string) $item->id,
