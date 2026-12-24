@@ -17,8 +17,8 @@ class IrSample
         #[ORM\Id]
         #[ORM\Column]
         public int $id = 0,
-        #[ORM\Column(unique: true)]
-        public string $code = '',
+        #[ORM\Column(unique: true, nullable: true)]
+        public ?string $code = '',
         #[ORM\Column]
         public string $title = '',
     ) {}

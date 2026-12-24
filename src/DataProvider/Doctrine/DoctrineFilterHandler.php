@@ -164,8 +164,9 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
     private const string COMPARE_AS_UUID_TEXT = 'uuid_text';
 
     /**
-     * How many admitted morph ids bind in one `IN` list, well under SQLite's 32766 and
-     * PostgreSQL's 65535 parameters per statement.
+     * How many admitted morph ids bind in one `IN` list. The lists of one filter share a
+     * statement, so its parameter limit, 32766 on SQLite by default and 65535 on MySQL and
+     * PostgreSQL, bounds their total.
      */
     private static int $morphIdChunk = 2000;
 
@@ -536,7 +537,7 @@ final class DoctrineFilterHandler implements FilterHandlerInterface, AliasAwareF
             return $predicateOn->andWhere('1 = 0');
         }
 
-        // Bound in chunks, so a long list stays under the database's parameter limit.
+        // The lists share one statement, so its parameter limit still bounds them all together.
         $path = $this->path($idField, $alias);
         $chunks = [];
         foreach (\array_chunk($admitted, \max(1, self::$morphIdChunk)) as $chunk) {

@@ -1111,9 +1111,11 @@ A few translations carry nuance:
   Any other type, such as an encoded id, a `ulid`, an integer id under a text column, which
   PostgreSQL has no comparison for, or a platform with none of those expressions, first
   reads the distinct ids of that type the column holds, admits them the same way and binds
-  the result in lists of 2000 joined with `OR`, so a long list stays under the database's
-  parameter limit. That costs one extra query, bounded by the targets the rows name rather
-  than by the target table.
+  the result in lists of 2000 joined with `OR`. Its cost grows with the targets the rows name
+  rather than with the target table. Every list is in the same statement, and the query that
+  admits the ids binds them all too, so a filter whose rows name more targets than the
+  database's parameter limit fails: 65,535 on MySQL and PostgreSQL, and 32,766 on SQLite by
+  default. Send ids with the filter when a column names that many.
 - **`WhereAll`/`WhereAny` recombine their children with `andX()`/`orX()`.** A
   [server-composed group](https://github.com/haddowg/json-api/blob/main/docs/filters.md#filter-groups-whereall--whereany) is applied by
   running each child through the **same** dispatch a top-level filter uses — fanning

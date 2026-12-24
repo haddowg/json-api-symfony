@@ -30,6 +30,30 @@ final class DoctrineInverseLinkRowsEncodedIdsTest extends InverseLinkRowsEncoded
     }
 
     #[Test]
+    public function aMemberWithNoAlternateKeyIsLinkedByNothing(): void
+    {
+        $connection = $this->entityManager()->getConnection();
+        $connection->insert('ir_sample', ['id' => 9, 'code' => null, 'title' => 'Uncoded']);
+
+        // Alpha holds kick by wire id, so the filter lists keys, which a null is not among.
+        $sql = \implode("\n", $this->statements('/samples?filter[unlisted]=1'));
+        self::assertMatchesRegularExpression('/WHERE NOT \(\(?EXISTS.* OR \(\w+\.code IS NOT NULL AND \w+\.code IN \(/', $sql);
+        self::assertSame(['Hat', 'Uncoded'], $this->titles('/samples?filter[unlisted]=1'));
+        self::assertNotContains('Uncoded', $this->titles('/samples?filter[inPlaylist]=1'));
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function titles(string $path): array
+    {
+        $response = $this->handle($path);
+        self::assertSame(200, $response->getStatusCode(), $path . ': ' . $response->getContent());
+
+        return \array_map(fn(mixed $member): string => $this->string($member, 'attributes', 'title'), $this->list($this->decode($response), 'data'));
+    }
+
+    #[Test]
     public function anIdThatIsAMembersKeyIsNoOthersWireId(): void
     {
         $connection = $this->entityManager()->getConnection();
