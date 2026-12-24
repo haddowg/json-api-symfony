@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.35.1](https://github.com/haddowg/json-api-symfony/compare/v2.35.0...v2.35.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* count a filtered pivot relation by the row the endpoint reads ([#532](https://github.com/haddowg/json-api-symfony/issues/532)) ([7c3bd6a](https://github.com/haddowg/json-api-symfony/commit/7c3bd6ae2cdcbbbb01f53d9097b5ce01fbfdb8a3))
+* walk cursor pages sorted by a time or interval column ([#533](https://github.com/haddowg/json-api-symfony/issues/533)) ([c809d63](https://github.com/haddowg/json-api-symfony/commit/c809d6331c09c967123469b0a189ef78c0569056))
+
 ## [2.35.0](https://github.com/haddowg/json-api-symfony/compare/v2.34.3...v2.35.0) (2026-12-23)
 
 
