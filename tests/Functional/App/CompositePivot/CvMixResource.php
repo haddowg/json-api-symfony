@@ -10,6 +10,7 @@ use haddowg\JsonApi\Resource\Field\Id;
 use haddowg\JsonApi\Resource\Field\Integer;
 use haddowg\JsonApi\Resource\Field\Str;
 use haddowg\JsonApi\Resource\Filter\Where;
+use haddowg\JsonApi\Resource\Sort\SortByField;
 
 final class CvMixResource extends AbstractResource
 {
@@ -24,6 +25,11 @@ final class CvMixResource extends AbstractResource
                 ->through(CvCue::class)
                 ->fields(Integer::make('position'))
                 ->withFilters(Where::make('position', 'pivot.position'))
+                ->withSorts(SortByField::make('position', 'pivot.position'))
+                ->countable(),
+            BelongsToMany::make('takes', 'cv-songs')
+                ->through(CvTake::class)
+                ->fields(Str::make('note'))
                 ->countable(),
         ];
     }

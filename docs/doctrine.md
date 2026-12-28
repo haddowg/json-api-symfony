@@ -1988,8 +1988,9 @@ set per member, not a list). The query needs no `GROUP BY`, so a strict engine (
 row: a member listed at positions 1 and 3, its position-1 row the lower id, matches
 `filter[position]=1` and not `filter[position]=3`. The Laravel adapter differs here: it
 renders a duplicate member once per association row. An association
-entity keyed by its parent and far member holds one row per pair already; one keyed by
-any other composite key falls back to grouping by the far id.
+entity keyed by its parent and far member holds one row per pair already. One keyed by
+those and more columns, such as a position, keeps the row whose other key columns are
+lowest, compared in the order the entity declares them.
 
 ### Writing pivot fields (the association-entity diff)
 
