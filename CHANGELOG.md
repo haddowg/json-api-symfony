@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.35.2](https://github.com/haddowg/json-api-symfony/compare/v2.35.1...v2.35.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* answer 400 to a cursor value the database refuses ([#539](https://github.com/haddowg/json-api-symfony/issues/539)) ([c776fcc](https://github.com/haddowg/json-api-symfony/commit/c776fcc791210cf631545250197dad2382fdac25))
+* carry the column value in a cursor for a custom type ([#535](https://github.com/haddowg/json-api-symfony/issues/535)) ([549e7fe](https://github.com/haddowg/json-api-symfony/commit/549e7fea88a607313006defd9234801412c167e3))
+
 ## [2.35.1](https://github.com/haddowg/json-api-symfony/compare/v2.35.0...v2.35.1) (2026-12-28)
 
 
