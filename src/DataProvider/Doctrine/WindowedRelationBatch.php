@@ -813,6 +813,9 @@ final class WindowedRelationBatch
                 $sort->column === $relatedMetadata->getSingleIdentifierFieldName() => DoctrineIdentifiers::path($relatedMetadata, 'related'),
                 default => 'related.' . $sort->column,
             };
+            $type = $sort->through === null && $relatedMetadata->hasField($sort->column) ? $relatedMetadata->getTypeOfField($sort->column) : null;
+            // A cursor mints from this value, so it is read as DoctrineKeyset reads it.
+            $column = $type !== null && DoctrineKeyset::converts($type, $this->ids->platform()) ? DoctrineKeyset::raw($column) : $column;
             $builder->addSelect(\sprintf('%s AS %s', $column, DoctrineKeyset::windowAlias($i)));
         }
     }
