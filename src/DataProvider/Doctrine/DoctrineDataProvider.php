@@ -20,6 +20,7 @@ use haddowg\JsonApi\Collection\LinkRows\LinkRowQueryInterface;
 use haddowg\JsonApi\Collection\WindowExecutor;
 use haddowg\JsonApi\Exception\SortParamUnrecognized;
 use haddowg\JsonApi\Operation\QueryParameters;
+use haddowg\JsonApi\Pagination\CursorBoundary;
 use haddowg\JsonApi\Pagination\CursorCodec;
 use haddowg\JsonApi\Pagination\CursorWindow;
 use haddowg\JsonApi\Pagination\OffsetWindow;
@@ -737,30 +738,41 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             : $columns;
 
         if ($boundary !== null) {
-            $parameter = $backward ? 'page[before]' : 'page[after]';
-            $this->keysetResolver->assertFresh($boundary, $columns, $parameter);
+            $this->keysetResolver->assertFresh($boundary, $columns, $backward ? 'page[before]' : 'page[after]');
         }
 
         // `?withCount=_self_` counts the filtered collection, before the keyset bound.
         $counter = $criteria->wantsCount ? clone $builder : null;
 
-        $keyset = new DoctrineKeyset($metadata, self::ROOT_ALIAS, sorts: $this->sortHandler, ids: $this->ids);
-        $order = static function () use ($keyset, $builder, $boundary, $orderColumns, $backward): void {
-            if ($boundary !== null) {
-                $keyset->applyAfter($builder, $boundary, $orderColumns, $backward ? 'page[before]' : 'page[after]');
-            }
-            $keyset->orderBy($builder, $orderColumns);
-            $keyset->selectCursorValues($builder, $orderColumns);
+        $parameter = $backward ? 'page[before]' : 'page[after]';
+        $ordered = function (QueryBuilder $builder, ?CursorBoundary $boundary) use ($metadata, $orderColumns, $parameter, $paths): DoctrineKeyset {
+            $keyset = new DoctrineKeyset($metadata, self::ROOT_ALIAS, sorts: $this->sortHandler, ids: $this->ids);
+            $order = static function () use ($keyset, $builder, $boundary, $orderColumns, $parameter): void {
+                if ($boundary !== null) {
+                    $keyset->applyAfter($builder, $boundary, $orderColumns, $parameter);
+                }
+                $keyset->orderBy($builder, $orderColumns);
+                $keyset->selectCursorValues($builder, $orderColumns);
+            };
+            // A level reaching through relations scopes its joins for the request.
+            $paths !== null ? $this->sortHandler->withPaths($paths, $order) : $order();
+
+            return $keyset;
         };
-        // A level reaching through relations scopes its joins for the request.
-        $paths !== null ? $this->sortHandler->withPaths($paths, $order) : $order();
+        $unbounded = clone $builder;
+        $keyset = $ordered($builder, $boundary);
 
         // Over-fetch limit+1 in the (possibly flipped) order. The ids query decides
         // `hasMore` and the slice, and selects every keyset value, so the cursors mint from
         // the values the rows were ordered by even when a row is updated or deleted before
         // its load. A backward page is reversed only after the slice.
         $total = $counter === null ? null : $this->count($counter);
-        [$rows, $hasMore] = $this->idsFirst->probe((clone $builder)->setMaxResults($window->limit + 1), $load, $window->limit);
+        $read = fn(): array => $this->idsFirst->probe((clone $builder)->setMaxResults($window->limit + 1), $load, $window->limit);
+        [$rows, $hasMore] = $boundary === null ? $read() : CursorQuery::run($read, static function () use ($ordered, $unbounded): QueryBuilder {
+            $ordered($unbounded, null);
+
+            return $unbounded;
+        }, $parameter);
         $page = \array_values($backward ? \array_reverse($rows) : $rows);
 
         $minted = $keyset->mint($this->minter, $window, $columns, $page, $hasMore, total: $total);
@@ -2127,26 +2139,37 @@ final class DoctrineDataProvider implements DataProviderInterface, PivotAwarePro
             : $columns;
 
         if ($boundary !== null) {
-            $parameter = $backward ? 'page[before]' : 'page[after]';
-            $this->keysetResolver->assertFresh($boundary, $columns, $parameter);
+            $this->keysetResolver->assertFresh($boundary, $columns, $backward ? 'page[before]' : 'page[after]');
         }
 
         // `?withCount=_self_` counts the filtered pivot collection, before the keyset bound.
         $total = $criteria->wantsCount ? $this->count($builder, distinct: true) : null;
 
-        $keyset = new DoctrineKeyset($metadata, self::ROOT_ALIAS, $aliasOfColumn, ['pivot' => $pivotMetadata], $this->sortHandler, $this->ids);
-        if ($boundary !== null) {
-            $keyset->applyAfter($builder, $boundary, $orderColumns, $backward ? 'page[before]' : 'page[after]');
-        }
-        $keyset->orderBy($builder, $orderColumns);
-        $keyset->selectCursorValues($builder, $orderColumns);
+        $parameter = $backward ? 'page[before]' : 'page[after]';
+        $ordered = function (QueryBuilder $builder, ?CursorBoundary $boundary) use ($metadata, $aliasOfColumn, $pivotMetadata, $orderColumns, $parameter): DoctrineKeyset {
+            $keyset = new DoctrineKeyset($metadata, self::ROOT_ALIAS, $aliasOfColumn, ['pivot' => $pivotMetadata], $this->sortHandler, $this->ids);
+            if ($boundary !== null) {
+                $keyset->applyAfter($builder, $boundary, $orderColumns, $parameter);
+            }
+            $keyset->orderBy($builder, $orderColumns);
+            $keyset->selectCursorValues($builder, $orderColumns);
+
+            return $keyset;
+        };
+        $unbounded = clone $builder;
+        $keyset = $ordered($builder, $boundary);
 
         // Over-fetch limit+1 in the (possibly flipped) order. The ids query decides the
         // surplus and the slice, and selects every keyset value, pivot columns on the
         // `pivot` join included, so the cursors mint from the values the rows were ordered
         // by even when a member is updated or deleted before its load. A backward page is
         // re-oriented to natural forward order after the slice.
-        [$page, $hasSurplus] = $this->idsFirst->probe((clone $builder)->setMaxResults($window->limit + 1), $load, $window->limit);
+        $read = fn(): array => $this->idsFirst->probe((clone $builder)->setMaxResults($window->limit + 1), $load, $window->limit);
+        [$page, $hasSurplus] = $boundary === null ? $read() : CursorQuery::run($read, static function () use ($ordered, $unbounded): QueryBuilder {
+            $ordered($unbounded, null);
+
+            return $unbounded;
+        }, $parameter);
         if ($backward) {
             $page = \array_reverse($page);
         }

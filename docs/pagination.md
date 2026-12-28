@@ -343,7 +343,8 @@ don't make those sortable on any page.
 > decrypted value.
 
 A cursor whose value names no stored one, such as the decrypted text in a cursor issued by an
-earlier version, is a `400` `CURSOR_STALE`. The client should start the walk again.
+earlier version, is a `400` `CURSOR_STALE`. The client should start the walk again. So is an
+edited cursor whose value the column can't take, such as a text for an integer.
 
 ### Sort families and custom sorts
 

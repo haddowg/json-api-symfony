@@ -17,7 +17,7 @@ trait HoldsValues
     /**
      * Each property.
      */
-    public const array VALUES = ['rank', 'number', 'candidate', 'secret', 'sealed', 'raw', 'grade', 'price', 'moment', 'meta', 'tags', 'datePoint', 'dayPoint', 'timePoint', 'uuid', 'ulid'];
+    public const array VALUES = ['rank', 'number', 'candidate', 'secret', 'sealed', 'raw', 'grade', 'price', 'moment', 'meta', 'tags', 'datePoint', 'dayPoint', 'timePoint', 'uuid', 'ulid', 'plays', 'streams', 'gain', 'fee', 'live', 'released', 'title'];
 
     #[ORM\Column(name: 'v_cy_rank', type: 'cy_rank', nullable: true)]
     public ?CyRank $rank = null;
@@ -28,10 +28,10 @@ trait HoldsValues
     #[ORM\Column(name: 'v_cy_candidate', type: 'cy_candidate', nullable: true)]
     public ?CyNumber $candidate = null;
 
-    #[ORM\Column(name: 'v_cy_secret', type: 'cy_secret', nullable: true)]
+    #[ORM\Column(name: 'v_cy_secret', type: 'cy_secret', length: 255, nullable: true)]
     public ?string $secret = null;
 
-    #[ORM\Column(name: 'v_cy_sealed', type: 'cy_sealed', nullable: true)]
+    #[ORM\Column(name: 'v_cy_sealed', type: 'cy_sealed', length: 255, nullable: true)]
     public ?string $sealed = null;
 
     /** @var string|resource|null */
@@ -70,6 +70,27 @@ trait HoldsValues
     #[ORM\Column(name: 'v_ulid', type: 'ulid', nullable: true)]
     public ?Ulid $ulid = null;
 
+    #[ORM\Column(name: 'v_integer', type: 'integer', nullable: true)]
+    public ?int $plays = null;
+
+    #[ORM\Column(name: 'v_bigint', type: 'bigint', nullable: true)]
+    public int|string|null $streams = null;
+
+    #[ORM\Column(name: 'v_float', type: 'float', nullable: true)]
+    public ?float $gain = null;
+
+    #[ORM\Column(name: 'v_decimal', type: 'decimal', precision: 8, scale: 2, nullable: true)]
+    public ?string $fee = null;
+
+    #[ORM\Column(name: 'v_boolean', type: 'boolean', nullable: true)]
+    public ?bool $live = null;
+
+    #[ORM\Column(name: 'v_date', type: 'date_immutable', nullable: true)]
+    public ?\DateTimeImmutable $released = null;
+
+    #[ORM\Column(name: 'v_string', type: 'string', length: 255, nullable: true)]
+    public ?string $title = null;
+
     private function setValues(?int $value): void
     {
         if ($value === null) {
@@ -92,5 +113,12 @@ trait HoldsValues
         $this->timePoint = $this->datePoint;
         $this->uuid = Uuid::fromString(\sprintf('0190b6a0-7a3c-7def-8a11-%012d', $value));
         $this->ulid = Ulid::fromString($this->uuid->toBase32());
+        $this->plays = $value * 7;
+        $this->streams = $value * 5_000_000_000;
+        $this->gain = $value / 8;
+        $this->fee = \number_format($value * 1.1, 2, '.', '');
+        $this->live = $value > 50;
+        $this->released = $this->dayPoint;
+        $this->title = 'Track ' . $value;
     }
 }

@@ -179,26 +179,27 @@ final class DoctrineCursorTypesTest extends JsonApiFunctionalTestCase
     public function aNonsenseCursorNeverFails(): void
     {
         foreach (CyTrack::VALUES as $column) {
-            foreach ([null, 'nonsense', 7, true, "\u{1}", "\u{1}[1]", "\u{1}null", "\u{1}\"x\"", "\u{2}*", "\u{2}eA=="] as $value) {
-                if (\in_array($column, ['uuid', 'ulid', 'datePoint', 'dayPoint', 'timePoint'], true) && $value !== null) {
-                    continue;
-                }
+            foreach ([null, 'nonsense', '', 7, 1.5, '99999999999999999999', true, "a\0b", "\u{1}", "\u{1}[1]", "\u{1}null", "\u{1}\"x\"", "\u{2}*", "\u{2}eA=="] as $value) {
                 foreach (['', '-'] as $direction) {
                     $response = $this->after($direction . $column, $value);
                     self::assertContains($response->getStatusCode(), [200, 400], $column . ' ' . \var_export($value, true) . ': ' . $response->getContent());
                 }
             }
         }
+        foreach ([null, 'nonsense', 7, 1.5, "a\0b"] as $id) {
+            $response = $this->after('plays', 7, $id);
+            self::assertContains($response->getStatusCode(), [200, 400], \var_export($id, true) . ': ' . $response->getContent());
+        }
     }
 
     /**
      * The page after track 2, whose value under `$sort` a cursor holds as `$value`.
      */
-    private function after(string $sort, string|int|float|bool|null $value): Response
+    private function after(string $sort, string|int|float|bool|null $value, string|int|float|null $id = '0190b6a0-7a3c-7def-8a11-000000000002'): Response
     {
         $column = \ltrim($sort, '-');
         $descending = $sort !== $column;
-        $token = \rtrim(\strtr(\base64_encode((string) \json_encode([$column => $value, 'id' => \sprintf(self::ID, 2), '_pointsToNextItems' => true, '_d' => [$column => $descending, 'id' => $descending]])), '+/', '-_'), '=');
+        $token = \rtrim(\strtr(\base64_encode((string) \json_encode([$column => $value, 'id' => $id, '_pointsToNextItems' => true, '_d' => [$column => $descending, 'id' => $descending]])), '+/', '-_'), '=');
 
         return $this->handle('/cy-tracks?page[size]=50&sort=' . $sort . '&page[after]=' . $token);
     }
