@@ -7,7 +7,7 @@ namespace haddowg\JsonApiBundle\Tests\Functional\App\CompositePivot;
 use Doctrine\ORM\Mapping as ORM;
 
 /**
- * A song's place in a mix, keyed by the mix, the song and the position, so no single id
+ * A song's place in a mix, keyed by the mix, the song and the position, so the position
  * picks one row of a song a mix plays twice.
  */
 #[ORM\Entity]
