@@ -9,14 +9,16 @@ use Doctrine\ORM\Tools\SchemaTool;
 use haddowg\JsonApi\Schema\Profile\CountableProfile;
 use haddowg\JsonApi\Schema\Profile\RelationshipQueriesProfile;
 use haddowg\JsonApiBundle\Tests\Functional\App\CompositePivot\CvCue;
+use haddowg\JsonApiBundle\Tests\Functional\App\CompositePivot\CvHost;
 use haddowg\JsonApiBundle\Tests\Functional\App\CompositePivot\CvMix;
 use haddowg\JsonApiBundle\Tests\Functional\App\CompositePivot\CvSong;
+use haddowg\JsonApiBundle\Tests\Functional\App\CompositePivot\CvTake;
 use haddowg\JsonApiBundle\Tests\Functional\App\CompositePivot\CvTestKernel;
 use PHPUnit\Framework\Attributes\Test;
 
 /**
- * An association entity keyed by its two sides and a position has no single id to pick a
- * member's row by, so the endpoint and the count both match a member by any of its rows.
+ * An association entity keyed by its two sides and more columns picks a member's row by those
+ * columns, so the endpoint, an include and the count all read the same one.
  */
 final class DoctrineCompositePivotCountTest extends JsonApiFunctionalTestCase
 {
@@ -37,6 +39,10 @@ final class DoctrineCompositePivotCountTest extends JsonApiFunctionalTestCase
         foreach ([$mix, $twice, $once, new CvCue($mix, $twice, 1), new CvCue($mix, $once, 2), new CvCue($mix, $twice, 3)] as $entity) {
             $entityManager->persist($entity);
         }
+        $host = [1 => new CvHost(1), 2 => new CvHost(2)];
+        foreach ([...$host, new CvTake($mix, $twice, $host[2], 1, 'later host'), new CvTake($mix, $twice, $host[1], 2, 'later deck'), new CvTake($mix, $twice, $host[1], 1, 'kept'), new CvTake($mix, $once, $host[2], 1, 'only')] as $entity) {
+            $entityManager->persist($entity);
+        }
         $entityManager->flush();
         $entityManager->clear();
     }
@@ -44,7 +50,7 @@ final class DoctrineCompositePivotCountTest extends JsonApiFunctionalTestCase
     #[Test]
     public function aFilteredCountMatchesTheEndpoint(): void
     {
-        foreach (['[position]=1' => 1, '[position]=2' => 1, '[position]=3' => 1, '[position]=4' => 0, '[name]=Intro' => 1] as $filter => $total) {
+        foreach (['[position]=1' => 1, '[position]=2' => 1, '[position]=3' => 0, '[position]=4' => 0, '[name]=Intro' => 1] as $filter => $total) {
             $listed = $this->read('/cv-mixes/1/songs?filter' . $filter)['data'] ?? null;
             self::assertIsArray($listed);
             self::assertCount($total, $listed, $filter);
@@ -62,6 +68,55 @@ final class DoctrineCompositePivotCountTest extends JsonApiFunctionalTestCase
                 self::assertSame(['total' => $total], $songs['meta'] ?? null, $filter . $include);
             }
         }
+    }
+
+    #[Test]
+    public function everyReadRendersTheRowWithTheLowestKey(): void
+    {
+        foreach (['songs' => [1 => ['position' => 1], 2 => ['position' => 2]], 'takes' => [1 => ['note' => 'kept'], 2 => ['note' => 'only']]] as $relation => $pivots) {
+            foreach (['/cv-mixes/1/' . $relation, '/cv-mixes/1/' . $relation . '?page[size]=1', '/cv-mixes/1/relationships/' . $relation] as $path) {
+                $expected = \str_contains($path, 'size') ? [1 => $pivots[1]] : $pivots;
+                self::assertSame($expected, $this->pivots($this->read($path)['data'] ?? null), $path);
+            }
+            foreach (['/cv-mixes?include=' . $relation, '/cv-mixes/1?include=' . $relation] as $path) {
+                $data = $this->read($path)['data'] ?? null;
+                self::assertIsArray($data);
+                $mix = $data[0] ?? $data;
+                self::assertIsArray($mix);
+                $relationships = $mix['relationships'] ?? null;
+                self::assertIsArray($relationships);
+                $member = $relationships[$relation] ?? null;
+                self::assertIsArray($member);
+                self::assertSame($pivots, $this->pivots($member['data'] ?? null), $path);
+            }
+        }
+    }
+
+    #[Test]
+    public function aPivotSortReadsTheRowWithTheLowestKey(): void
+    {
+        self::assertSame([1, 2], \array_keys($this->pivots($this->read('/cv-mixes/1/songs?sort=position')['data'] ?? null)));
+        self::assertSame([2, 1], \array_keys($this->pivots($this->read('/cv-mixes/1/songs?sort=-position')['data'] ?? null)));
+    }
+
+    /**
+     * Each member's `meta.pivot`, by its id, in the order listed.
+     *
+     * @return array<int, mixed>
+     */
+    private function pivots(mixed $members): array
+    {
+        self::assertIsArray($members);
+        $pivots = [];
+        foreach ($members as $member) {
+            self::assertIsArray($member);
+            self::assertIsNumeric($member['id'] ?? null);
+            $meta = $member['meta'] ?? null;
+            self::assertIsArray($meta);
+            $pivots[(int) $member['id']] = $meta['pivot'] ?? null;
+        }
+
+        return $pivots;
     }
 
     /**
