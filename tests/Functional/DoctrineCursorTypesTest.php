@@ -125,6 +125,10 @@ final class DoctrineCursorTypesTest extends JsonApiFunctionalTestCase
         $stored = $entityManager->getConnection()->fetchFirstColumn('SELECT v_cy_secret FROM cy_track WHERE v_cy_secret IS NOT NULL ORDER BY v_cy_secret');
 
         self::assertSame("\u{1}" . \json_encode($stored[0] ?? null), $this->cursor('/cy-tracks?page[size]=1&sort=secret')['secret'] ?? null);
+        $sealed = $entityManager->getConnection()->fetchFirstColumn('SELECT v_cy_sealed FROM cy_track WHERE v_cy_sealed IS NOT NULL ORDER BY v_cy_sealed');
+        $lowest = \is_resource($sealed[0] ?? null) ? \stream_get_contents($sealed[0]) : $sealed[0] ?? null;
+        self::assertIsString($lowest);
+        self::assertSame("\u{2}" . \base64_encode($lowest), $this->cursor('/cy-tracks?page[size]=1&sort=sealed')['sealed'] ?? null);
         self::assertStringNotContainsString('secret 1', (string) \json_encode($this->cursor('/cy-tracks?page[size]=2&sort=twinSecret')));
     }
 
@@ -152,6 +156,7 @@ final class DoctrineCursorTypesTest extends JsonApiFunctionalTestCase
             'number' => ['no. 10', false],
             'grade' => ['mid', false],
             'secret' => ['secret 10', false],
+            'sealed' => ['sealed 10', false],
             'moment' => ['2026-03-01T09:00:10.000000+00:00', false],
             'meta' => [null, false],
             'tags' => [null, false],
@@ -174,7 +179,7 @@ final class DoctrineCursorTypesTest extends JsonApiFunctionalTestCase
     public function aNonsenseCursorNeverFails(): void
     {
         foreach (CyTrack::VALUES as $column) {
-            foreach ([null, 'nonsense', 7, true, "\u{1}", "\u{1}[1]", "\u{1}null", "\u{1}\"x\""] as $value) {
+            foreach ([null, 'nonsense', 7, true, "\u{1}", "\u{1}[1]", "\u{1}null", "\u{1}\"x\"", "\u{2}*", "\u{2}eA=="] as $value) {
                 if (\in_array($column, ['uuid', 'ulid', 'datePoint', 'dayPoint', 'timePoint'], true) && $value !== null) {
                     continue;
                 }

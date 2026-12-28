@@ -326,6 +326,25 @@ enforce this identical NULL=largest order (the Doctrine provider via a forced
 `ORDER BY` with a leading `IS NULL` term, the in-memory provider via the matching
 comparator), so a nullable cursor sort behaves the same on either data layer.
 
+### What a cursor holds
+
+A cursor carries what each sort column stores, because the database orders by the stored value
+whatever its DBAL type reads it as. A collection can so be sorted by a value object, an enum, a
+`json` or an encrypting type, or a column of raw bytes, and a walk still visits every row once.
+
+The database has to be able to order the column. PostgreSQL can't order a `json` column, though it
+can a `jsonb` one, and MySQL gives the arrays and objects of a `json` column no reliable order, so
+don't make those sortable on any page.
+
+> [!WARNING]
+> A cursor is encoded, not encrypted, so a client can read the stored values it carries. If a
+> custom type masks or rewrites a value you don't want clients to see, don't make that column
+> sortable on a cursor page. An encrypting type's cursor carries the ciphertext, never the
+> decrypted value.
+
+A cursor whose value names no stored one, such as the decrypted text in a cursor issued by an
+earlier version, is a `400` `CURSOR_STALE`. The client should start the walk again.
+
 ### Sort families and custom sorts
 
 A [sort family](https://github.com/haddowg/json-api/blob/main/docs/sorts.md#sort-families-keys-matched-by-prefix)

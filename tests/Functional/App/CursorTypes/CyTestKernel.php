@@ -111,6 +111,7 @@ final class CyTestKernel extends Kernel
                 'cy_number' => CyNumberType::class,
                 'cy_candidate' => CyCandidateType::class,
                 'cy_secret' => CySecretType::class,
+                'cy_sealed' => CySealedType::class,
                 'cy_grade' => CyGradeType::class,
                 'cy_price' => CyPriceType::class,
                 'cy_moment' => CyMomentType::class,

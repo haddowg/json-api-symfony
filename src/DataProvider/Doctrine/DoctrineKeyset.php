@@ -94,6 +94,11 @@ final class DoctrineKeyset
     private const string HELD = "\u{1}";
 
     /**
+     * Starts a cursor value that is the base64 of the bytes the column holds.
+     */
+    private const string BYTES = "\u{2}";
+
+    /**
      * Doctrine's types whose PHP value is the scalar the column holds.
      */
     private const array PLAIN = [
@@ -328,8 +333,7 @@ final class DoctrineKeyset
      * value the type gives, since the database orders by the first and the second may be
      * something else: a text of its own, nothing a cursor can hold, or a value the column keeps
      * encrypted. Doctrine's own scalar types give what the column holds. A date and an interval
-     * have a form of their own, and a uuid and any other type that holds raw bytes is carried
-     * as its text, which the type reads back.
+     * have a form of their own, and a native uuid is carried as its text.
      */
     public static function converts(string $name, AbstractPlatform $platform): bool
     {
@@ -340,8 +344,16 @@ final class DoctrineKeyset
         $type = Type::getType($name);
 
         return !\in_array($type::class, self::PLAIN, true)
-            && !\in_array($type->getBindingType(), [ParameterType::BINARY, ParameterType::LARGE_OBJECT], true)
-            && \preg_match('/binary|blob|bytea|^uuid|uniqueidentifier/i', $type->getSQLDeclaration(['length' => 255], $platform)) !== 1;
+            && \preg_match('/^uuid|uniqueidentifier/i', $type->getSQLDeclaration(['length' => 255], $platform)) !== 1;
+    }
+
+    /**
+     * Whether a column of `$type` holds raw bytes, such as a uuid stored as 16.
+     */
+    private static function isBytes(Type $type, AbstractPlatform $platform): bool
+    {
+        return \in_array($type->getBindingType(), [ParameterType::BINARY, ParameterType::LARGE_OBJECT], true)
+            || \preg_match('/binary|blob|bytea/i', $type->getSQLDeclaration(['length' => 255], $platform)) === 1;
     }
 
     /**
@@ -368,13 +380,24 @@ final class DoctrineKeyset
     /**
      * The cursor value of `$value`, what a column of a type that {@see converts()} holds: the
      * PHP value when the two are the same, and otherwise the column's own behind
-     * {@see HELD}, which tells it from the PHP value an earlier cursor holds. A text that isn't
-     * UTF-8 can't be carried, so the PHP value stands for it.
+     * {@see HELD}, which tells it from the PHP value an earlier cursor holds. Raw bytes are
+     * carried as the PHP value's text where the type writes that back as the same bytes, as a
+     * uuid's does, and otherwise as base64 behind {@see BYTES}, since a cursor is JSON.
      */
     private function held(string $name, mixed $value, AbstractPlatform $platform): string|int|float|bool|null
     {
+        $type = Type::getType($name);
+        // PostgreSQL's driver gives a bytea column as a stream, read once per cursor of its row.
+        if (\is_resource($value)) {
+            $value = (string) \stream_get_contents($value, null, 0);
+        }
+        $bytes = self::isBytes($type, $platform);
+        if ($value === null && $bytes) {
+            return null;
+        }
+
         try {
-            $php = $value === null ? null : Type::getType($name)->convertToPHPValue($value, $platform);
+            $php = $value === null ? null : $type->convertToPHPValue($value, $platform);
         } catch (\Throwable) {
             $php = null;
         }
@@ -383,8 +406,13 @@ final class DoctrineKeyset
         if ($php instanceof \DateTimeInterface && self::namesDate($name)) {
             return $form;
         }
-        if (($value !== null && !\is_scalar($value)) || (\is_string($value) && !\mb_check_encoding($value, 'UTF-8'))) {
+        if ($value !== null && !\is_scalar($value)) {
             return $form;
+        }
+        if (\is_string($value) && ($bytes || !\mb_check_encoding($value, 'UTF-8'))) {
+            $isText = \is_string($form) && \mb_check_encoding($form, 'UTF-8');
+
+            return $isText && self::written($type, $form, $platform) === $value ? $form : self::BYTES . \base64_encode($value);
         }
 
         return $form !== null && $value !== null && (string) $form === (string) $value ? $form : self::HELD . \json_encode($value, \JSON_THROW_ON_ERROR);
@@ -392,9 +420,9 @@ final class DoctrineKeyset
 
     /**
      * What the column holds for the cursor value `$value` of a type that {@see converts()}. One
-     * without {@see HELD} is the PHP value, which the type writes back. An earlier cursor may
-     * hold a form the type can't write, or writes differently each time, as an encrypting type
-     * does, or null for a value with no form.
+     * without {@see HELD} or {@see BYTES} is the PHP value, which the type writes back. An
+     * earlier cursor may hold a form the type can't write, or writes differently each time, as
+     * an encrypting type does, or null for a value with no form.
      *
      * @throws CursorStale when `$value` marks no place in the column's order
      */
@@ -406,18 +434,35 @@ final class DoctrineKeyset
             return (\is_scalar($held) || $held === null) && \json_last_error() === \JSON_ERROR_NONE ? $held : throw new CursorStale($parameter);
         }
 
+        if (\is_string($value) && \str_starts_with($value, self::BYTES)) {
+            $bytes = \base64_decode(\substr($value, \strlen(self::BYTES)), true);
+
+            return $bytes !== false ? $bytes : throw new CursorStale($parameter);
+        }
+
+        $type = Type::getType($name);
+        if ($value === null && self::isBytes($type, $platform)) {
+            return null;
+        }
+
+        return ($value === null ? null : self::written($type, $value, $platform)) ?? throw new CursorStale($parameter);
+    }
+
+    /**
+     * The column value `$type` writes for the cursor value `$value`, null when it writes none that
+     * reads back as `$value`, or a different one each time.
+     */
+    private static function written(Type $type, string|int|float|bool $value, AbstractPlatform $platform): string|int|float|bool|null
+    {
         try {
-            $type = Type::getType($name);
             $held = $type->convertToDatabaseValue($value, $platform);
             $again = $type->convertToDatabaseValue($value, $platform);
             $php = CursorTokenMinter::coerce($type->convertToPHPValue($held, $platform));
         } catch (\Throwable) {
-            throw new CursorStale($parameter);
+            return null;
         }
 
-        return $value !== null && $php !== null && \is_scalar($held) && $held === $again && (string) $php === (string) $value
-            ? $held
-            : throw new CursorStale($parameter);
+        return $php !== null && \is_scalar($held) && $held === $again && (string) $php === (string) $value ? $held : null;
     }
 
     /**
@@ -563,7 +608,7 @@ final class DoctrineKeyset
     private static function isNamedDate(string $type, mixed $value): bool
     {
         return self::namesDate($type)
-            && ($value === null || (\is_string($value) && !\str_starts_with($value, self::HELD) && DateTimeParser::tryParse($value) !== null));
+            && ($value === null || (\is_string($value) && !\str_starts_with($value, self::HELD) && !\str_starts_with($value, self::BYTES) && DateTimeParser::tryParse($value) !== null));
     }
 
     /**

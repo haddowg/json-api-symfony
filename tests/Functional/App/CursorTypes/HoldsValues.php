@@ -17,7 +17,7 @@ trait HoldsValues
     /**
      * Each property.
      */
-    public const array VALUES = ['rank', 'number', 'candidate', 'secret', 'grade', 'price', 'moment', 'meta', 'tags', 'datePoint', 'dayPoint', 'timePoint', 'uuid', 'ulid'];
+    public const array VALUES = ['rank', 'number', 'candidate', 'secret', 'sealed', 'raw', 'grade', 'price', 'moment', 'meta', 'tags', 'datePoint', 'dayPoint', 'timePoint', 'uuid', 'ulid'];
 
     #[ORM\Column(name: 'v_cy_rank', type: 'cy_rank', nullable: true)]
     public ?CyRank $rank = null;
@@ -30,6 +30,13 @@ trait HoldsValues
 
     #[ORM\Column(name: 'v_cy_secret', type: 'cy_secret', nullable: true)]
     public ?string $secret = null;
+
+    #[ORM\Column(name: 'v_cy_sealed', type: 'cy_sealed', nullable: true)]
+    public ?string $sealed = null;
+
+    /** @var string|resource|null */
+    #[ORM\Column(name: 'v_binary', type: 'binary', length: 16, nullable: true)]
+    public mixed $raw = null;
 
     #[ORM\Column(name: 'v_cy_grade', type: 'cy_grade', nullable: true)]
     public ?CyGrade $grade = null;
@@ -73,6 +80,8 @@ trait HoldsValues
         $this->number = new CyNumber($value);
         $this->candidate = new CyNumber($value);
         $this->secret = 'secret ' . $value;
+        $this->sealed = 'sealed ' . $value;
+        $this->raw = \pack('N', $value + 0xF0000000);
         $this->grade = [CyGrade::Low, CyGrade::Mid, CyGrade::High][$value % 3];
         $this->price = $value / 100;
         $this->moment = new \DateTimeImmutable('2026-03-01 09:00:00 +' . $value . ' seconds');
