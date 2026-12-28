@@ -8,7 +8,6 @@ use haddowg\JsonApi\OpenApi\ComponentNaming;
 use haddowg\JsonApiBundle\OpenApi\DocumentFactory;
 use Opis\JsonSchema\Errors\ErrorFormatter;
 use Opis\JsonSchema\Errors\ValidationError;
-use Opis\JsonSchema\Validator;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\HttpFoundation\Response;
@@ -30,7 +29,8 @@ use Symfony\Component\HttpFoundation\Response;
  * JSON Schema 2020-12 dialect the projection targets **natively** — so no meta-schema
  * needs registering and the helper is fully offline. The component schemas are reached as
  * internal `#/components/schemas/<Component>` pointers within the one registered document,
- * which opis resolves.
+ * which opis resolves. Later assertions and tests reuse the parsed schemas for as long as
+ * the document stays the same.
  *
  * **Sparse fieldsets.** The read schemas require every member a full response carries.
  * When the request asked for `fields[<type>]`, members outside that fieldset are not
@@ -43,7 +43,7 @@ use Symfony\Component\HttpFoundation\Response;
  */
 trait SchemaConformanceTrait
 {
-    /** @var array<string, \stdClass> the built document per server, registered under {@see documentId()} */
+    /** @var array<string, \stdClass> the built document per server */
     private array $generatedDocuments = [];
 
     /**
@@ -128,14 +128,11 @@ trait SchemaConformanceTrait
     {
         $decoded = \json_decode($body, false, 512, \JSON_THROW_ON_ERROR);
 
-        $document = $this->generatedDocument($server);
-        $normalized = SparseFieldsetSchema::normalize($fieldsets ?? []);
-        if ($normalized !== []) {
-            $document = SparseFieldsetSchema::relax($document, $normalized);
-        }
-
-        $schemas = $document->components->schemas ?? null;
-        if (!$schemas instanceof \stdClass || !isset($schemas->{$component})) {
+        $validator = GeneratedSchemaValidator::for(
+            $this->generatedDocument($server),
+            SparseFieldsetSchema::normalize($fieldsets ?? []),
+        );
+        if (!$validator->has($component)) {
             \PHPUnit\Framework\Assert::fail(\sprintf(
                 'The generated document has no "%s" schema, because no operation answers with it. '
                 . 'A document keeps only the schema components something references.',
@@ -143,12 +140,7 @@ trait SchemaConformanceTrait
             ));
         }
 
-        $validator = new Validator();
-        $resolver = $validator->resolver();
-        \assert($resolver !== null);
-        $resolver->registerRaw($document, self::documentId());
-
-        $result = $validator->validate($decoded, self::documentId() . ComponentNaming::schemaRef($component));
+        $result = $validator->validate($decoded, $component);
         $envelopeFailure = $result->isValid() ? null : $this->describeErrors($result->error());
 
         $included = $decoded instanceof \stdClass ? ($decoded->included ?? null) : null;
@@ -156,19 +148,18 @@ trait SchemaConformanceTrait
             return $envelopeFailure;
         }
 
-        $schemas = $document->components->schemas ?? null;
         $failures = [];
         foreach ($included as $index => $resource) {
             $type = $resource instanceof \stdClass ? ($resource->type ?? null) : null;
-            if (!\is_string($type) || !$schemas instanceof \stdClass) {
+            if (!\is_string($type)) {
                 continue;
             }
             $resourceComponent = ComponentNaming::base($type) . 'Resource';
-            if (!isset($schemas->{$resourceComponent})) {
+            if (!$validator->has($resourceComponent)) {
                 continue;
             }
 
-            $result = $validator->validate($resource, self::documentId() . ComponentNaming::schemaRef($resourceComponent));
+            $result = $validator->validate($resource, $resourceComponent);
             if (!$result->isValid()) {
                 $failures[] = \sprintf("/included/%d does not validate against \"%s\":\n%s", $index, $resourceComponent, $this->describeErrors($result->error()));
             }
@@ -197,11 +188,6 @@ trait SchemaConformanceTrait
         \assert($factory instanceof DocumentFactory);
 
         return $factory;
-    }
-
-    private static function documentId(): string
-    {
-        return 'urn:haddowg:json-api:openapi:conformance';
     }
 
     /**
