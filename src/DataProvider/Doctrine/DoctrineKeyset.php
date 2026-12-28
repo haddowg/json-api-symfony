@@ -116,6 +116,11 @@ final class DoctrineKeyset
         'Doctrine\\DBAL\\Types\\SmallFloatType',
     ];
 
+    /**
+     * A column to ask a type its SQL declaration for, which a type may need each of these to write.
+     */
+    private const array COLUMN = ['length' => 255, 'precision' => 10, 'scale' => 0];
+
     private const string PATH = '/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/';
 
     private int $bindCount = 0;
@@ -344,7 +349,7 @@ final class DoctrineKeyset
         $type = Type::getType($name);
 
         return !\in_array($type::class, self::PLAIN, true)
-            && \preg_match('/^uuid|uniqueidentifier/i', $type->getSQLDeclaration(['length' => 255], $platform)) !== 1;
+            && \preg_match('/^uuid|uniqueidentifier/i', $type->getSQLDeclaration(self::COLUMN, $platform)) !== 1;
     }
 
     /**
@@ -353,7 +358,7 @@ final class DoctrineKeyset
     private static function isBytes(Type $type, AbstractPlatform $platform): bool
     {
         return \in_array($type->getBindingType(), [ParameterType::BINARY, ParameterType::LARGE_OBJECT], true)
-            || \preg_match('/binary|blob|bytea/i', $type->getSQLDeclaration(['length' => 255], $platform)) === 1;
+            || \preg_match('/binary|blob|bytea/i', $type->getSQLDeclaration(self::COLUMN, $platform)) === 1;
     }
 
     /**
@@ -592,6 +597,8 @@ final class DoctrineKeyset
             $type = $this->typeOf($column->column);
             $value = $values[$column->column] ?? null;
             if ($type === null || !self::converts($type, $platform) || self::isNamedDate($type, $value)) {
+                $this->assertWritable($type, $value, $platform, $parameter);
+
                 continue;
             }
             $values[$column->column] = $this->heldFrom($type, $value, $platform, $parameter);
@@ -599,6 +606,25 @@ final class DoctrineKeyset
         }
 
         return $values;
+    }
+
+    /**
+     * Asserts that the type `$type` takes the cursor value `$value` as {@see bind()} gives it, such
+     * as a date where the column holds one.
+     *
+     * @throws CursorStale
+     */
+    private function assertWritable(?string $type, string|int|float|bool|null $value, AbstractPlatform $platform, string $parameter): void
+    {
+        if ($type === null || $value === null || self::isInterval($type)) {
+            return;
+        }
+
+        try {
+            Type::getType($type)->convertToDatabaseValue($this->dates->toStorage($this->toPhpValue($value, $type), $type), $platform);
+        } catch (\Throwable) {
+            throw new CursorStale($parameter);
+        }
     }
 
     /**
